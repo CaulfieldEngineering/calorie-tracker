@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { ChatMessage } from '../lib/types'
 import { postChat } from '../lib/api'
+import { loadSettings } from '../lib/settings'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -36,8 +37,10 @@ export function ChatPage() {
     setError(null)
 
     try {
+      const { reasoningModel } = loadSettings()
       const res = await postChat({
         messages: next.map((m) => ({ role: m.role, content: m.content })),
+        model: reasoningModel || undefined,
       })
       setMessages((cur) => [
         ...cur,

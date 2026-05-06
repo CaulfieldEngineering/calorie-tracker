@@ -20,13 +20,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const body = req.body as { messages: ORMessage[] }
+    const body = req.body as { messages: ORMessage[]; model?: string }
     if (!body?.messages?.length) {
       res.status(400).json({ error: 'messages required' })
       return
     }
 
-    const model = process.env.REASONING_MODEL ?? 'anthropic/claude-sonnet-4.6'
+    const model =
+      (typeof body.model === 'string' && body.model.trim()) ||
+      process.env.REASONING_MODEL ||
+      'anthropic/claude-sonnet-4.6'
 
     const result = await callOpenRouter({
       model,

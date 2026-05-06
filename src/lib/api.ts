@@ -6,6 +6,7 @@ export interface ChatRequest {
     content: ChatMessage['content']
     tool_call_id?: string
   }>
+  model?: string
 }
 
 export interface ChatResponse {
