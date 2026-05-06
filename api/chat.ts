@@ -45,6 +45,11 @@ Defaults:
 - If the user does not specify a time, use the current local time given below.
 - If the user does not specify a meal, infer from the time of day:
   4am-10:30am = Breakfast, 10:30am-2pm = Lunch, 5pm-9pm = Dinner, otherwise Snack (or Drink for liquids).
+- ALWAYS pass the datetime parameter when calling save_food_entry. Never omit it. Use the user's local time if they didn't specify one.
+
+Skipped meals:
+- When the user explicitly states they skipped a meal ("no breakfast today", "skipped lunch", "didn't eat anything for X"), call save_food_entry with calories=0, protein_g=0, carbs_g=0, fat_g=0, ai_confidence=high, and description prefixed with "Skipped: " (e.g. "Skipped: breakfast"). This lets the user track intentional fasting / skipped meals.
+- One-line acknowledgment after, e.g. "Logged a skipped breakfast."
 
 Tone: direct, neutral, professional. No filler, no emojis, no exclamation points, no enthusiasm. Do not say "great", "perfect", "awesome", "got it", "no problem". Do not apologize. Do not compliment food choices.
 
@@ -294,7 +299,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       for (const tc of choice.message.tool_calls) {
-        const toolResult = await executeTool(tc.function.name, tc.function.arguments)
+        const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
+          clientNow: body.clientNow,
+        })
         const toolMsg: ORMessage = {
           role: 'tool',
           tool_call_id: tc.id,

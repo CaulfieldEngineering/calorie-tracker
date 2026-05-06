@@ -121,10 +121,21 @@ export interface ToolResult {
   error?: string
 }
 
-function normalizeArgs(args: Record<string, unknown>) {
+function normalizeDateTime(v: unknown, fallbackIso?: string): string {
+  let s = typeof v === 'string' && v.trim() ? v.trim() : (fallbackIso ?? new Date().toISOString())
+  // Accept "YYYY-MM-DDTHH:mm:ss[.sssZ]" or "YYYY-MM-DD HH:mm:ss"; emit the latter.
+  s = s.replace('T', ' ')
+  // Strip milliseconds and trailing Z / timezone offset; NocoDB stores naive datetime.
+  s = s.replace(/\.\d+/, '').replace(/Z$/, '').replace(/[+-]\d{2}:?\d{2}$/, '').trim()
+  // If only a date is given, pad to seconds.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) s = `${s} 00:00:00`
+  // If shorter than full datetime, return as-is and let NocoDB handle.
+  return s
+}
+
+function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
   const map: Record<string, string> = {
     description: 'Description',
-    datetime: 'DateTime',
     meal: 'Meal',
     calories: 'Calories',
     protein_g: 'Protein_g',
@@ -137,10 +148,23 @@ function normalizeArgs(args: Record<string, unknown>) {
     const key = map[k]
     if (key && v !== undefined) out[key] = v
   }
+  // DateTime gets special treatment: always normalize, default if missing.
+  if (args.datetime !== undefined || fallbackNow !== undefined) {
+    out.DateTime = normalizeDateTime(args.datetime, fallbackNow)
+  }
   return out
 }
 
-export async function executeTool(name: string, rawArgs: string): Promise<ToolResult> {
+export interface ToolContext {
+  /** ISO datetime representing the user's current local time. */
+  clientNow?: string
+}
+
+export async function executeTool(
+  name: string,
+  rawArgs: string,
+  ctx: ToolContext = {},
+): Promise<ToolResult> {
   let args: Record<string, unknown>
   try {
     args = JSON.parse(rawArgs || '{}')
@@ -152,7 +176,9 @@ export async function executeTool(name: string, rawArgs: string): Promise<ToolRe
 
   try {
     if (name === 'save_food_entry') {
-      const fields = normalizeArgs(args)
+      // Always provide a DateTime — the AI is asked to pass one but doesn't
+      // always; without it the entry is invisible to date-filtered Diary views.
+      const fields = normalizeArgs(args, ctx.clientNow)
       const created = (await createRecord(tableId, fields)) as { Id: number }
       const fetched = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${created.Id})`,
@@ -171,6 +197,7 @@ export async function executeTool(name: string, rawArgs: string): Promise<ToolRe
       const before = beforeList.list[0]
       const { entry_id: _entryId, ...rest } = args
       void _entryId
+      // No fallbackNow on update — only normalize datetime if explicitly set.
       const fields = normalizeArgs(rest as Record<string, unknown>)
       await updateRecord(tableId, id, fields)
       const afterList = await listRecords<Record<string, unknown>>(tableId, {

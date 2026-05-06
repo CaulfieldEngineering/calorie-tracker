@@ -20,21 +20,92 @@ const GREETING: ChatMessage = {
   createdAt: 0,
 }
 
+const CACHE_KEY = 'calorie-tracker.chat.v1'
+
+interface ChatCache {
+  messages: ChatMessage[]
+  conversationId: number | null
+}
+
+/** Strip image data URLs from cached messages so we don't blow the localStorage quota. */
+function stripImagesForCache(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!Array.isArray(m.content)) return m
+    return {
+      ...m,
+      content: m.content.map((p) => {
+        if (p.type === 'image_url' && p.image_url.url.startsWith('data:')) {
+          return { type: 'image_url' as const, image_url: { url: '__cached_image__' } }
+        }
+        return p
+      }),
+    }
+  })
+}
+
+function readCache(): ChatCache | null {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as ChatCache
+    if (!Array.isArray(parsed.messages)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeCache(cache: ChatCache) {
+  try {
+    const stripped: ChatCache = {
+      messages: stripImagesForCache(cache.messages),
+      conversationId: cache.conversationId,
+    }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(stripped))
+  } catch {
+    // Quota exceeded or storage unavailable — best-effort only.
+    try {
+      localStorage.removeItem(CACHE_KEY)
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function hasImages(content: ChatMessage['content']): boolean {
   return Array.isArray(content) && content.some((p) => p.type === 'image_url')
 }
 
 export function ChatPage() {
-  const [messages, setMessages] = useState<ChatMessage[]>([GREETING])
-  const [conversationId, setConversationId] = useState<number | null>(null)
+  // Synchronous cache hydration on first render — eliminates the empty-greeting
+  // flicker when navigating away and back to the Chat tab.
+  const initial = readCache()
+  const [messages, setMessages] = useState<ChatMessage[]>(
+    initial?.messages.length ? initial.messages : [GREETING],
+  )
+  const [conversationId, setConversationId] = useState<number | null>(initial?.conversationId ?? null)
   const [input, setInput] = useState('')
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
-  // On mount, restore the single persistent conversation. There's only one;
-  // the server compacts older messages internally when it gets too long.
+  // Persist cache on every change.
+  useEffect(() => {
+    writeCache({ messages, conversationId })
+  }, [messages, conversationId])
+
+  // Auto-grow the textarea up to ~6 lines as the user types.
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+  }, [input])
+
+  // On mount, refresh from the server. Cache gives us instant paint; this
+  // catches up any updates from another device or a stale local cache.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -57,7 +128,7 @@ export function ChatPage() {
           setConversationId(latest.Id)
         }
       } catch {
-        // Restore failure is non-fatal — start fresh.
+        // Restore failure is non-fatal — keep whatever we have from cache.
       }
     })()
     return () => {
@@ -223,6 +294,7 @@ export function ChatPage() {
           <div className="flex items-end gap-2">
             <AttachButton onFiles={(f) => void addFiles(f)} />
             <textarea
+              ref={inputRef}
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -233,7 +305,7 @@ export function ChatPage() {
                 }
               }}
               placeholder="What did you eat?"
-              className="flex-1 resize-none rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
+              className="flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
             />
             <button
               type="submit"
@@ -320,8 +392,15 @@ function MessageBody({
           ) : (
             <span key={i} className="whitespace-pre-wrap">{p.text}</span>
           )
+        ) : p.image_url.url === '__cached_image__' ? (
+          <div
+            key={i}
+            className="flex h-16 w-16 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
+          >
+            photo
+          </div>
         ) : (
-          <img key={i} src={p.image_url.url} alt="" className="max-h-64 max-w-full rounded-lg" />
+          <img key={i} src={p.image_url.url} alt="" className="max-h-64 max-w-full rounded-md" />
         ),
       )}
     </div>
