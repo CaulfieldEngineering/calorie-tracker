@@ -1,10 +1,12 @@
-import type { FoodEntry, ToolResult } from '../lib/types'
+import type { DevNote, FoodEntry, ToolResult } from '../lib/types'
 
 const ACTION_STYLE: Record<string, { label: string; ring: string; icon: string }> = {
   logged: { label: 'Logged', ring: 'border-l-emerald-500', icon: '✓' },
   updated: { label: 'Updated', ring: 'border-l-amber-500', icon: '✎' },
   deleted: { label: 'Deleted', ring: 'border-l-rose-500', icon: '✕' },
 }
+
+const DEVNOTE_ICON: Record<string, string> = { bug: '🐛', feature: '💡', note: '📝' }
 
 interface Props {
   toolName: string
@@ -22,6 +24,23 @@ export function EventCard({ toolName, result }: Props) {
 
   const action = result.action
   if (action === 'listed') return null
+
+  if (action === 'devnote' && result.devnote) {
+    const n = result.devnote as DevNote
+    return (
+      <div className="rounded-xl border border-slate-800 border-l-4 border-l-sky-500 bg-slate-900 px-3 py-2">
+        <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-slate-400">
+          <span>{DEVNOTE_ICON[n.Type] ?? '•'}</span>
+          <span>Logged dev note</span>
+          <span className="text-slate-600">·</span>
+          <span>{n.Type}</span>
+          <span className="text-slate-600">·</span>
+          <span>{n.Severity}</span>
+        </div>
+        <div className="mt-1 text-sm text-slate-100">{n.Title}</div>
+      </div>
+    )
+  }
 
   const style = ACTION_STYLE[action]
   const entry = (action === 'deleted' ? result.before : result.entry) as FoodEntry | undefined

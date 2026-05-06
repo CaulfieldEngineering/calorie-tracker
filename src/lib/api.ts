@@ -1,4 +1,4 @@
-import type { ChatMessage, FoodEntry } from './types'
+import type { ChatMessage, DevNote, FoodEntry } from './types'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -88,4 +88,55 @@ export async function updateEntry(id: number, patch: Partial<FoodEntry>): Promis
 
 export async function deleteEntry(id: number): Promise<void> {
   await request<void>(`/api/nocodb/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
+}
+
+export async function listDevNotes(params: {
+  status?: DevNote['Status']
+  type?: DevNote['Type']
+} = {}): Promise<DevNote[]> {
+  const search = new URLSearchParams()
+  if (params.status) search.set('status', params.status)
+  if (params.type) search.set('type', params.type)
+  const json = await request<{ list?: DevNote[] }>(
+    `/api/devnotes?${search}`,
+    {},
+    'listDevNotes',
+  )
+  return json.list ?? []
+}
+
+export async function createDevNote(note: {
+  title: string
+  description?: string
+  type: DevNote['Type']
+  severity?: DevNote['Severity']
+  page?: string
+  userAgent?: string
+  source?: 'manual' | 'ai'
+}): Promise<DevNote> {
+  return request<DevNote>(
+    '/api/devnotes',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(note),
+    },
+    'createDevNote',
+  )
+}
+
+export async function updateDevNote(id: number, patch: Partial<DevNote>): Promise<DevNote> {
+  return request<DevNote>(
+    `/api/devnotes/${id}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'updateDevNote',
+  )
+}
+
+export async function deleteDevNote(id: number): Promise<void> {
+  await request<void>(`/api/devnotes/${id}`, { method: 'DELETE' }, 'deleteDevNote')
 }

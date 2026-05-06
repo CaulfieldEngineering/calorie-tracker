@@ -7,6 +7,7 @@ import { loadSettings } from '../lib/settings'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
+import { PageHeader } from '../components/PageHeader'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -138,9 +139,7 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="safe-top border-b border-slate-800 bg-slate-950/80 px-4 py-3 backdrop-blur">
-        <h1 className="text-base font-semibold">Chat</h1>
-      </header>
+      <PageHeader title="Chat" />
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">

@@ -41,7 +41,12 @@ After a tool call, your chat reply should be one short sentence acknowledging wh
 
 If you lack the info to estimate confidently, say so plainly with a number range. Never invent precision.
 
-Format chat output in markdown. For macro breakdowns inside chat (rare — usually they go on the card), use a compact bullet list.`
+Format chat output in markdown. For macro breakdowns inside chat (rare — usually they go on the card), use a compact bullet list.
+
+Dev notes (log_devnote tool):
+- When the user describes app behavior that's wrong/broken/missing, or proposes a feature/improvement to the app itself, call log_devnote with the right type ('bug' / 'feature' / 'note').
+- After logging: one short reply, e.g. "Logged that as a bug." or "Saved that as a feature request." Do not ask "should I log this?" — just do it.
+- Do NOT log calorie/macro disagreements as bugs — those are estimate refinements, not app issues.`
 
 function inferTodayBounds(clientNowIso: string | undefined): { from: string; to: string; nowText: string } {
   const now = clientNowIso ? new Date(clientNowIso) : new Date()

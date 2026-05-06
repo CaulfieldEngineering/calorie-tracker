@@ -91,14 +91,33 @@ export const TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'log_devnote',
+      description:
+        'Log a developer note: a bug report, feature request, or general note about the app itself (NOT about food). Call this when the user describes app behavior that seems wrong/broken/missing, or proposes a feature/improvement, or wants to remember something about the app for later. Do NOT use this for calorie disagreements or food-related complaints.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short summary, < 80 chars.' },
+          description: { type: 'string', description: 'Full details of what the user said. Quote them where helpful.' },
+          type: { type: 'string', enum: ['bug', 'feature', 'note'] },
+          severity: { type: 'string', enum: ['low', 'medium', 'high'], description: 'For bugs: how broken. For features: how important. Default medium.' },
+        },
+        required: ['title', 'type'],
+      },
+    },
+  },
 ]
 
 export interface ToolResult {
   ok: boolean
-  action?: 'logged' | 'updated' | 'deleted' | 'listed'
+  action?: 'logged' | 'updated' | 'deleted' | 'listed' | 'devnote'
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
+  devnote?: Record<string, unknown>
   error?: string
 }
 
@@ -186,6 +205,20 @@ export async function executeTool(name: string, rawArgs: string): Promise<ToolRe
         limit: 100,
       })
       return { ok: true, action: 'listed', entries: result.list }
+    }
+
+    if (name === 'log_devnote') {
+      const devNoteTable = tableIds.devNotes()
+      const fields = {
+        Title: String(args.title ?? '').slice(0, 200) || 'Untitled',
+        Description: String(args.description ?? ''),
+        Type: ['bug', 'feature', 'note'].includes(String(args.type)) ? args.type : 'note',
+        Severity: ['low', 'medium', 'high'].includes(String(args.severity)) ? args.severity : 'medium',
+        Status: 'open',
+        Source: 'ai',
+      }
+      const created = (await createRecord(devNoteTable, fields)) as Record<string, unknown>
+      return { ok: true, action: 'devnote', devnote: { ...fields, Id: created.Id } }
     }
 
     return { ok: false, error: `unknown tool: ${name}` }

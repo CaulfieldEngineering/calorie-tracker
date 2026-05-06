@@ -67,9 +67,27 @@ export interface NocoAttachment {
 /** Result payload returned from a save/update/delete/list tool, parsed from the tool message. */
 export interface ToolResult {
   ok: boolean
-  action?: 'logged' | 'updated' | 'deleted' | 'listed'
+  action?: 'logged' | 'updated' | 'deleted' | 'listed' | 'devnote'
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]
+  devnote?: DevNote
   error?: string
+}
+
+export type DevNoteType = 'bug' | 'feature' | 'note'
+export type DevNoteSeverity = 'low' | 'medium' | 'high'
+export type DevNoteStatus = 'open' | 'fixed' | 'wontfix'
+
+export interface DevNote {
+  Id?: number
+  Title: string
+  Description?: string
+  Type: DevNoteType
+  Severity: DevNoteSeverity
+  Status: DevNoteStatus
+  Source: 'manual' | 'ai'
+  Page?: string
+  UserAgent?: string
+  CreatedAt?: string
 }
