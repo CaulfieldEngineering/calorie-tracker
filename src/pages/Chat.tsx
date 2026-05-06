@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { ChatContentPart, ChatMessage, ToolResult } from '../lib/types'
-import { listConversations, loadConversation, postChat } from '../lib/api'
+import type {
+  ChatContentPart,
+  ChatHistoryRow,
+  ChatMessage,
+  ChatRole,
+  ToolCall,
+  ToolResult,
+} from '../lib/types'
+import { listChatMessages, postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
@@ -20,14 +27,12 @@ const GREETING: ChatMessage = {
   createdAt: 0,
 }
 
-const CACHE_KEY = 'calorie-tracker.chat.v1'
+const CACHE_KEY = 'calorie-tracker.chat.v2'
 
 interface ChatCache {
   messages: ChatMessage[]
-  conversationId: number | null
 }
 
-/** Strip image data URLs from cached messages so we don't blow the localStorage quota. */
 function stripImagesForCache(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => {
     if (!Array.isArray(m.content)) return m
@@ -57,13 +62,11 @@ function readCache(): ChatCache | null {
 
 function writeCache(cache: ChatCache) {
   try {
-    const stripped: ChatCache = {
-      messages: stripImagesForCache(cache.messages),
-      conversationId: cache.conversationId,
-    }
-    localStorage.setItem(CACHE_KEY, JSON.stringify(stripped))
+    localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({ messages: stripImagesForCache(cache.messages) }),
+    )
   } catch {
-    // Quota exceeded or storage unavailable — best-effort only.
     try {
       localStorage.removeItem(CACHE_KEY)
     } catch {
@@ -72,18 +75,45 @@ function writeCache(cache: ChatCache) {
   }
 }
 
+/** Convert a ChatHistory row to the ChatMessage shape used by the UI. */
+function rowToMessage(row: ChatHistoryRow): ChatMessage {
+  let content: ChatMessage['content'] = row.Content ?? null
+  if (typeof content === 'string' && content.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(content)
+      if (Array.isArray(parsed)) content = parsed
+    } catch {
+      // not JSON, leave as string
+    }
+  }
+  let tool_calls: ToolCall[] | undefined
+  if (typeof row.ToolCalls === 'string' && row.ToolCalls) {
+    try {
+      const parsed = JSON.parse(row.ToolCalls)
+      if (Array.isArray(parsed)) tool_calls = parsed as ToolCall[]
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    id: `db-${row.Id}`,
+    role: row.Role as ChatRole,
+    content,
+    tool_calls,
+    tool_call_id: row.ToolCallId ?? undefined,
+    createdAt: row.CreatedAt ? Date.parse(row.CreatedAt.replace(' ', 'T')) || Date.now() : Date.now(),
+  }
+}
+
 function hasImages(content: ChatMessage['content']): boolean {
   return Array.isArray(content) && content.some((p) => p.type === 'image_url')
 }
 
 export function ChatPage() {
-  // Synchronous cache hydration on first render — eliminates the empty-greeting
-  // flicker when navigating away and back to the Chat tab.
   const initial = readCache()
   const [messages, setMessages] = useState<ChatMessage[]>(
     initial?.messages.length ? initial.messages : [GREETING],
   )
-  const [conversationId, setConversationId] = useState<number | null>(initial?.conversationId ?? null)
   const [input, setInput] = useState('')
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
@@ -93,8 +123,8 @@ export function ChatPage() {
 
   // Persist cache on every change.
   useEffect(() => {
-    writeCache({ messages, conversationId })
-  }, [messages, conversationId])
+    writeCache({ messages })
+  }, [messages])
 
   // Auto-grow the textarea up to ~6 lines as the user types.
   useEffect(() => {
@@ -104,39 +134,21 @@ export function ChatPage() {
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`
   }, [input])
 
-  // On mount, refresh from the server. Cache gives us instant paint; this
-  // catches up any updates from another device or a stale local cache.
-  // Critical: do NOT clobber a longer cache with a shorter server result —
-  // that would happen if a recent turn failed to persist on the server.
+  // Refresh from server. Cache gives us instant paint; this keeps state in sync
+  // across devices and corrects any drift. Never clobber a longer local cache
+  // with a shorter server result — defends against a recent turn that didn't
+  // make it to the DB.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const list = await listConversations(1)
-        const latest = list[0]
-        if (!latest || cancelled) return
-        const full = await loadConversation(latest.Id)
+        const rows = await listChatMessages()
         if (cancelled) return
-        const restored: ChatMessage[] = (full.Messages ?? []).map((m) => ({
-          id: uid(),
-          role: m.role,
-          content: m.content,
-          tool_call_id: m.tool_call_id,
-          tool_calls: m.tool_calls,
-          createdAt: Date.now(),
-        }))
-        // Always adopt the server's conversation id so subsequent saves target
-        // the right row.
-        setConversationId(latest.Id)
-        if (restored.length === 0) return
+        if (rows.length === 0) return
+        const restored = rows.map(rowToMessage)
         setMessages((cur) => {
           const localReal = cur.filter((m) => m.id !== 'greeting').length
-          if (restored.length >= localReal) {
-            // Server is at least as fresh — adopt it.
-            return restored
-          }
-          // Server has fewer messages than we have locally, meaning at least
-          // one recent turn never persisted. Keep our local copy.
+          if (restored.length >= localReal) return restored
           console.warn(
             `[chat] keeping local history (${localReal} msgs); server has only ${restored.length}`,
           )
@@ -205,15 +217,14 @@ export function ChatPage() {
     if (input.trim()) parts.push({ type: 'text', text: input.trim() })
     for (const a of staged) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } })
 
+    const userContent: ChatMessage['content'] =
+      parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts
     const userMsg: ChatMessage = {
       id: uid(),
       role: 'user',
-      content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts,
+      content: userContent,
       createdAt: Date.now(),
     }
-    // Drop the static greeting before sending — the model doesn't need it.
-    const baseHistory = messages.filter((m) => m.id !== 'greeting')
-    const next = [...baseHistory, userMsg]
     setMessages((cur) => [...cur, userMsg])
     setInput('')
     setStaged([])
@@ -222,22 +233,16 @@ export function ChatPage() {
 
     try {
       const settings = loadSettings()
-      const conversationHasImages = next.some((m) => hasImages(m.content))
+      const conversationHasImages = hasImages(userContent) || messages.some((m) => hasImages(m.content))
       const model =
         (conversationHasImages && settings.visionModel) ||
         settings.reasoningModel ||
         undefined
 
       const res = await postChat({
-        messages: next.map((m) => ({
-          role: m.role,
-          content: m.content,
-          ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
-          ...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
-        })),
+        message: { role: 'user', content: userContent },
         model,
         clientNow: new Date().toISOString(),
-        conversationId,
       })
 
       const appended: ChatMessage[] = res.newMessages.map((m) => ({
@@ -249,7 +254,6 @@ export function ChatPage() {
         createdAt: Date.now(),
       }))
       setMessages((cur) => [...cur, ...appended])
-      if (res.conversationId != null) setConversationId(res.conversationId)
       if (res.persistError) {
         setError(`Saved locally only — server save failed: ${res.persistError}`)
       }
@@ -272,9 +276,7 @@ export function ChatPage() {
           {messages.map((m) => (
             <ChatItem key={m.id} message={m} toolResults={toolResults} />
           ))}
-          {pending && (
-            <div className="text-xs text-slate-500">Thinking…</div>
-          )}
+          {pending && <div className="text-xs text-slate-500">Thinking…</div>}
           {error && (
             <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
               {error}
@@ -346,7 +348,6 @@ function ChatItem({
   message: ChatMessage
   toolResults: Map<string, ToolResult>
 }) {
-  // Tool messages carry results consumed by EventCards — never displayed directly.
   if (message.role === 'tool') return null
 
   const cards = message.tool_calls?.length ? (

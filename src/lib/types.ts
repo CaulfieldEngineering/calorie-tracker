@@ -92,16 +92,12 @@ export interface DevNote {
   CreatedAt?: string
 }
 
-/** Lightweight ChatHistory row (no Messages payload). */
+/** One row from the ChatHistory table — a single message. */
 export interface ChatHistoryRow {
   Id: number
-  Title: string
-  MessageCount?: number
-  LastMessageAt?: string
+  Role: ChatRole
+  Content: string | null
+  ToolCalls?: string | null
+  ToolCallId?: string | null
   CreatedAt?: string
-}
-
-/** Full conversation row including the parsed message array. */
-export interface ChatHistoryFull extends ChatHistoryRow {
-  Messages: ChatMessage[]
 }

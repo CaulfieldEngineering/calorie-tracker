@@ -1,4 +1,4 @@
-import type { ChatHistoryFull, ChatHistoryRow, ChatMessage, DevNote, FoodEntry } from './types'
+import type { ChatHistoryRow, ChatMessage, DevNote, FoodEntry } from './types'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -8,16 +8,16 @@ export interface ChatRequestMessage {
 }
 
 export interface ChatRequest {
-  messages: ChatRequestMessage[]
+  /** The new user message being sent this turn. Server fetches the rest of the
+   *  history from the database. */
+  message: ChatRequestMessage
   model?: string
   clientNow?: string
-  conversationId?: number | null
 }
 
 export interface ChatResponse {
   newMessages: ChatRequestMessage[]
-  conversationId: number | null
-  /** Set when server failed to save this turn to NocoDB; turn is in memory only. */
+  /** Set when one or more inserts to the ChatHistory table failed. */
   persistError?: string
 }
 
@@ -52,6 +52,16 @@ export async function postChat(body: ChatRequest): Promise<ChatResponse> {
     },
     'chat',
   )
+}
+
+/** Fetch every chat message row in chronological order. */
+export async function listChatMessages(): Promise<ChatHistoryRow[]> {
+  const json = await request<{ list?: ChatHistoryRow[] }>(
+    '/api/chathistory',
+    {},
+    'listChatMessages',
+  )
+  return json.list ?? []
 }
 
 export async function listEntries(params: { from?: string; to?: string }): Promise<FoodEntry[]> {
@@ -143,21 +153,4 @@ export async function updateDevNote(id: number, patch: Partial<DevNote>): Promis
 
 export async function deleteDevNote(id: number): Promise<void> {
   await request<void>(`/api/devnotes/${id}`, { method: 'DELETE' }, 'deleteDevNote')
-}
-
-export async function listConversations(limit = 50): Promise<ChatHistoryRow[]> {
-  const json = await request<{ list?: ChatHistoryRow[] }>(
-    `/api/chathistory?limit=${limit}`,
-    {},
-    'listConversations',
-  )
-  return json.list ?? []
-}
-
-export async function loadConversation(id: number): Promise<ChatHistoryFull> {
-  return request<ChatHistoryFull>(`/api/chathistory/${id}`, {}, 'loadConversation')
-}
-
-export async function deleteConversation(id: number): Promise<void> {
-  await request<void>(`/api/chathistory/${id}`, { method: 'DELETE' }, 'deleteConversation')
 }

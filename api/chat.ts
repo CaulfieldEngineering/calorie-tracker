@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
-import { createRecord, listRecords, tableIds, updateRecord } from './_lib/nocodb.js'
+import { createRecord, listRecords, tableIds } from './_lib/nocodb.js'
 import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
 
 const MAX_TOOL_ROUNDS = 5
@@ -9,8 +9,8 @@ const MAX_TOOL_ROUNDS = 5
  * History compaction:
  *  - When the persisted message array exceeds COMPACT_AFTER, we summarize the
  *    older portion into a short note and only send the summary + the last
- *    KEEP_RECENT messages to the model. The full history is still persisted to
- *    NocoDB so the client keeps showing everything.
+ *    KEEP_RECENT messages to the model. The full history is still in the DB
+ *    (one row per message) and the client keeps showing everything.
  *  - We avoid splitting between an assistant tool_calls and its matching tool
  *    messages (would orphan tool results), and we avoid compacting if the most
  *    recent assistant turn is a pending question — that signals an in-progress
@@ -122,8 +122,8 @@ function lastAssistantText(messages: ORMessage[]): string {
 }
 
 function pendingQuestion(messages: ORMessage[]): boolean {
-  // The very last message is the new user message we're answering. Look at the
-  // assistant message before it — if it ends with "?", a follow-up is open.
+  // Looking back at the last assistant message before the current user turn —
+  // if it ends with "?", a follow-up is open.
   const trimmed = lastAssistantText(messages.slice(0, -1)).trim()
   return trimmed.endsWith('?')
 }
@@ -133,7 +133,6 @@ function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
   while (split < messages.length) {
     const prev = messages[split - 1]
     const next = messages[split]
-    // Don't orphan tool results from their assistant tool_calls.
     if (prev?.role === 'assistant' && prev.tool_calls?.length) {
       split++
       continue
@@ -155,8 +154,6 @@ async function maybeCompact(
     return { summary: null, recent: messages }
   }
   if (pendingQuestion(messages)) {
-    // Don't compact mid-entry — the AI just asked a clarifying question and
-    // the user is answering it.
     return { summary: null, recent: messages }
   }
 
@@ -190,52 +187,57 @@ async function maybeCompact(
   }
 }
 
-function deriveTitle(messages: ORMessage[]): string {
-  const firstUser = messages.find((m) => m.role === 'user')
-  if (!firstUser) return 'New conversation'
-  const text =
-    typeof firstUser.content === 'string'
-      ? firstUser.content
-      : Array.isArray(firstUser.content)
-        ? firstUser.content
-            .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-            .map((p) => p.text)
-            .join(' ')
-        : ''
-  const trimmed = text.trim()
-  if (!trimmed) return 'Photo entry'
-  return trimmed.length > 80 ? trimmed.slice(0, 77) + '…' : trimmed
+/** Convert a ChatHistory NocoDB row back into an OpenRouter message shape. */
+function rowToMessage(row: Record<string, unknown>): ORMessage | null {
+  const role = row.Role as ORMessage['role'] | undefined
+  if (!role) return null
+
+  let content: ORMessage['content'] = null
+  if (typeof row.Content === 'string') {
+    const raw = row.Content
+    // Try parsing as JSON array first (for messages with image parts).
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        content = parsed
+      } else {
+        content = raw
+      }
+    } catch {
+      content = raw
+    }
+  }
+
+  let tool_calls: ORMessage['tool_calls']
+  if (typeof row.ToolCalls === 'string' && row.ToolCalls) {
+    try {
+      const parsed = JSON.parse(row.ToolCalls)
+      if (Array.isArray(parsed)) tool_calls = parsed
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    role,
+    content,
+    ...(row.ToolCallId ? { tool_call_id: String(row.ToolCallId) } : {}),
+    ...(tool_calls ? { tool_calls } : {}),
+  }
 }
 
-async function persistConversation(
-  conversationId: number | null | undefined,
-  fullMessages: ORMessage[],
-  clientNowIso: string | undefined,
-): Promise<{ id: number | null; error?: string }> {
-  try {
-    const tableId = tableIds.chatHistory()
-    const lastMessageAt = (clientNowIso ? new Date(clientNowIso) : new Date())
-      .toISOString()
-      .replace('T', ' ')
-      .slice(0, 19)
-    const fields = {
-      Title: deriveTitle(fullMessages),
-      Messages: JSON.stringify(fullMessages),
-      MessageCount: fullMessages.length,
-      LastMessageAt: lastMessageAt,
-    }
-    if (conversationId && Number.isFinite(conversationId)) {
-      await updateRecord(tableId, conversationId, fields)
-      return { id: conversationId }
-    }
-    const created = (await createRecord(tableId, fields)) as { Id: number }
-    return { id: created.Id }
-  } catch (err) {
-    // Don't fail the whole chat turn if persistence breaks — but surface it
-    // so the client can warn the user that this turn won't be on other devices.
-    const message = err instanceof Error ? err.message : String(err)
-    console.error('chathistory persist failed:', message)
-    return { id: conversationId ?? null, error: message }
+/** Convert an OpenRouter message into ChatHistory column fields. */
+function messageToRow(msg: ORMessage): Record<string, unknown> {
+  let contentField: string | null = null
+  if (msg.content == null) contentField = null
+  else if (typeof msg.content === 'string') contentField = msg.content
+  else contentField = JSON.stringify(msg.content)
+
+  return {
+    Role: msg.role,
+    Content: contentField,
+    ToolCalls: msg.tool_calls?.length ? JSON.stringify(msg.tool_calls) : null,
+    ToolCallId: msg.tool_call_id ?? null,
   }
 }
 
@@ -247,13 +249,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const body = req.body as {
-      messages: ORMessage[]
+      message: ORMessage
       model?: string
       clientNow?: string
-      conversationId?: number | null
     }
-    if (!body?.messages?.length) {
-      res.status(400).json({ error: 'messages required' })
+    if (!body?.message?.role) {
+      res.status(400).json({ error: 'message required' })
       return
     }
 
@@ -261,10 +262,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       (typeof body.model === 'string' && body.model.trim()) ||
       'anthropic/claude-sonnet-4.6'
 
+    // Pull the existing conversation from the DB — one row per message.
+    const tableId = tableIds.chatHistory()
+    const historyResult = await listRecords<Record<string, unknown>>(tableId, {
+      sort: 'Id', // ascending = chronological
+      limit: 1000,
+    })
+    const existingMessages = historyResult.list
+      .map(rowToMessage)
+      .filter((m): m is ORMessage => m !== null)
+
+    const fullMessages = [...existingMessages, body.message]
+
     const todayContext = await fetchTodayContext(body.clientNow)
     const { nowText } = inferTodayBounds(body.clientNow)
-
-    const { summary, recent } = await maybeCompact(body.messages, model)
+    const { summary, recent } = await maybeCompact(fullMessages, model)
     const systemPrompt = buildSystemPrompt(todayContext, nowText, summary)
 
     const conversation: ORMessage[] = [
@@ -296,9 +308,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       conversation.push(assistantMsg)
       newMessages.push(assistantMsg)
 
-      if (!choice.message.tool_calls?.length) {
-        break
-      }
+      if (!choice.message.tool_calls?.length) break
 
       for (const tc of choice.message.tool_calls) {
         const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
@@ -314,15 +324,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    // Persist the full conversation (everything except the dynamic system prompt).
-    const fullMessages = [...body.messages, ...newMessages]
-    const { id: conversationId, error: persistError } = await persistConversation(
-      body.conversationId,
-      fullMessages,
-      body.clientNow,
-    )
+    // Persist this turn: the user's new message + everything the AI/tools
+    // added. Sequential inserts preserve chronological order via auto Id.
+    const toInsert: ORMessage[] = [body.message, ...newMessages]
+    const persistErrors: string[] = []
+    for (const msg of toInsert) {
+      try {
+        await createRecord(tableId, messageToRow(msg))
+      } catch (err) {
+        persistErrors.push(err instanceof Error ? err.message : String(err))
+      }
+    }
 
-    res.status(200).json({ newMessages, conversationId, persistError })
+    res.status(200).json({
+      newMessages,
+      ...(persistErrors.length ? { persistError: persistErrors.join('; ') } : {}),
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     res.status(500).json({ error: message })
