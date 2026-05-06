@@ -28,7 +28,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const model =
       (typeof body.model === 'string' && body.model.trim()) ||
-      process.env.REASONING_MODEL ||
       'anthropic/claude-sonnet-4.6'
 
     const result = await callOpenRouter({
