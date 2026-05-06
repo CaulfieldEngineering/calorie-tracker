@@ -178,20 +178,18 @@ export function ChatPage() {
     <div className="flex h-full flex-col">
       <PageHeader title="Chat" />
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4">
-        <div className="mx-auto flex max-w-2xl flex-col gap-3">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
+        <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {messages.map((m) => (
             <ChatItem key={m.id} message={m} toolResults={toolResults} />
           ))}
           {pending && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl bg-slate-800 px-4 py-2.5 text-sm text-slate-400">
-                thinking…
-              </div>
-            </div>
+            <div className="text-xs text-slate-500">Thinking…</div>
           )}
           {error && (
-            <div className="rounded-lg bg-red-950 px-3 py-2 text-xs text-red-300">{error}</div>
+            <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+              {error}
+            </div>
           )}
         </div>
       </div>
@@ -202,19 +200,19 @@ export function ChatPage() {
           void send()
         }}
         onPaste={onPaste}
-        className="border-t border-slate-800 bg-slate-950 p-3"
+        className="border-t border-slate-800/60 bg-slate-950/80 px-4 py-3 backdrop-blur md:px-6"
       >
-        <div className="mx-auto flex max-w-2xl flex-col gap-2">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2">
           {staged.length > 0 && (
             <ul className="flex flex-wrap gap-2">
               {staged.map((a) => (
                 <li key={a.id} className="relative">
-                  <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-lg object-cover" />
+                  <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-md object-cover" />
                   <button
                     type="button"
                     onClick={() => removeStaged(a.id)}
                     aria-label="Remove attachment"
-                    className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
+                    className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
                   >
                     ×
                   </button>
@@ -235,12 +233,12 @@ export function ChatPage() {
                 }
               }}
               placeholder="What did you eat?"
-              className="flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              className="flex-1 resize-none rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
             />
             <button
               type="submit"
               disabled={pending || (!input.trim() && staged.length === 0)}
-              className="rounded-2xl bg-sky-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+              className="rounded-md bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
             >
               Send
             </button>
@@ -279,7 +277,7 @@ function ChatItem({
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl bg-sky-600 px-3 py-2 text-sm leading-relaxed text-white">
+        <div className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100">
           <MessageBody content={message.content} role="user" />
         </div>
       </div>
@@ -290,7 +288,7 @@ function ChatItem({
     <div className="flex flex-col items-start gap-2">
       {cards}
       {hasContent && (
-        <div className="max-w-[85%] rounded-2xl bg-slate-800 px-3 py-2 text-sm leading-relaxed text-slate-100">
+        <div className="max-w-[85%] text-sm leading-relaxed text-slate-200">
           <MessageBody content={message.content} role="assistant" />
         </div>
       )}

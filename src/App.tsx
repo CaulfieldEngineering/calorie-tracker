@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { BottomNav } from './components/BottomNav'
+import { DesktopNav, MobileNav } from './components/Nav'
 import { ChatPage } from './pages/Chat'
 import { DiaryPage } from './pages/Diary'
 import { SettingsPage } from './pages/Settings'
@@ -7,7 +7,8 @@ import { SettingsPage } from './pages/Settings'
 export default function App() {
   return (
     <BrowserRouter>
-      <div className="mx-auto flex h-full max-w-3xl flex-col">
+      <div className="flex h-full flex-col bg-slate-950">
+        <DesktopNav />
         <main className="min-h-0 flex-1">
           <Routes>
             <Route path="/" element={<ChatPage />} />
@@ -16,7 +17,7 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
-        <BottomNav />
+        <MobileNav />
       </div>
     </BrowserRouter>
   )
