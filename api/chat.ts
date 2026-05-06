@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
-import { listRecords, tableIds } from './_lib/nocodb.js'
+import { createRecord, listRecords, tableIds, updateRecord } from './_lib/nocodb.js'
 import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
 
 const MAX_TOOL_ROUNDS = 5
@@ -20,6 +20,12 @@ Modifying past entries:
 - Today's entries are listed below. Use entry_id to identify rows when calling update_food_entry or delete_food_entry.
 - For older entries, call list_entries first to find them.
 - When the user says things like "actually I only had half" or "delete the coffee", figure out which entry from context.
+
+Browsing past entries (THIS IS IMPORTANT):
+- The today's-entries context shown below is ONLY for today. It is NOT a summary of all the user's history.
+- When the user asks about anything outside today ("what did I eat yesterday?", "how many calories on Monday?", "did I have coffee this week?", "what's my last week look like?"), call list_entries with the right date range FIRST. Do not guess or rely on what was discussed earlier in the conversation.
+- The chat history is conversation, not data. The database is the source of truth. When in doubt, call list_entries.
+- After listing, summarize for the user in human terms (totals, trends, what they had) — never read out IDs.
 
 Defaults:
 - If the user does not specify a time, use the current local time given below.
@@ -80,6 +86,53 @@ function buildSystemPrompt(todayContext: string, nowText: string): string {
   return `${BASE_SYSTEM}\n\nCurrent local time for the user: ${nowText}\n\n${todayContext}`
 }
 
+function deriveTitle(messages: ORMessage[]): string {
+  const firstUser = messages.find((m) => m.role === 'user')
+  if (!firstUser) return 'New conversation'
+  const text =
+    typeof firstUser.content === 'string'
+      ? firstUser.content
+      : Array.isArray(firstUser.content)
+        ? firstUser.content
+            .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+            .map((p) => p.text)
+            .join(' ')
+        : ''
+  const trimmed = text.trim()
+  if (!trimmed) return 'Photo entry'
+  return trimmed.length > 80 ? trimmed.slice(0, 77) + '…' : trimmed
+}
+
+async function persistConversation(
+  conversationId: number | null | undefined,
+  fullMessages: ORMessage[],
+  clientNowIso: string | undefined,
+): Promise<number | null> {
+  try {
+    const tableId = tableIds.chatHistory()
+    const lastMessageAt = (clientNowIso ? new Date(clientNowIso) : new Date())
+      .toISOString()
+      .replace('T', ' ')
+      .slice(0, 19)
+    const fields = {
+      Title: deriveTitle(fullMessages),
+      Messages: JSON.stringify(fullMessages),
+      MessageCount: fullMessages.length,
+      LastMessageAt: lastMessageAt,
+    }
+    if (conversationId && Number.isFinite(conversationId)) {
+      await updateRecord(tableId, conversationId, fields)
+      return conversationId
+    }
+    const created = (await createRecord(tableId, fields)) as { Id: number }
+    return created.Id
+  } catch (err) {
+    // Don't fail the whole chat turn if persistence breaks.
+    console.error('chathistory persist failed:', err)
+    return conversationId ?? null
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
@@ -91,6 +144,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       messages: ORMessage[]
       model?: string
       clientNow?: string
+      conversationId?: number | null
     }
     if (!body?.messages?.length) {
       res.status(400).json({ error: 'messages required' })
@@ -150,7 +204,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    res.status(200).json({ newMessages })
+    // Persist the full conversation (everything except the dynamic system prompt).
+    const fullMessages = [...body.messages, ...newMessages]
+    const conversationId = await persistConversation(
+      body.conversationId,
+      fullMessages,
+      body.clientNow,
+    )
+
+    res.status(200).json({ newMessages, conversationId })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     res.status(500).json({ error: message })

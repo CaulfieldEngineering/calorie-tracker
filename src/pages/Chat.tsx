@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ChatContentPart, ChatMessage, ToolResult } from '../lib/types'
-import { postChat } from '../lib/api'
+import { listConversations, loadConversation, postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
@@ -13,24 +13,59 @@ function uid() {
   return Math.random().toString(36).slice(2, 10)
 }
 
+const GREETING: ChatMessage = {
+  id: 'greeting',
+  role: 'assistant',
+  content: 'Send a photo, label, or description of what you ate.',
+  createdAt: 0,
+}
+
 function hasImages(content: ChatMessage['content']): boolean {
   return Array.isArray(content) && content.some((p) => p.type === 'image_url')
 }
 
 export function ChatPage() {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: uid(),
-      role: 'assistant',
-      content: 'Send a photo, label, or description of what you ate.',
-      createdAt: Date.now(),
-    },
-  ])
+  const [messages, setMessages] = useState<ChatMessage[]>([GREETING])
+  const [conversationId, setConversationId] = useState<number | null>(null)
   const [input, setInput] = useState('')
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [restoring, setRestoring] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  // On mount, restore the most recent conversation if there is one.
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const list = await listConversations(1)
+        const latest = list[0]
+        if (!latest || cancelled) return
+        const full = await loadConversation(latest.Id)
+        if (cancelled) return
+        const restored: ChatMessage[] = (full.Messages ?? []).map((m) => ({
+          id: uid(),
+          role: m.role,
+          content: m.content,
+          tool_call_id: m.tool_call_id,
+          tool_calls: m.tool_calls,
+          createdAt: Date.now(),
+        }))
+        if (restored.length) {
+          setMessages(restored)
+          setConversationId(latest.Id)
+        }
+      } catch {
+        // Restore failure is non-fatal — start fresh.
+      } finally {
+        if (!cancelled) setRestoring(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   /** Map tool_call_id -> parsed ToolResult so EventCards can look up their result. */
   const toolResults = useMemo(() => {
@@ -46,6 +81,15 @@ export function ChatPage() {
     }
     return m
   }, [messages])
+
+  function startNewChat() {
+    if (pending) return
+    setMessages([GREETING])
+    setConversationId(null)
+    setStaged([])
+    setInput('')
+    setError(null)
+  }
 
   async function addFiles(files: FileList | File[]) {
     setError(null)
@@ -92,8 +136,10 @@ export function ChatPage() {
       content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts,
       createdAt: Date.now(),
     }
-    const next = [...messages, userMsg]
-    setMessages(next)
+    // Drop the static greeting before sending — the model doesn't need it.
+    const baseHistory = messages.filter((m) => m.id !== 'greeting')
+    const next = [...baseHistory, userMsg]
+    setMessages((cur) => [...cur, userMsg])
     setInput('')
     setStaged([])
     setPending(true)
@@ -116,6 +162,7 @@ export function ChatPage() {
         })),
         model,
         clientNow: new Date().toISOString(),
+        conversationId,
       })
 
       const appended: ChatMessage[] = res.newMessages.map((m) => ({
@@ -127,6 +174,7 @@ export function ChatPage() {
         createdAt: Date.now(),
       }))
       setMessages((cur) => [...cur, ...appended])
+      if (res.conversationId != null) setConversationId(res.conversationId)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -139,7 +187,25 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="Chat" />
+      <PageHeader title="Chat">
+        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>
+            {restoring
+              ? 'Restoring…'
+              : conversationId != null
+                ? `Continuing conversation`
+                : 'New conversation'}
+          </span>
+          <button
+            type="button"
+            onClick={startNewChat}
+            disabled={pending}
+            className="rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+          >
+            + New chat
+          </button>
+        </div>
+      </PageHeader>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">

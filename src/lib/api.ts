@@ -1,4 +1,4 @@
-import type { ChatMessage, DevNote, FoodEntry } from './types'
+import type { ChatHistoryFull, ChatHistoryRow, ChatMessage, DevNote, FoodEntry } from './types'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -11,10 +11,12 @@ export interface ChatRequest {
   messages: ChatRequestMessage[]
   model?: string
   clientNow?: string
+  conversationId?: number | null
 }
 
 export interface ChatResponse {
   newMessages: ChatRequestMessage[]
+  conversationId: number | null
 }
 
 async function request<T>(
@@ -139,4 +141,21 @@ export async function updateDevNote(id: number, patch: Partial<DevNote>): Promis
 
 export async function deleteDevNote(id: number): Promise<void> {
   await request<void>(`/api/devnotes/${id}`, { method: 'DELETE' }, 'deleteDevNote')
+}
+
+export async function listConversations(limit = 50): Promise<ChatHistoryRow[]> {
+  const json = await request<{ list?: ChatHistoryRow[] }>(
+    `/api/chathistory?limit=${limit}`,
+    {},
+    'listConversations',
+  )
+  return json.list ?? []
+}
+
+export async function loadConversation(id: number): Promise<ChatHistoryFull> {
+  return request<ChatHistoryFull>(`/api/chathistory/${id}`, {}, 'loadConversation')
+}
+
+export async function deleteConversation(id: number): Promise<void> {
+  await request<void>(`/api/chathistory/${id}`, { method: 'DELETE' }, 'deleteConversation')
 }
