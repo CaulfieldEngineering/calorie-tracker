@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { ChatContentPart, ChatMessage } from '../lib/types'
 import { postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
@@ -18,8 +20,7 @@ export function ChatPage() {
     {
       id: uid(),
       role: 'assistant',
-      content:
-        "Hey — what did you eat? Send a photo, a label, or just describe it. I'll figure out the calories.",
+      content: 'Send a photo, label, or description of what you ate.',
       createdAt: Date.now(),
     },
   ])
@@ -130,7 +131,7 @@ export function ChatPage() {
                   m.role === 'user' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-100'
                 }`}
               >
-                <MessageContent content={m.content} />
+                <MessageContent content={m.content} role={m.role} />
               </div>
             </li>
           ))}
@@ -206,13 +207,29 @@ export function ChatPage() {
   )
 }
 
-function MessageContent({ content }: { content: ChatMessage['content'] }) {
-  if (typeof content === 'string') return <span className="whitespace-pre-wrap">{content}</span>
+function MessageContent({
+  content,
+  role,
+}: {
+  content: ChatMessage['content']
+  role: ChatMessage['role']
+}) {
+  if (typeof content === 'string') {
+    return role === 'assistant' ? (
+      <Markdown text={content} />
+    ) : (
+      <span className="whitespace-pre-wrap">{content}</span>
+    )
+  }
   return (
     <div className="flex flex-col gap-2">
       {content.map((p, i) =>
         p.type === 'text' ? (
-          <span key={i} className="whitespace-pre-wrap">{p.text}</span>
+          role === 'assistant' ? (
+            <Markdown key={i} text={p.text} />
+          ) : (
+            <span key={i} className="whitespace-pre-wrap">{p.text}</span>
+          )
         ) : (
           <img
             key={i}
@@ -222,6 +239,53 @@ function MessageContent({ content }: { content: ChatMessage['content'] }) {
           />
         ),
       )}
+    </div>
+  )
+}
+
+function Markdown({ text }: { text: string }) {
+  return (
+    <div className="markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          p: ({ children }) => <p className="my-1 first:mt-0 last:mb-0">{children}</p>,
+          ul: ({ children }) => <ul className="my-1 ml-4 list-disc">{children}</ul>,
+          ol: ({ children }) => <ol className="my-1 ml-4 list-decimal">{children}</ol>,
+          li: ({ children }) => <li className="my-0.5">{children}</li>,
+          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+          em: ({ children }) => <em className="italic">{children}</em>,
+          h1: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
+          h2: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
+          h3: ({ children }) => <h3 className="my-1 text-sm font-semibold">{children}</h3>,
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noreferrer" className="text-sky-400 underline">
+              {children}
+            </a>
+          ),
+          code: ({ children }) => (
+            <code className="rounded bg-slate-700 px-1 py-0.5 text-[0.85em]">{children}</code>
+          ),
+          pre: ({ children }) => (
+            <pre className="my-1 overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs">{children}</pre>
+          ),
+          hr: () => <hr className="my-2 border-slate-700" />,
+          blockquote: ({ children }) => (
+            <blockquote className="my-1 border-l-2 border-slate-600 pl-2 text-slate-300">
+              {children}
+            </blockquote>
+          ),
+          table: ({ children }) => (
+            <table className="my-1 border-collapse text-xs">{children}</table>
+          ),
+          th: ({ children }) => (
+            <th className="border border-slate-700 px-2 py-1 text-left">{children}</th>
+          ),
+          td: ({ children }) => <td className="border border-slate-700 px-2 py-1">{children}</td>,
+        }}
+      >
+        {text}
+      </ReactMarkdown>
     </div>
   )
 }
