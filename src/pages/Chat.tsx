@@ -106,6 +106,8 @@ export function ChatPage() {
 
   // On mount, refresh from the server. Cache gives us instant paint; this
   // catches up any updates from another device or a stale local cache.
+  // Critical: do NOT clobber a longer cache with a shorter server result —
+  // that would happen if a recent turn failed to persist on the server.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -123,10 +125,23 @@ export function ChatPage() {
           tool_calls: m.tool_calls,
           createdAt: Date.now(),
         }))
-        if (restored.length) {
-          setMessages(restored)
-          setConversationId(latest.Id)
-        }
+        // Always adopt the server's conversation id so subsequent saves target
+        // the right row.
+        setConversationId(latest.Id)
+        if (restored.length === 0) return
+        setMessages((cur) => {
+          const localReal = cur.filter((m) => m.id !== 'greeting').length
+          if (restored.length >= localReal) {
+            // Server is at least as fresh — adopt it.
+            return restored
+          }
+          // Server has fewer messages than we have locally, meaning at least
+          // one recent turn never persisted. Keep our local copy.
+          console.warn(
+            `[chat] keeping local history (${localReal} msgs); server has only ${restored.length}`,
+          )
+          return cur
+        })
       } catch {
         // Restore failure is non-fatal — keep whatever we have from cache.
       }
@@ -235,6 +250,9 @@ export function ChatPage() {
       }))
       setMessages((cur) => [...cur, ...appended])
       if (res.conversationId != null) setConversationId(res.conversationId)
+      if (res.persistError) {
+        setError(`Saved locally only — server save failed: ${res.persistError}`)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {

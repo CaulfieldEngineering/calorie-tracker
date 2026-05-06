@@ -211,7 +211,7 @@ async function persistConversation(
   conversationId: number | null | undefined,
   fullMessages: ORMessage[],
   clientNowIso: string | undefined,
-): Promise<number | null> {
+): Promise<{ id: number | null; error?: string }> {
   try {
     const tableId = tableIds.chatHistory()
     const lastMessageAt = (clientNowIso ? new Date(clientNowIso) : new Date())
@@ -226,14 +226,16 @@ async function persistConversation(
     }
     if (conversationId && Number.isFinite(conversationId)) {
       await updateRecord(tableId, conversationId, fields)
-      return conversationId
+      return { id: conversationId }
     }
     const created = (await createRecord(tableId, fields)) as { Id: number }
-    return created.Id
+    return { id: created.Id }
   } catch (err) {
-    // Don't fail the whole chat turn if persistence breaks.
-    console.error('chathistory persist failed:', err)
-    return conversationId ?? null
+    // Don't fail the whole chat turn if persistence breaks — but surface it
+    // so the client can warn the user that this turn won't be on other devices.
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('chathistory persist failed:', message)
+    return { id: conversationId ?? null, error: message }
   }
 }
 
@@ -314,13 +316,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // Persist the full conversation (everything except the dynamic system prompt).
     const fullMessages = [...body.messages, ...newMessages]
-    const conversationId = await persistConversation(
+    const { id: conversationId, error: persistError } = await persistConversation(
       body.conversationId,
       fullMessages,
       body.clientNow,
     )
 
-    res.status(200).json({ newMessages, conversationId })
+    res.status(200).json({ newMessages, conversationId, persistError })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     res.status(500).json({ error: message })
