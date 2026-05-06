@@ -17,6 +17,8 @@ export interface ChatRequest {
 export interface ChatResponse {
   newMessages: ChatRequestMessage[]
   conversationId: number | null
+  /** Set when server failed to save this turn to NocoDB; turn is in memory only. */
+  persistError?: string
 }
 
 async function request<T>(
