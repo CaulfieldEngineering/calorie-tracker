@@ -41,6 +41,17 @@ export interface ChatMessage {
   createdAt: number
 }
 
+/** A source backing a calorie/macro estimate. Tier 1 (label photo) is the
+ *  highest quality; tier 6 (training knowledge) is the lowest. */
+export interface Citation {
+  tier: 1 | 2 | 3 | 4 | 5 | 6
+  title: string
+  url?: string
+  /** Free-form short note: "Brand official", "USDA FDC entry #12345", etc. */
+  source_type?: string
+  snippet?: string
+}
+
 export interface FoodEntry {
   Id?: number
   /** ISO-ish "YYYY-MM-DD HH:mm:ss" stored in NocoDB DateTime column */
@@ -52,6 +63,8 @@ export interface FoodEntry {
   Carbs_g: number
   Fat_g: number
   AI_Confidence: 'low' | 'medium' | 'high'
+  /** JSON-serialized array of Citation objects in NocoDB; parsed on read. */
+  Citations?: Citation[] | string | null
   Photos?: NocoAttachment[]
   CreatedAt?: string
   UpdatedAt?: string

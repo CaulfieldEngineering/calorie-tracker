@@ -15,7 +15,7 @@ export const TOOLS = [
     function: {
       name: 'save_food_entry',
       description:
-        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this.',
+        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this. ALWAYS include at least one citation backing the estimate.',
       parameters: {
         type: 'object',
         properties: {
@@ -33,8 +33,31 @@ export const TOOLS = [
           carbs_g: { type: 'number' },
           fat_g: { type: 'number' },
           ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+          citations: {
+            type: 'array',
+            description:
+              'Sources backing the calorie/macro estimate, ordered by quality. Tier 1 (photographed nutrition label) is highest, tier 6 (AI training knowledge alone) is lowest. ALWAYS include at least one. If only tier 6 is available, set ai_confidence to "low".',
+            items: {
+              type: 'object',
+              properties: {
+                tier: {
+                  type: 'integer',
+                  description:
+                    '1: photographed nutrition label. 2: photographed menu/packaging. 3: brand or restaurant official page. 4: USDA FoodData Central. 5: reputable database (Cronometer, verified MyFitnessPal). 6: AI training knowledge.',
+                },
+                title: {
+                  type: 'string',
+                  description: 'Short human-readable label, e.g. "Chick-fil-A nutrition page" or "USDA FDC #173410 — egg, whole, raw".',
+                },
+                url: { type: 'string', description: 'URL when available (omit for tier 1/2 photo or tier 6 training).' },
+                source_type: { type: 'string', description: 'Optional source category, e.g. "brand", "USDA", "training".' },
+                snippet: { type: 'string', description: 'Optional short quote/excerpt supporting the numbers.' },
+              },
+              required: ['tier', 'title'],
+            },
+          },
         },
-        required: ['description', 'meal', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'ai_confidence'],
+        required: ['description', 'meal', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'ai_confidence', 'citations'],
       },
     },
   },
@@ -151,6 +174,10 @@ function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
   // DateTime gets special treatment: always normalize, default if missing.
   if (args.datetime !== undefined || fallbackNow !== undefined) {
     out.DateTime = normalizeDateTime(args.datetime, fallbackNow)
+  }
+  // Citations get JSON-serialized into the Citations LongText column.
+  if (Array.isArray(args.citations) && args.citations.length > 0) {
+    out.Citations = JSON.stringify(args.citations)
   }
   return out
 }

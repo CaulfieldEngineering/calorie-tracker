@@ -1,7 +1,10 @@
 @import "tailwindcss";
 
 html, body, #root {
+  /* 100dvh tracks the dynamic viewport (iOS PWA address-bar quirks); 100%
+   * is the fallback for older browsers. */
   height: 100%;
+  height: 100dvh;
   background-color: #0f172a;
   color: #f8fafc;
   -webkit-font-smoothing: antialiased;
@@ -14,6 +17,6 @@ body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-/* Allow safe-area padding on iPhone PWAs */
+/* iOS safe-area padding for PWAs. */
 .safe-top { padding-top: env(safe-area-inset-top); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
