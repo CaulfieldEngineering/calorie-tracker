@@ -27,7 +27,7 @@ const GREETING: ChatMessage = {
   createdAt: 0,
 }
 
-const CACHE_KEY = 'calorie-tracker.chat.v2'
+const CACHE_KEY = 'calorie-tracker.chat.v3'
 
 interface ChatCache {
   messages: ChatMessage[]
@@ -169,16 +169,34 @@ export function ChatPage() {
   }, [input])
 
   // Refresh from server. Cache gives us instant paint; this keeps state in sync
-  // across devices and corrects any drift. Never clobber a longer local cache
-  // with a shorter server result — defends against a recent turn that didn't
-  // make it to the DB.
+  // across devices and corrects any drift. We never clobber a longer local
+  // cache with a shorter server result — that would lose a recent turn that
+  // didn't persist. But if the server is empty AND our cache contains any
+  // image-placeholder messages (ghosts from a wiped conversation), we drop
+  // the cache entirely so the user doesn't keep seeing fake messages.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
         const rows = await listChatMessages()
         if (cancelled) return
-        if (rows.length === 0) return
+        if (rows.length === 0) {
+          // Server has nothing. If our cache only has greeting + ghost messages
+          // with cached_image placeholders that have no DB backing, clear it.
+          setMessages((cur) => {
+            const real = cur.filter((m) => m.id !== 'greeting')
+            const hasGhostImages = real.some(
+              (m) =>
+                Array.isArray(m.content) &&
+                m.content.some(
+                  (p) =>
+                    p.type === 'image_url' && p.image_url.url === '__cached_image__',
+                ),
+            )
+            return hasGhostImages ? [GREETING] : cur
+          })
+          return
+        }
         const restored = rows.map(rowToMessage)
         setMessages((cur) => {
           const localReal = cur.filter((m) => m.id !== 'greeting').length
