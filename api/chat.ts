@@ -5,6 +5,20 @@ import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
 
 const MAX_TOOL_ROUNDS = 5
 
+/**
+ * History compaction:
+ *  - When the persisted message array exceeds COMPACT_AFTER, we summarize the
+ *    older portion into a short note and only send the summary + the last
+ *    KEEP_RECENT messages to the model. The full history is still persisted to
+ *    NocoDB so the client keeps showing everything.
+ *  - We avoid splitting between an assistant tool_calls and its matching tool
+ *    messages (would orphan tool results), and we avoid compacting if the most
+ *    recent assistant turn is a pending question — that signals an in-progress
+ *    food entry where context shouldn't be lossily compressed.
+ */
+const COMPACT_AFTER = 30
+const KEEP_RECENT = 20
+
 const BASE_SYSTEM = `You are a calorie and macronutrient logger.
 
 For each food the user describes (text, photo, or label):
@@ -82,8 +96,93 @@ async function fetchTodayContext(clientNowIso: string | undefined): Promise<stri
   }
 }
 
-function buildSystemPrompt(todayContext: string, nowText: string): string {
-  return `${BASE_SYSTEM}\n\nCurrent local time for the user: ${nowText}\n\n${todayContext}`
+function buildSystemPrompt(todayContext: string, nowText: string, summary: string | null): string {
+  const blocks = [BASE_SYSTEM]
+  if (summary) {
+    blocks.push(
+      `\n[Summary of earlier conversation, compacted to save space]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user.]`,
+    )
+  }
+  blocks.push(`\nCurrent local time for the user: ${nowText}`)
+  blocks.push(`\n${todayContext}`)
+  return blocks.join('\n')
+}
+
+function lastAssistantText(messages: ORMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'assistant' && typeof m.content === 'string') return m.content
+  }
+  return ''
+}
+
+function pendingQuestion(messages: ORMessage[]): boolean {
+  // The very last message is the new user message we're answering. Look at the
+  // assistant message before it — if it ends with "?", a follow-up is open.
+  const trimmed = lastAssistantText(messages.slice(0, -1)).trim()
+  return trimmed.endsWith('?')
+}
+
+function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
+  let split = Math.max(0, desiredSplit)
+  while (split < messages.length) {
+    const prev = messages[split - 1]
+    const next = messages[split]
+    // Don't orphan tool results from their assistant tool_calls.
+    if (prev?.role === 'assistant' && prev.tool_calls?.length) {
+      split++
+      continue
+    }
+    if (next?.role === 'tool') {
+      split++
+      continue
+    }
+    break
+  }
+  return split
+}
+
+async function maybeCompact(
+  messages: ORMessage[],
+  model: string,
+): Promise<{ summary: string | null; recent: ORMessage[] }> {
+  if (messages.length <= COMPACT_AFTER) {
+    return { summary: null, recent: messages }
+  }
+  if (pendingQuestion(messages)) {
+    // Don't compact mid-entry — the AI just asked a clarifying question and
+    // the user is answering it.
+    return { summary: null, recent: messages }
+  }
+
+  const split = findSafeSplit(messages, messages.length - KEEP_RECENT)
+  if (split <= 1) return { summary: null, recent: messages }
+
+  const older = messages.slice(0, split)
+  const recent = messages.slice(split)
+
+  try {
+    const result = await callOpenRouter({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant can stay coherent without holding the full history in context. Focus on: what foods were logged or modified, the user\'s preferences/habits revealed, and any context that might come up again. Plain text. 5–8 sentences max. No preamble, no "the user said", just the facts.',
+        },
+        ...older,
+        { role: 'user', content: 'Summarize the conversation above.' },
+      ],
+      temperature: 0.1,
+      max_tokens: 500,
+    })
+    const text = result.choices[0]?.message.content
+    const summary = typeof text === 'string' ? text.trim() : null
+    return { summary: summary || null, recent }
+  } catch (err) {
+    console.error('compaction summary failed:', err)
+    return { summary: null, recent: messages }
+  }
 }
 
 function deriveTitle(messages: ORMessage[]): string {
@@ -157,11 +256,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const todayContext = await fetchTodayContext(body.clientNow)
     const { nowText } = inferTodayBounds(body.clientNow)
-    const systemPrompt = buildSystemPrompt(todayContext, nowText)
+
+    const { summary, recent } = await maybeCompact(body.messages, model)
+    const systemPrompt = buildSystemPrompt(todayContext, nowText, summary)
 
     const conversation: ORMessage[] = [
       { role: 'system', content: systemPrompt },
-      ...body.messages,
+      ...recent,
     ]
     const newMessages: ORMessage[] = []
 
