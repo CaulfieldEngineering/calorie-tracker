@@ -20,8 +20,7 @@ const TABLE_NAME = 'FoodEntries'
 
 const COLUMNS = [
   { column_name: 'Description', title: 'Description', uidt: 'LongText', pv: true },
-  { column_name: 'Date', title: 'Date', uidt: 'Date' },
-  { column_name: 'Time', title: 'Time', uidt: 'Time' },
+  { column_name: 'DateTime', title: 'DateTime', uidt: 'DateTime' },
   {
     column_name: 'Meal',
     title: 'Meal',

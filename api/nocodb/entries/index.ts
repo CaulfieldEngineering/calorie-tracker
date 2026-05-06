@@ -9,13 +9,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
       const where = [
-        from ? `(Date,ge,exactDate,${from})` : null,
-        to ? `(Date,le,exactDate,${to})` : null,
+        from ? `(DateTime,ge,exactDate,${from})` : null,
+        to ? `(DateTime,le,exactDate,${to})` : null,
       ].filter(Boolean).join('~and')
 
       const result = await listRecords(tableId, {
         where: where || undefined,
-        sort: '-Date,-Time',
+        sort: '-DateTime',
         limit: 200,
       })
       res.status(200).json(result)

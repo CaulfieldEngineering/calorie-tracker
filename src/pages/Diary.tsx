@@ -13,6 +13,15 @@ function rangeBounds(range: Range): { from: string; to: string } {
   return { from: start.toISOString().slice(0, 10), to }
 }
 
+function formatWhen(iso: string): string {
+  if (!iso) return ''
+  const d = new Date(iso.includes('T') ? iso : iso.replace(' ', 'T'))
+  if (isNaN(d.getTime())) return iso
+  const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  return `${date} · ${time}`
+}
+
 export function DiaryPage() {
   const [range, setRange] = useState<Range>('today')
   const [entries, setEntries] = useState<FoodEntry[]>([])
@@ -97,7 +106,7 @@ export function DiaryPage() {
             {entries.map((e) => (
               <li key={e.Id} className="rounded-xl border border-slate-800 bg-slate-900 p-3">
                 <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>{e.Date} · {e.Time?.slice(0, 5)} · {e.Meal}</span>
+                  <span>{formatWhen(e.DateTime)} · {e.Meal}</span>
                   <span>{Math.round(e.Calories ?? 0)} kcal</span>
                 </div>
                 <div className="mt-1 text-sm text-slate-100">{e.Description}</div>
