@@ -1,8 +1,10 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, listRecords } from '../../_lib/nocodb.js'
+import { createRecord, listRecords, tableIds } from '../../_lib/nocodb.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
+    const tableId = tableIds.foodEntries()
+
     if (req.method === 'GET') {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
@@ -11,7 +13,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         to ? `(Date,le,${to})` : null,
       ].filter(Boolean).join('~and')
 
-      const result = await listRecords({
+      const result = await listRecords(tableId, {
         where: where || undefined,
         sort: '-Date,-Time',
         limit: 200,
@@ -22,7 +24,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === 'POST') {
       const body = req.body as Record<string, unknown>
-      const created = await createRecord(body)
+      const created = await createRecord(tableId, body)
       res.status(201).json(created)
       return
     }

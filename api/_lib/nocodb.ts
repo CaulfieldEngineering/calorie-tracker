@@ -8,10 +8,6 @@ function base() {
   return env('NOCODB_BASE_URL').replace(/\/$/, '')
 }
 
-function tableId() {
-  return env('NOCODB_TABLE_ID')
-}
-
 function headers() {
   return {
     'xc-token': env('NOCODB_API_TOKEN'),
@@ -26,7 +22,10 @@ export interface NocoListParams {
   offset?: number
 }
 
-export async function listRecords<T = unknown>(params: NocoListParams = {}): Promise<{
+export async function listRecords<T = unknown>(
+  tableId: string,
+  params: NocoListParams = {},
+): Promise<{
   list: T[]
   pageInfo: { totalRows: number; page: number; pageSize: number; isFirstPage: boolean; isLastPage: boolean }
 }> {
@@ -35,14 +34,17 @@ export async function listRecords<T = unknown>(params: NocoListParams = {}): Pro
   if (params.sort) search.set('sort', params.sort)
   if (params.limit) search.set('limit', String(params.limit))
   if (params.offset) search.set('offset', String(params.offset))
-  const url = `${base()}/api/v2/tables/${tableId()}/records?${search}`
+  const url = `${base()}/api/v2/tables/${tableId}/records?${search}`
   const res = await fetch(url, { headers: headers() })
   if (!res.ok) throw new Error(`NocoDB list ${res.status}: ${await res.text()}`)
   return res.json() as ReturnType<typeof listRecords<T>>
 }
 
-export async function createRecord<T = unknown>(record: Record<string, unknown>): Promise<T> {
-  const url = `${base()}/api/v2/tables/${tableId()}/records`
+export async function createRecord<T = unknown>(
+  tableId: string,
+  record: Record<string, unknown>,
+): Promise<T> {
+  const url = `${base()}/api/v2/tables/${tableId}/records`
   const res = await fetch(url, {
     method: 'POST',
     headers: headers(),
@@ -52,8 +54,12 @@ export async function createRecord<T = unknown>(record: Record<string, unknown>)
   return res.json() as Promise<T>
 }
 
-export async function updateRecord<T = unknown>(id: number, patch: Record<string, unknown>): Promise<T> {
-  const url = `${base()}/api/v2/tables/${tableId()}/records`
+export async function updateRecord<T = unknown>(
+  tableId: string,
+  id: number,
+  patch: Record<string, unknown>,
+): Promise<T> {
+  const url = `${base()}/api/v2/tables/${tableId}/records`
   const res = await fetch(url, {
     method: 'PATCH',
     headers: headers(),
@@ -63,12 +69,17 @@ export async function updateRecord<T = unknown>(id: number, patch: Record<string
   return res.json() as Promise<T>
 }
 
-export async function deleteRecord(id: number): Promise<void> {
-  const url = `${base()}/api/v2/tables/${tableId()}/records`
+export async function deleteRecord(tableId: string, id: number): Promise<void> {
+  const url = `${base()}/api/v2/tables/${tableId}/records`
   const res = await fetch(url, {
     method: 'DELETE',
     headers: headers(),
     body: JSON.stringify({ Id: id }),
   })
   if (!res.ok) throw new Error(`NocoDB delete ${res.status}: ${await res.text()}`)
+}
+
+export const tableIds = {
+  foodEntries: () => env('NOCODB_TABLEID_FOODENTRIES'),
+  chatHistory: () => env('NOCODB_TABLEID_CHATHISTORY'),
 }
