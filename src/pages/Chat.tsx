@@ -5,7 +5,7 @@ import type { ChatContentPart, ChatMessage } from '../lib/types'
 import { postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
-import { AttachMenu } from '../components/AttachMenu'
+import { AttachButton } from '../components/AttachButton'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -179,7 +179,7 @@ export function ChatPage() {
             </ul>
           )}
           <div className="flex items-end gap-2">
-            <AttachMenu onFiles={(f) => void addFiles(f)} />
+            <AttachButton onFiles={(f) => void addFiles(f)} />
             <textarea
               rows={1}
               value={input}
