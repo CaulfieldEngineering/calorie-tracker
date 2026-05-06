@@ -1,0 +1,47 @@
+const MAX_DIM = 1568
+const JPEG_QUALITY = 0.85
+
+export interface ImageAttachment {
+  id: string
+  dataUrl: string
+  width: number
+  height: number
+  bytes: number
+}
+
+export async function fileToAttachment(file: File): Promise<ImageAttachment> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error(`unsupported file type: ${file.type}`)
+  }
+
+  const bitmap = await createImageBitmap(file)
+  const { width, height } = fit(bitmap.width, bitmap.height, MAX_DIM)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas 2d context unavailable')
+  ctx.drawImage(bitmap, 0, 0, width, height)
+  bitmap.close?.()
+
+  const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY)
+  return {
+    id: Math.random().toString(36).slice(2, 10),
+    dataUrl,
+    width,
+    height,
+    bytes: Math.round((dataUrl.length * 3) / 4),
+  }
+}
+
+function fit(w: number, h: number, max: number) {
+  if (w <= max && h <= max) return { width: w, height: h }
+  const ratio = w > h ? max / w : max / h
+  return { width: Math.round(w * ratio), height: Math.round(h * ratio) }
+}
+
+export async function filesToAttachments(files: FileList | File[]): Promise<ImageAttachment[]> {
+  const arr = Array.from(files).filter((f) => f.type.startsWith('image/'))
+  return Promise.all(arr.map(fileToAttachment))
+}

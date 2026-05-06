@@ -1,10 +1,16 @@
 import { useRef, useState } from 'react'
-import type { ChatMessage } from '../lib/types'
+import type { ChatContentPart, ChatMessage } from '../lib/types'
 import { postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
+import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
+import { AttachMenu } from '../components/AttachMenu'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
+}
+
+function hasImages(content: ChatMessage['content']): boolean {
+  return Array.isArray(content) && content.some((p) => p.type === 'image_url')
 }
 
 export function ChatPage() {
@@ -18,29 +24,74 @@ export function ChatPage() {
     },
   ])
   const [input, setInput] = useState('')
+  const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
+  async function addFiles(files: FileList | File[]) {
+    setError(null)
+    try {
+      const next = await filesToAttachments(files)
+      if (next.length) setStaged((s) => [...s, ...next])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  async function onPaste(e: React.ClipboardEvent) {
+    const items = Array.from(e.clipboardData.items)
+    const files = items
+      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => !!f)
+    if (!files.length) return
+    e.preventDefault()
+    setError(null)
+    try {
+      const atts = await Promise.all(files.map(fileToAttachment))
+      setStaged((s) => [...s, ...atts])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  function removeStaged(id: string) {
+    setStaged((s) => s.filter((a) => a.id !== id))
+  }
+
   async function send() {
-    if (!input.trim() || pending) return
+    if (pending) return
+    if (!input.trim() && staged.length === 0) return
+
+    const parts: ChatContentPart[] = []
+    if (input.trim()) parts.push({ type: 'text', text: input.trim() })
+    for (const a of staged) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } })
+
     const userMsg: ChatMessage = {
       id: uid(),
       role: 'user',
-      content: input.trim(),
+      content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts,
       createdAt: Date.now(),
     }
     const next = [...messages, userMsg]
     setMessages(next)
     setInput('')
+    setStaged([])
     setPending(true)
     setError(null)
 
     try {
-      const { reasoningModel } = loadSettings()
+      const settings = loadSettings()
+      const conversationHasImages = next.some((m) => hasImages(m.content))
+      const model =
+        (conversationHasImages && settings.visionModel) ||
+        settings.reasoningModel ||
+        undefined
+
       const res = await postChat({
         messages: next.map((m) => ({ role: m.role, content: m.content })),
-        model: reasoningModel || undefined,
+        model,
       })
       setMessages((cur) => [
         ...cur,
@@ -75,21 +126,11 @@ export function ChatPage() {
               className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               <div
-                className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                  m.role === 'user'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-800 text-slate-100'
+                className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
+                  m.role === 'user' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-100'
                 }`}
               >
-                {typeof m.content === 'string'
-                  ? m.content
-                  : m.content.map((p, i) =>
-                      p.type === 'text' ? (
-                        <span key={i}>{p.text}</span>
-                      ) : (
-                        <img key={i} src={p.image_url.url} alt="" className="mt-1 rounded-lg" />
-                      )
-                    )}
+                <MessageContent content={m.content} />
               </div>
             </li>
           ))}
@@ -101,9 +142,7 @@ export function ChatPage() {
             </li>
           )}
           {error && (
-            <li className="rounded-lg bg-red-950 px-3 py-2 text-xs text-red-300">
-              {error}
-            </li>
+            <li className="rounded-lg bg-red-950 px-3 py-2 text-xs text-red-300">{error}</li>
           )}
         </ul>
       </div>
@@ -113,31 +152,76 @@ export function ChatPage() {
           e.preventDefault()
           void send()
         }}
+        onPaste={onPaste}
         className="border-t border-slate-800 bg-slate-950 p-3"
       >
-        <div className="mx-auto flex max-w-2xl items-end gap-2">
-          <textarea
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-            placeholder="What did you eat?"
-            className="flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={pending || !input.trim()}
-            className="rounded-2xl bg-sky-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
-          >
-            Send
-          </button>
+        <div className="mx-auto flex max-w-2xl flex-col gap-2">
+          {staged.length > 0 && (
+            <ul className="flex flex-wrap gap-2">
+              {staged.map((a) => (
+                <li key={a.id} className="relative">
+                  <img
+                    src={a.dataUrl}
+                    alt=""
+                    className="h-16 w-16 rounded-lg object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeStaged(a.id)}
+                    aria-label="Remove attachment"
+                    className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-end gap-2">
+            <AttachMenu onFiles={(f) => void addFiles(f)} />
+            <textarea
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void send()
+                }
+              }}
+              placeholder="What did you eat?"
+              className="flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={pending || (!input.trim() && staged.length === 0)}
+              className="rounded-2xl bg-sky-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+            >
+              Send
+            </button>
+          </div>
         </div>
       </form>
+    </div>
+  )
+}
+
+function MessageContent({ content }: { content: ChatMessage['content'] }) {
+  if (typeof content === 'string') return <span className="whitespace-pre-wrap">{content}</span>
+  return (
+    <div className="flex flex-col gap-2">
+      {content.map((p, i) =>
+        p.type === 'text' ? (
+          <span key={i} className="whitespace-pre-wrap">{p.text}</span>
+        ) : (
+          <img
+            key={i}
+            src={p.image_url.url}
+            alt=""
+            className="max-h-64 max-w-full rounded-lg"
+          />
+        ),
+      )}
     </div>
   )
 }
