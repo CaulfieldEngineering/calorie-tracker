@@ -9,8 +9,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
       const where = [
-        from ? `(Date,ge,${from})` : null,
-        to ? `(Date,le,${to})` : null,
+        from ? `(Date,ge,exactDate,${from})` : null,
+        to ? `(Date,le,exactDate,${to})` : null,
       ].filter(Boolean).join('~and')
 
       const result = await listRecords(tableId, {
