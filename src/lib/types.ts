@@ -91,3 +91,17 @@ export interface DevNote {
   UserAgent?: string
   CreatedAt?: string
 }
+
+/** Lightweight ChatHistory row (no Messages payload). */
+export interface ChatHistoryRow {
+  Id: number
+  Title: string
+  MessageCount?: number
+  LastMessageAt?: string
+  CreatedAt?: string
+}
+
+/** Full conversation row including the parsed message array. */
+export interface ChatHistoryFull extends ChatHistoryRow {
+  Messages: ChatMessage[]
+}
