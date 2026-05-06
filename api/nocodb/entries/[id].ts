@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { deleteRecord, updateRecord } from '../../_lib/nocodb.js'
+import { deleteRecord, tableIds, updateRecord } from '../../_lib/nocodb.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const id = Number(req.query.id)
@@ -9,15 +9,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const tableId = tableIds.foodEntries()
+
     if (req.method === 'PATCH') {
       const body = req.body as Record<string, unknown>
-      const updated = await updateRecord(id, body)
+      const updated = await updateRecord(tableId, id, body)
       res.status(200).json(updated)
       return
     }
 
     if (req.method === 'DELETE') {
-      await deleteRecord(id)
+      await deleteRecord(tableId, id)
       res.status(204).end()
       return
     }
