@@ -92,11 +92,24 @@ export interface DevNote {
   CreatedAt?: string
 }
 
+/** Attachment metadata as returned by NocoDB on read. NocoDB regenerates
+ *  the signedUrl on every fetch — the unsigned `url` is S3 403. */
+export interface NocoAttachmentMeta {
+  url?: string
+  signedUrl?: string
+  title?: string
+  mimetype?: string
+  size?: number
+  width?: number
+  height?: number
+}
+
 /** One row from the ChatHistory table — a single message. */
 export interface ChatHistoryRow {
   Id: number
   Role: ChatRole
   Content: string | null
+  Attachments?: NocoAttachmentMeta[] | string | null
   ToolCalls?: string | null
   ToolCallId?: string | null
   CreatedAt?: string

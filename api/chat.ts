@@ -1,6 +1,12 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
-import { createRecord, listRecords, tableIds } from './_lib/nocodb.js'
+import {
+  createRecord,
+  listRecords,
+  tableIds,
+  uploadDataUrl,
+  type NocoAttachmentMeta,
+} from './_lib/nocodb.js'
 import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
 
 const MAX_TOOL_ROUNDS = 5
@@ -187,25 +193,45 @@ async function maybeCompact(
   }
 }
 
+function parseAttachments(raw: unknown): NocoAttachmentMeta[] {
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw as NocoAttachmentMeta[]
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? (parsed as NocoAttachmentMeta[]) : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+function attachmentToImagePart(att: NocoAttachmentMeta) {
+  // NocoDB regenerates signedUrl on every read; the unsigned `url` is S3 403.
+  const url = att.signedUrl ?? att.url
+  if (!url) return null
+  return { type: 'image_url' as const, image_url: { url } }
+}
+
 /** Convert a ChatHistory NocoDB row back into an OpenRouter message shape. */
 function rowToMessage(row: Record<string, unknown>): ORMessage | null {
   const role = row.Role as ORMessage['role'] | undefined
   if (!role) return null
 
-  let content: ORMessage['content'] = null
-  if (typeof row.Content === 'string') {
-    const raw = row.Content
-    // Try parsing as JSON array first (for messages with image parts).
-    try {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) {
-        content = parsed
-      } else {
-        content = raw
-      }
-    } catch {
-      content = raw
-    }
+  const text = typeof row.Content === 'string' && row.Content !== '' ? row.Content : null
+  const attachments = parseAttachments(row.Attachments).map(attachmentToImagePart).filter(
+    (p): p is NonNullable<typeof p> => p !== null,
+  )
+
+  let content: ORMessage['content']
+  if (attachments.length > 0) {
+    const parts: NonNullable<ORMessage['content']> = []
+    if (text) parts.push({ type: 'text', text })
+    for (const a of attachments) parts.push(a)
+    content = parts as ORMessage['content']
+  } else {
+    content = text
   }
 
   let tool_calls: ORMessage['tool_calls']
@@ -226,19 +252,84 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
   }
 }
 
-/** Convert an OpenRouter message into ChatHistory column fields. */
-function messageToRow(msg: ORMessage): Record<string, unknown> {
-  let contentField: string | null = null
-  if (msg.content == null) contentField = null
-  else if (typeof msg.content === 'string') contentField = msg.content
-  else contentField = JSON.stringify(msg.content)
+/**
+ * Persist a single message as a row in ChatHistory.
+ *
+ * For messages with inline base64 image data URLs, this uploads each image
+ * to NocoDB storage and stores the resulting metadata in the Attachments
+ * column. The Content cell only ever holds the text portion of the message,
+ * so the row stays tiny and the table stays browseable.
+ *
+ * Returns the rewritten message (with image URLs swapped in for data URLs)
+ * so the caller can echo it back to the client to free in-memory data URLs.
+ * On upload failure we fall back to keeping the data URL in Content so the
+ * message isn't lost — lossy but safe.
+ */
+async function persistMessage(
+  msg: ORMessage,
+  tableId: string,
+): Promise<{ rewritten: ORMessage; rewroteImages: boolean }> {
+  let textContent: string | null = null
+  const attachments: NocoAttachmentMeta[] = []
+  let rewrittenContent: ORMessage['content'] = msg.content
+  let rewroteImages = false
 
-  return {
+  if (msg.content == null) {
+    textContent = null
+  } else if (typeof msg.content === 'string') {
+    textContent = msg.content
+  } else if (Array.isArray(msg.content)) {
+    const newParts: NonNullable<ORMessage['content']> = []
+    const textChunks: string[] = []
+    for (const p of msg.content) {
+      if (p.type === 'text') {
+        textChunks.push(p.text)
+        newParts.push(p)
+        continue
+      }
+      if (p.type === 'image_url') {
+        if (p.image_url.url.startsWith('data:')) {
+          try {
+            const meta = await uploadDataUrl(p.image_url.url)
+            attachments.push(meta)
+            rewroteImages = true
+            const url = meta.signedUrl ?? meta.url
+            if (url) newParts.push({ type: 'image_url', image_url: { url } })
+            else newParts.push(p)
+          } catch (err) {
+            console.warn('image upload failed; persisting as data URL:', err)
+            newParts.push(p)
+          }
+          continue
+        }
+        newParts.push(p)
+      }
+    }
+    textContent = textChunks.length > 0 ? textChunks.join('\n\n') : null
+    rewrittenContent = newParts as ORMessage['content']
+  }
+
+  // Fallback: if upload failed and we still have data URLs in Content, store
+  // the JSON-serialized array (legacy behavior) so we don't lose data.
+  let contentField: string | null = textContent
+  if (
+    Array.isArray(rewrittenContent) &&
+    rewrittenContent.some(
+      (p) => p.type === 'image_url' && p.image_url.url.startsWith('data:'),
+    )
+  ) {
+    contentField = JSON.stringify(rewrittenContent)
+  }
+
+  await createRecord(tableId, {
     Role: msg.role,
     Content: contentField,
+    Attachments: attachments.length ? attachments : null,
     ToolCalls: msg.tool_calls?.length ? JSON.stringify(msg.tool_calls) : null,
     ToolCallId: msg.tool_call_id ?? null,
-  }
+  })
+
+  return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -324,13 +415,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    // Persist this turn: the user's new message + everything the AI/tools
-    // added. Sequential inserts preserve chronological order via auto Id.
-    const toInsert: ORMessage[] = [body.message, ...newMessages]
+    // Persist this turn. The user's message gets its images uploaded to
+    // NocoDB storage; everything else is plain INSERT. Sequential ordering
+    // gives us chronological order via auto Id.
     const persistErrors: string[] = []
-    for (const msg of toInsert) {
+    let userRewritten: ORMessage = body.message
+    let userImagesUploaded = false
+    try {
+      const out = await persistMessage(body.message, tableId)
+      userRewritten = out.rewritten
+      userImagesUploaded = out.rewroteImages
+    } catch (err) {
+      persistErrors.push(err instanceof Error ? err.message : String(err))
+    }
+    for (const msg of newMessages) {
       try {
-        await createRecord(tableId, messageToRow(msg))
+        await persistMessage(msg, tableId)
       } catch (err) {
         persistErrors.push(err instanceof Error ? err.message : String(err))
       }
@@ -338,6 +438,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     res.status(200).json({
       newMessages,
+      // Echo back the user message with hosted URLs so the client can swap
+      // its in-memory data URLs for the smaller URL-backed version.
+      ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(persistErrors.length ? { persistError: persistErrors.join('; ') } : {}),
     })
   } catch (err) {

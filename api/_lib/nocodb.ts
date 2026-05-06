@@ -84,3 +84,54 @@ export const tableIds = {
   chatHistory: () => env('NOCODB_TABLEID_CHATHISTORY'),
   devNotes: () => env('NOCODB_TABLEID_DEVNOTES'),
 }
+
+/** NocoDB attachment metadata — exactly what comes back from the upload endpoint
+ *  and what the Attachment column expects on write. The NocoDB read response
+ *  also fills in fresh `signedUrl` (and `thumbnails.*`) on every fetch. */
+export interface NocoAttachmentMeta {
+  url?: string
+  signedUrl?: string
+  title?: string
+  mimetype?: string
+  size?: number
+  width?: number
+  height?: number
+  id?: string
+  thumbnails?: Record<string, { signedUrl?: string; url?: string }>
+  path?: string
+}
+
+/**
+ * Upload a data URL to NocoDB storage and return the attachment metadata.
+ * Store the metadata in an Attachment column on a row so NocoDB regenerates
+ * a fresh `signedUrl` on every read (the unsigned `url` field is private S3
+ * and returns 403 on direct GET).
+ */
+export async function uploadDataUrl(
+  dataUrl: string,
+  storagePath = 'chat-attachments',
+): Promise<NocoAttachmentMeta> {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
+  if (!match) throw new Error('not a data URL')
+  const [, mimetype, base64] = match
+  const buffer = Buffer.from(base64, 'base64')
+  const ext = mimetype.split('/')[1]?.split('+')[0] || 'bin'
+  const filename = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+
+  const form = new FormData()
+  form.append('file', new Blob([buffer], { type: mimetype }), filename)
+
+  const url = `${base()}/api/v2/storage/upload?path=${encodeURIComponent(storagePath)}`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'xc-token': env('NOCODB_API_TOKEN') },
+    body: form,
+  })
+  if (!res.ok) {
+    throw new Error(`NocoDB upload ${res.status}: ${await res.text()}`)
+  }
+  const json = (await res.json()) as NocoAttachmentMeta[]
+  const first = Array.isArray(json) ? json[0] : (json as unknown as NocoAttachmentMeta)
+  if (!first) throw new Error('NocoDB upload returned no result')
+  return first
+}

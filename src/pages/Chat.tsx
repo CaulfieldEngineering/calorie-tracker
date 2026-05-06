@@ -77,15 +77,49 @@ function writeCache(cache: ChatCache) {
 
 /** Convert a ChatHistory row to the ChatMessage shape used by the UI. */
 function rowToMessage(row: ChatHistoryRow): ChatMessage {
-  let content: ChatMessage['content'] = row.Content ?? null
-  if (typeof content === 'string' && content.startsWith('[')) {
+  // Parse Attachments — NocoDB returns array on read with fresh signedUrl.
+  let attachments: import('../lib/types').NocoAttachmentMeta[] = []
+  if (Array.isArray(row.Attachments)) {
+    attachments = row.Attachments
+  } else if (typeof row.Attachments === 'string' && row.Attachments) {
     try {
-      const parsed = JSON.parse(content)
-      if (Array.isArray(parsed)) content = parsed
+      const parsed = JSON.parse(row.Attachments)
+      if (Array.isArray(parsed)) attachments = parsed
+    } catch {
+      // ignore
+    }
+  }
+
+  // Content. Legacy fallback: data-URL-bearing rows from before the
+  // attachments column existed stored a JSON array in Content.
+  let textOrParts: ChatMessage['content'] = row.Content ?? null
+  if (typeof textOrParts === 'string' && textOrParts.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(textOrParts)
+      if (Array.isArray(parsed)) textOrParts = parsed
     } catch {
       // not JSON, leave as string
     }
   }
+
+  let content: ChatMessage['content']
+  if (attachments.length > 0) {
+    const parts: ChatContentPart[] = []
+    if (typeof textOrParts === 'string' && textOrParts.length > 0) {
+      parts.push({ type: 'text', text: textOrParts })
+    } else if (Array.isArray(textOrParts)) {
+      // Legacy row with parts in Content — keep text parts only.
+      for (const p of textOrParts) if (p.type === 'text') parts.push(p)
+    }
+    for (const att of attachments) {
+      const url = att.signedUrl ?? att.url
+      if (url) parts.push({ type: 'image_url', image_url: { url } })
+    }
+    content = parts
+  } else {
+    content = textOrParts
+  }
+
   let tool_calls: ToolCall[] | undefined
   if (typeof row.ToolCalls === 'string' && row.ToolCalls) {
     try {
@@ -253,7 +287,18 @@ export function ChatPage() {
         tool_calls: m.tool_calls,
         createdAt: Date.now(),
       }))
-      setMessages((cur) => [...cur, ...appended])
+      setMessages((cur) => {
+        // If the server swapped our data URLs for hosted URLs, replace the
+        // user message we just rendered so memory stays lean.
+        const next = res.userMessage
+          ? cur.map((m) =>
+              m.id === userMsg.id
+                ? { ...m, content: res.userMessage!.content }
+                : m,
+            )
+          : cur
+        return [...next, ...appended]
+      })
       if (res.persistError) {
         setError(`Saved locally only — server save failed: ${res.persistError}`)
       }

@@ -17,6 +17,9 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   newMessages: ChatRequestMessage[]
+  /** When the server replaced inline data URLs with NocoDB-hosted URLs,
+   *  the rewritten user message comes back here so the client can swap. */
+  userMessage?: ChatRequestMessage
   /** Set when one or more inserts to the ChatHistory table failed. */
   persistError?: string
 }
