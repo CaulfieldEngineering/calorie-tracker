@@ -17,53 +17,75 @@ export interface ChatResponse {
   usage?: { prompt_tokens: number; completion_tokens: number }
 }
 
-export async function postChat(body: ChatRequest): Promise<ChatResponse> {
-  const res = await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+async function request<T>(
+  url: string,
+  init: RequestInit = {},
+  label = 'request',
+): Promise<T> {
+  const res = await fetch(url, init)
   if (!res.ok) {
     const text = await res.text()
-    throw new Error(`chat failed (${res.status}): ${text}`)
+    let detail = text
+    try {
+      const j = JSON.parse(text) as { error?: string }
+      if (j.error) detail = j.error
+    } catch {
+      // not JSON, keep raw text
+    }
+    throw new Error(`${label} (${res.status}): ${detail}`)
   }
-  return res.json()
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
 }
 
-export async function listEntries(params: {
-  from?: string
-  to?: string
-}): Promise<FoodEntry[]> {
+export async function postChat(body: ChatRequest): Promise<ChatResponse> {
+  return request<ChatResponse>(
+    '/api/chat',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    'chat',
+  )
+}
+
+export async function listEntries(params: { from?: string; to?: string }): Promise<FoodEntry[]> {
   const search = new URLSearchParams()
   if (params.from) search.set('from', params.from)
   if (params.to) search.set('to', params.to)
-  const res = await fetch(`/api/nocodb/entries?${search}`)
-  if (!res.ok) throw new Error(`listEntries failed (${res.status})`)
-  const json = await res.json()
+  const json = await request<{ list?: FoodEntry[] }>(
+    `/api/nocodb/entries?${search}`,
+    {},
+    'listEntries',
+  )
   return json.list ?? []
 }
 
 export async function createEntry(entry: Omit<FoodEntry, 'Id'>): Promise<FoodEntry> {
-  const res = await fetch('/api/nocodb/entries', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(entry),
-  })
-  if (!res.ok) throw new Error(`createEntry failed (${res.status})`)
-  return res.json()
+  return request<FoodEntry>(
+    '/api/nocodb/entries',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(entry),
+    },
+    'createEntry',
+  )
 }
 
 export async function updateEntry(id: number, patch: Partial<FoodEntry>): Promise<FoodEntry> {
-  const res = await fetch(`/api/nocodb/entries/${id}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
-  })
-  if (!res.ok) throw new Error(`updateEntry failed (${res.status})`)
-  return res.json()
+  return request<FoodEntry>(
+    `/api/nocodb/entries/${id}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'updateEntry',
+  )
 }
 
 export async function deleteEntry(id: number): Promise<void> {
-  const res = await fetch(`/api/nocodb/entries/${id}`, { method: 'DELETE' })
-  if (!res.ok) throw new Error(`deleteEntry failed (${res.status})`)
+  await request<void>(`/api/nocodb/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
 }
