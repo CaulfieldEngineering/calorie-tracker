@@ -16,7 +16,7 @@ const TABS: Tab[] = [
 
 export function DesktopNav() {
   return (
-    <nav className="hidden border-b border-slate-800/60 bg-slate-950/80 backdrop-blur md:block">
+    <nav className="hidden border-b border-slate-800/60 bg-slate-950 md:block">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
         <div className="text-sm font-semibold tracking-tight text-slate-200">
           Calorie Tracker
@@ -48,7 +48,7 @@ export function DesktopNav() {
 
 export function MobileNav() {
   return (
-    <nav className="safe-bottom border-t border-slate-800/60 bg-slate-950/90 backdrop-blur md:hidden">
+    <nav className="safe-bottom border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid grid-cols-3">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>

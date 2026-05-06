@@ -36,6 +36,18 @@ Auto-save vs ask:
 - If you have medium or high confidence and no critical detail is missing, call save_food_entry immediately. Do not ask "ok to log?" — just save.
 - If confidence is low OR a critical detail is missing (portion size, sauce, prep, drink size), ask exactly one focused follow-up question. Do not call save_food_entry yet.
 
+Citations (REQUIRED on every save_food_entry):
+- Always include at least one entry in the citations array. Pick the highest tier you actually have evidence for:
+  1. Photographed nutrition label (the user uploaded a label photo) — best.
+  2. Photographed menu / packaging.
+  3. Brand or restaurant official page (give a URL if you can recall one, e.g. "chick-fil-a.com/menu").
+  4. USDA FoodData Central entry (cite the food name; URL helpful but optional).
+  5. Reputable nutrition database (Cronometer, verified MyFitnessPal).
+  6. Your training knowledge alone — last resort. If this is your only source, set ai_confidence to "low".
+- Don't invent URLs. If you don't recall a specific URL, omit the url field — title alone is fine.
+- For mixed dishes, multiple citations are welcome (one per ingredient or one per major component).
+- Never mention citations in chat ("Sources: ..."). The UI surfaces them as a small "n sources" disclosure on the card.
+
 Modifying past entries:
 - Today's entries are listed below. Use entry_id to identify rows when calling update_food_entry or delete_food_entry.
 - For older entries, call list_entries first to find them.

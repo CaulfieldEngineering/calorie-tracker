@@ -15,7 +15,7 @@ export function PageHeader({ title, children, desktopHideTitle = true }: Props) 
 
   return (
     <>
-      <header className="safe-top border-b border-slate-800/60 bg-slate-950/70 backdrop-blur">
+      <header className="safe-top border-b border-slate-800/60 bg-slate-950">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 md:px-6">
           <h1
             className={`text-base font-semibold tracking-tight text-slate-100 ${

@@ -1,6 +1,6 @@
-import { Bug, Check, FileText, Lightbulb, Pencil, Trash2 } from 'lucide-react'
-import type { ComponentType } from 'react'
-import type { DevNote, FoodEntry, ToolResult } from '../lib/types'
+import { useState, type ComponentType } from 'react'
+import { Bug, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Lightbulb, Pencil, Trash2 } from 'lucide-react'
+import type { Citation, DevNote, FoodEntry, ToolResult } from '../lib/types'
 
 interface ActionStyle {
   label: string
@@ -64,6 +64,8 @@ export function EventCard({ toolName, result }: Props) {
   const calsChanged =
     action === 'updated' && before && Math.round(before.Calories ?? 0) !== Math.round(entry.Calories ?? 0)
 
+  const citations = parseCitations(entry.Citations)
+
   return (
     <div className={`rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
       <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
@@ -108,6 +110,73 @@ export function EventCard({ toolName, result }: Props) {
         {Math.round(entry.Fat_g ?? 0)}g
         {entry.AI_Confidence ? <> · {entry.AI_Confidence}</> : null}
       </div>
+      {citations.length > 0 && action !== 'deleted' && <CitationsDisclosure citations={citations} />}
+    </div>
+  )
+}
+
+function parseCitations(raw: FoodEntry['Citations']): Citation[] {
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+const TIER_LABEL: Record<number, string> = {
+  1: 'label photo',
+  2: 'menu/packaging',
+  3: 'brand site',
+  4: 'USDA',
+  5: 'database',
+  6: 'training',
+}
+
+function CitationsDisclosure({ citations }: { citations: Citation[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="mt-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-1 text-[10px] uppercase tracking-wide text-slate-500 hover:text-slate-300"
+      >
+        {open ? <ChevronDown size={12} strokeWidth={1.75} /> : <ChevronRight size={12} strokeWidth={1.75} />}
+        <span>{citations.length} {citations.length === 1 ? 'source' : 'sources'}</span>
+      </button>
+      {open && (
+        <ul className="mt-1.5 space-y-1 text-[11px]">
+          {citations.map((c, i) => (
+            <li key={i} className="flex items-start gap-1.5 text-slate-400">
+              <span className="mt-px shrink-0 rounded-sm bg-slate-800 px-1 py-0.5 text-[9px] uppercase tracking-wide text-slate-400">
+                T{c.tier} {TIER_LABEL[c.tier] ?? ''}
+              </span>
+              <span className="min-w-0 flex-1">
+                {c.url ? (
+                  <a
+                    href={c.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 underline decoration-slate-700 hover:decoration-sky-400"
+                  >
+                    {c.title}
+                    <ExternalLink size={10} strokeWidth={2} />
+                  </a>
+                ) : (
+                  <span className="text-slate-300">{c.title}</span>
+                )}
+                {c.snippet ? <div className="mt-0.5 text-slate-500">{c.snippet}</div> : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
