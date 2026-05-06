@@ -22,6 +22,9 @@ export interface ChatResponse {
   userMessage?: ChatRequestMessage
   /** Set when one or more inserts to the ChatHistory table failed. */
   persistError?: string
+  /** Set when the model call itself failed. The user's message was still
+   *  saved (server persists user input first), so the chat is preserved. */
+  modelError?: string
 }
 
 async function request<T>(

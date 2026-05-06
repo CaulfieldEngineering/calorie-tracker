@@ -317,8 +317,10 @@ export function ChatPage() {
           : cur
         return [...next, ...appended]
       })
-      if (res.persistError) {
-        setError(`Saved locally only — server save failed: ${res.persistError}`)
+      if (res.modelError) {
+        setError(`AI failed: ${res.modelError} (your message was saved)`)
+      } else if (res.persistError) {
+        setError(`Some messages did not save: ${res.persistError}`)
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

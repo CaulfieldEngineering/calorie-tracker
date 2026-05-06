@@ -219,19 +219,37 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
   const role = row.Role as ORMessage['role'] | undefined
   if (!role) return null
 
-  const text = typeof row.Content === 'string' && row.Content !== '' ? row.Content : null
-  const attachments = parseAttachments(row.Attachments).map(attachmentToImagePart).filter(
-    (p): p is NonNullable<typeof p> => p !== null,
-  )
+  const raw = typeof row.Content === 'string' && row.Content !== '' ? row.Content : null
+  // Legacy/fallback: rows that pre-date the Attachments column (or where the
+  // upload failed) stored a JSON-serialized parts array directly in Content.
+  let legacyParts: NonNullable<ORMessage['content']> | null = null
+  if (raw && raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) legacyParts = parsed as NonNullable<ORMessage['content']>
+    } catch {
+      // not JSON, treat as plain text
+    }
+  }
+
+  const attachments = parseAttachments(row.Attachments)
+    .map(attachmentToImagePart)
+    .filter((p): p is NonNullable<typeof p> => p !== null)
 
   let content: ORMessage['content']
   if (attachments.length > 0) {
     const parts: NonNullable<ORMessage['content']> = []
-    if (text) parts.push({ type: 'text', text })
+    if (legacyParts) {
+      for (const p of legacyParts) if (p.type === 'text') parts.push(p)
+    } else if (raw) {
+      parts.push({ type: 'text', text: raw })
+    }
     for (const a of attachments) parts.push(a)
     content = parts as ORMessage['content']
+  } else if (legacyParts) {
+    content = legacyParts as ORMessage['content']
   } else {
-    content = text
+    content = raw
   }
 
   let tool_calls: ORMessage['tool_calls']
@@ -353,81 +371,95 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       (typeof body.model === 'string' && body.model.trim()) ||
       'anthropic/claude-sonnet-4.6'
 
-    // Pull the existing conversation from the DB — one row per message.
     const tableId = tableIds.chatHistory()
+    const persistErrors: string[] = []
+
+    // STEP 1: Save the user's message FIRST, before anything else can fail.
+    // This guarantees the user's input is never lost — even if OpenRouter is
+    // down, the rate limiter trips, or the model selection is bad. The model
+    // call happens in step 3 below.
+    let userRewritten: ORMessage = body.message
+    let userImagesUploaded = false
+    let userPersisted = false
+    try {
+      const out = await persistMessage(body.message, tableId)
+      userRewritten = out.rewritten
+      userImagesUploaded = out.rewroteImages
+      userPersisted = true
+    } catch (err) {
+      persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
+    }
+
+    // STEP 2: Pull the conversation from the DB. If the user save just
+    // succeeded, the message is already at the tail; if it failed, append it
+    // manually so the model still sees what was just typed.
     const historyResult = await listRecords<Record<string, unknown>>(tableId, {
-      sort: 'Id', // ascending = chronological
+      sort: 'Id',
       limit: 1000,
     })
-    const existingMessages = historyResult.list
+    const fromDb = historyResult.list
       .map(rowToMessage)
       .filter((m): m is ORMessage => m !== null)
-
-    const fullMessages = [...existingMessages, body.message]
+    const fullMessages = userPersisted ? fromDb : [...fromDb, body.message]
 
     const todayContext = await fetchTodayContext(body.clientNow)
     const { nowText } = inferTodayBounds(body.clientNow)
     const { summary, recent } = await maybeCompact(fullMessages, model)
     const systemPrompt = buildSystemPrompt(todayContext, nowText, summary)
 
+    // STEP 3: Run the model loop. If this throws, we still return 200 — the
+    // user message is already saved and the client gets a clear error to show.
     const conversation: ORMessage[] = [
       { role: 'system', content: systemPrompt },
       ...recent,
     ]
     const newMessages: ORMessage[] = []
+    let modelError: string | undefined
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const result = await callOpenRouter({
-        model,
-        messages: conversation,
-        tools: TOOLS,
-        temperature: 0.3,
-      })
-      const choice = result.choices[0]
-      if (!choice) {
-        res.status(502).json({ error: 'no choices returned' })
-        return
-      }
-
-      const assistantMsg: ORMessage = {
-        role: 'assistant',
-        content: choice.message.content ?? null,
-        ...(choice.message.tool_calls?.length
-          ? { tool_calls: choice.message.tool_calls }
-          : {}),
-      }
-      conversation.push(assistantMsg)
-      newMessages.push(assistantMsg)
-
-      if (!choice.message.tool_calls?.length) break
-
-      for (const tc of choice.message.tool_calls) {
-        const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
-          clientNow: body.clientNow,
-        })
-        const toolMsg: ORMessage = {
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: JSON.stringify(toolResult),
-        }
-        conversation.push(toolMsg)
-        newMessages.push(toolMsg)
-      }
-    }
-
-    // Persist this turn. The user's message gets its images uploaded to
-    // NocoDB storage; everything else is plain INSERT. Sequential ordering
-    // gives us chronological order via auto Id.
-    const persistErrors: string[] = []
-    let userRewritten: ORMessage = body.message
-    let userImagesUploaded = false
     try {
-      const out = await persistMessage(body.message, tableId)
-      userRewritten = out.rewritten
-      userImagesUploaded = out.rewroteImages
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const result = await callOpenRouter({
+          model,
+          messages: conversation,
+          tools: TOOLS,
+          temperature: 0.3,
+        })
+        const choice = result.choices[0]
+        if (!choice) {
+          modelError = 'OpenRouter returned no choices'
+          break
+        }
+
+        const assistantMsg: ORMessage = {
+          role: 'assistant',
+          content: choice.message.content ?? null,
+          ...(choice.message.tool_calls?.length
+            ? { tool_calls: choice.message.tool_calls }
+            : {}),
+        }
+        conversation.push(assistantMsg)
+        newMessages.push(assistantMsg)
+
+        if (!choice.message.tool_calls?.length) break
+
+        for (const tc of choice.message.tool_calls) {
+          const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
+            clientNow: body.clientNow,
+          })
+          const toolMsg: ORMessage = {
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify(toolResult),
+          }
+          conversation.push(toolMsg)
+          newMessages.push(toolMsg)
+        }
+      }
     } catch (err) {
-      persistErrors.push(err instanceof Error ? err.message : String(err))
+      modelError = err instanceof Error ? err.message : String(err)
     }
+
+    // STEP 4: Persist whatever the model produced.
     for (const msg of newMessages) {
       try {
         await persistMessage(msg, tableId)
@@ -441,6 +473,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Echo back the user message with hosted URLs so the client can swap
       // its in-memory data URLs for the smaller URL-backed version.
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
+      ...(modelError ? { modelError } : {}),
       ...(persistErrors.length ? { persistError: persistErrors.join('; ') } : {}),
     })
   } catch (err) {
