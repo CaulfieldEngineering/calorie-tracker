@@ -230,6 +230,31 @@ export function ChatPage() {
     return m
   }, [messages])
 
+  /** Interleave date/time dividers between message groups, iMessage-style. */
+  const items = useMemo(() => {
+    type Item =
+      | { kind: 'divider'; key: string; label: string }
+      | { kind: 'message'; key: string; message: ChatMessage }
+    const out: Item[] = []
+    let prevTime: number | null = null
+    for (const m of messages) {
+      if (m.id === 'greeting') {
+        out.push({ kind: 'message', key: m.id, message: m })
+        continue
+      }
+      if (shouldShowDivider(prevTime, m.createdAt)) {
+        out.push({
+          kind: 'divider',
+          key: `d-${m.id}`,
+          label: formatDivider(m.createdAt, prevTime),
+        })
+      }
+      out.push({ kind: 'message', key: m.id, message: m })
+      prevTime = m.createdAt
+    }
+    return out
+  }, [messages])
+
   async function addFiles(files: FileList | File[]) {
     setError(null)
     try {
@@ -338,9 +363,18 @@ export function ChatPage() {
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
-          {messages.map((m) => (
-            <ChatItem key={m.id} message={m} toolResults={toolResults} />
-          ))}
+          {items.map((it) =>
+            it.kind === 'divider' ? (
+              <div
+                key={it.key}
+                className="flex justify-center py-1 text-[11px] uppercase tracking-wide text-slate-600"
+              >
+                {it.label}
+              </div>
+            ) : (
+              <ChatItem key={it.key} message={it.message} toolResults={toolResults} />
+            ),
+          )}
           {pending && <div className="text-xs text-slate-500">Thinking…</div>}
           {error && (
             <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
@@ -430,10 +464,15 @@ function ChatItem({
       ? message.content.trim().length > 0
       : Array.isArray(message.content) && message.content.length > 0
 
+  const tooltip = message.id === 'greeting' ? undefined : fullTimestamp(message.createdAt)
+
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100">
+        <div
+          className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100"
+          title={tooltip}
+        >
           <MessageBody content={message.content} role="user" />
         </div>
       </div>
@@ -444,12 +483,63 @@ function ChatItem({
     <div className="flex flex-col items-start gap-2">
       {cards}
       {hasContent && (
-        <div className="max-w-[85%] text-sm leading-relaxed text-slate-200">
+        <div
+          className="max-w-[85%] text-sm leading-relaxed text-slate-200"
+          title={tooltip}
+        >
           <MessageBody content={message.content} role="assistant" />
         </div>
       )}
     </div>
   )
+}
+
+const SAME_BUCKET_MS = 15 * 60 * 1000 // 15 minutes
+
+function shouldShowDivider(prev: number | null, curr: number): boolean {
+  if (prev == null) return true
+  if (!Number.isFinite(curr) || curr <= 0) return false
+  if (!Number.isFinite(prev) || prev <= 0) return true
+  // Day boundary
+  if (new Date(prev).toDateString() !== new Date(curr).toDateString()) return true
+  // Significant gap within the same day
+  return curr - prev > SAME_BUCKET_MS
+}
+
+function formatDivider(curr: number, prev: number | null): string {
+  const d = new Date(curr)
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  const today = new Date()
+  const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
+
+  // First message OR new day → include the date prefix
+  const isNewDay = prev == null || !sameDay(new Date(prev), d)
+  if (isNewDay) {
+    if (sameDay(d, today)) return `Today ${time}`
+    const yesterday = new Date(today)
+    yesterday.setDate(today.getDate() - 1)
+    if (sameDay(d, yesterday)) return `Yesterday ${time}`
+    const ageDays = Math.floor((today.getTime() - d.getTime()) / 86400000)
+    if (ageDays < 7) {
+      const wd = d.toLocaleDateString(undefined, { weekday: 'long' })
+      return `${wd} ${time}`
+    }
+    const ds = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    return `${ds} ${time}`
+  }
+  // Same day, just a gap → show time only
+  return time
+}
+
+function fullTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return new Date(ms).toLocaleString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
 }
 
 function MessageBody({
@@ -479,12 +569,26 @@ function MessageBody({
         ) : p.image_url.url === '__cached_image__' ? (
           <div
             key={i}
-            className="flex h-16 w-16 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
+            className="flex h-20 w-20 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
           >
             photo
           </div>
         ) : (
-          <img key={i} src={p.image_url.url} alt="" className="max-h-64 max-w-full rounded-md" />
+          <a
+            key={i}
+            href={p.image_url.url}
+            target="_blank"
+            rel="noreferrer"
+            className="block h-28 w-28 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
+            title="Open full size"
+          >
+            <img
+              src={p.image_url.url}
+              alt=""
+              loading="lazy"
+              className="h-full w-full object-cover"
+            />
+          </a>
         ),
       )}
     </div>
