@@ -1,0 +1,35 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node'
+import { createRecord, listRecords } from '../../_lib/nocodb.js'
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  try {
+    if (req.method === 'GET') {
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined
+      const to = typeof req.query.to === 'string' ? req.query.to : undefined
+      const where = [
+        from ? `(Date,ge,${from})` : null,
+        to ? `(Date,le,${to})` : null,
+      ].filter(Boolean).join('~and')
+
+      const result = await listRecords({
+        where: where || undefined,
+        sort: '-Date,-Time',
+        limit: 200,
+      })
+      res.status(200).json(result)
+      return
+    }
+
+    if (req.method === 'POST') {
+      const body = req.body as Record<string, unknown>
+      const created = await createRecord(body)
+      res.status(201).json(created)
+      return
+    }
+
+    res.status(405).json({ error: 'method not allowed' })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    res.status(500).json({ error: message })
+  }
+}
