@@ -82,4 +82,5 @@ export async function deleteRecord(tableId: string, id: number): Promise<void> {
 export const tableIds = {
   foodEntries: () => env('NOCODB_TABLEID_FOODENTRIES'),
   chatHistory: () => env('NOCODB_TABLEID_CHATHISTORY'),
+  devNotes: () => env('NOCODB_TABLEID_DEVNOTES'),
 }

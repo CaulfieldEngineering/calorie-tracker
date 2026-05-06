@@ -1,0 +1,32 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node'
+import { deleteRecord, tableIds, updateRecord } from '../_lib/nocodb.js'
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const id = Number(req.query.id)
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ error: 'invalid id' })
+    return
+  }
+
+  try {
+    const tableId = tableIds.devNotes()
+
+    if (req.method === 'PATCH') {
+      const body = req.body as Record<string, unknown>
+      const updated = await updateRecord(tableId, id, body)
+      res.status(200).json(updated)
+      return
+    }
+
+    if (req.method === 'DELETE') {
+      await deleteRecord(tableId, id)
+      res.status(204).end()
+      return
+    }
+
+    res.status(405).json({ error: 'method not allowed' })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    res.status(500).json({ error: message })
+  }
+}

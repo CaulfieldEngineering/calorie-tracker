@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
+import { PageHeader } from '../components/PageHeader'
+import { DevNotesPanel } from '../components/DevNotesPanel'
 
 const REASONING_PRESETS = [
   'anthropic/claude-sonnet-4.6',
@@ -28,9 +30,7 @@ export function SettingsPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="safe-top border-b border-slate-800 bg-slate-950/80 px-4 py-3 backdrop-blur">
-        <h1 className="text-base font-semibold">Settings</h1>
-      </header>
+      <PageHeader title="Settings" />
 
       <div className="flex-1 overflow-y-auto px-3 py-4">
         <div className="mx-auto max-w-2xl space-y-4">
@@ -89,7 +89,9 @@ export function SettingsPage() {
             </div>
           </section>
 
-          <p className="text-center text-xs text-slate-500">Saved automatically on this device.</p>
+          <DevNotesPanel />
+
+          <p className="text-center text-xs text-slate-500">Settings saved automatically on this device.</p>
         </div>
       </div>
     </div>

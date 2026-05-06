@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FoodEntry } from '../lib/types'
 import { listEntries } from '../lib/api'
+import { PageHeader } from '../components/PageHeader'
 
 type Range = 'today' | 'week' | 'month'
 
@@ -61,8 +62,7 @@ export function DiaryPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="safe-top border-b border-slate-800 bg-slate-950/80 px-4 py-3 backdrop-blur">
-        <h1 className="text-base font-semibold">Diary</h1>
+      <PageHeader title="Diary">
         <div className="mt-2 flex gap-2">
           {(['today', 'week', 'month'] as Range[]).map((r) => (
             <button
@@ -76,7 +76,7 @@ export function DiaryPage() {
             </button>
           ))}
         </div>
-      </header>
+      </PageHeader>
 
       <div className="flex-1 overflow-y-auto px-3 py-3">
         <div className="mx-auto max-w-2xl space-y-3">
