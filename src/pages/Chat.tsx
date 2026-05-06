@@ -1,11 +1,12 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { ChatContentPart, ChatMessage } from '../lib/types'
+import type { ChatContentPart, ChatMessage, ToolResult } from '../lib/types'
 import { postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
+import { EventCard } from '../components/EventCard'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -29,6 +30,21 @@ export function ChatPage() {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  /** Map tool_call_id -> parsed ToolResult so EventCards can look up their result. */
+  const toolResults = useMemo(() => {
+    const m = new Map<string, ToolResult>()
+    for (const msg of messages) {
+      if (msg.role === 'tool' && msg.tool_call_id && typeof msg.content === 'string') {
+        try {
+          m.set(msg.tool_call_id, JSON.parse(msg.content) as ToolResult)
+        } catch {
+          // ignore parse errors
+        }
+      }
+    }
+    return m
+  }, [messages])
 
   async function addFiles(files: FileList | File[]) {
     setError(null)
@@ -91,18 +107,25 @@ export function ChatPage() {
         undefined
 
       const res = await postChat({
-        messages: next.map((m) => ({ role: m.role, content: m.content })),
+        messages: next.map((m) => ({
+          role: m.role,
+          content: m.content,
+          ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
+          ...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
+        })),
         model,
+        clientNow: new Date().toISOString(),
       })
-      setMessages((cur) => [
-        ...cur,
-        {
-          id: uid(),
-          role: 'assistant',
-          content: res.message.content,
-          createdAt: Date.now(),
-        },
-      ])
+
+      const appended: ChatMessage[] = res.newMessages.map((m) => ({
+        id: uid(),
+        role: m.role,
+        content: m.content,
+        tool_call_id: m.tool_call_id,
+        tool_calls: m.tool_calls,
+        createdAt: Date.now(),
+      }))
+      setMessages((cur) => [...cur, ...appended])
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -120,32 +143,21 @@ export function ChatPage() {
       </header>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4">
-        <ul className="mx-auto flex max-w-2xl flex-col gap-3">
+        <div className="mx-auto flex max-w-2xl flex-col gap-3">
           {messages.map((m) => (
-            <li
-              key={m.id}
-              className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              <div
-                className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
-                  m.role === 'user' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-100'
-                }`}
-              >
-                <MessageContent content={m.content} role={m.role} />
-              </div>
-            </li>
+            <ChatItem key={m.id} message={m} toolResults={toolResults} />
           ))}
           {pending && (
-            <li className="flex justify-start">
+            <div className="flex justify-start">
               <div className="rounded-2xl bg-slate-800 px-4 py-2.5 text-sm text-slate-400">
                 thinking…
               </div>
-            </li>
+            </div>
           )}
           {error && (
-            <li className="rounded-lg bg-red-950 px-3 py-2 text-xs text-red-300">{error}</li>
+            <div className="rounded-lg bg-red-950 px-3 py-2 text-xs text-red-300">{error}</div>
           )}
-        </ul>
+        </div>
       </div>
 
       <form
@@ -161,11 +173,7 @@ export function ChatPage() {
             <ul className="flex flex-wrap gap-2">
               {staged.map((a) => (
                 <li key={a.id} className="relative">
-                  <img
-                    src={a.dataUrl}
-                    alt=""
-                    className="h-16 w-16 rounded-lg object-cover"
-                  />
+                  <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-lg object-cover" />
                   <button
                     type="button"
                     onClick={() => removeStaged(a.id)}
@@ -207,13 +215,61 @@ export function ChatPage() {
   )
 }
 
-function MessageContent({
+function ChatItem({
+  message,
+  toolResults,
+}: {
+  message: ChatMessage
+  toolResults: Map<string, ToolResult>
+}) {
+  // Tool messages carry results consumed by EventCards — never displayed directly.
+  if (message.role === 'tool') return null
+
+  const cards = message.tool_calls?.length ? (
+    <div className="flex flex-col gap-2">
+      {message.tool_calls.map((tc) => {
+        const r = toolResults.get(tc.id)
+        if (!r) return null
+        return <EventCard key={tc.id} toolName={tc.function.name} result={r} />
+      })}
+    </div>
+  ) : null
+
+  const hasContent =
+    typeof message.content === 'string'
+      ? message.content.trim().length > 0
+      : Array.isArray(message.content) && message.content.length > 0
+
+  if (message.role === 'user') {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[85%] rounded-2xl bg-sky-600 px-3 py-2 text-sm leading-relaxed text-white">
+          <MessageBody content={message.content} role="user" />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-2">
+      {cards}
+      {hasContent && (
+        <div className="max-w-[85%] rounded-2xl bg-slate-800 px-3 py-2 text-sm leading-relaxed text-slate-100">
+          <MessageBody content={message.content} role="assistant" />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MessageBody({
   content,
   role,
 }: {
   content: ChatMessage['content']
-  role: ChatMessage['role']
+  role: 'user' | 'assistant'
 }) {
+  if (content == null) return null
   if (typeof content === 'string') {
     return role === 'assistant' ? (
       <Markdown text={content} />
@@ -231,12 +287,7 @@ function MessageContent({
             <span key={i} className="whitespace-pre-wrap">{p.text}</span>
           )
         ) : (
-          <img
-            key={i}
-            src={p.image_url.url}
-            alt=""
-            className="max-h-64 max-w-full rounded-lg"
-          />
+          <img key={i} src={p.image_url.url} alt="" className="max-h-64 max-w-full rounded-lg" />
         ),
       )}
     </div>
@@ -275,9 +326,7 @@ function Markdown({ text }: { text: string }) {
               {children}
             </blockquote>
           ),
-          table: ({ children }) => (
-            <table className="my-1 border-collapse text-xs">{children}</table>
-          ),
+          table: ({ children }) => <table className="my-1 border-collapse text-xs">{children}</table>,
           th: ({ children }) => (
             <th className="border border-slate-700 px-2 py-1 text-left">{children}</th>
           ),

@@ -1,20 +1,20 @@
 import type { ChatMessage, FoodEntry } from './types'
 
+export interface ChatRequestMessage {
+  role: ChatMessage['role']
+  content: ChatMessage['content']
+  tool_call_id?: string
+  tool_calls?: ChatMessage['tool_calls']
+}
+
 export interface ChatRequest {
-  messages: Array<{
-    role: ChatMessage['role']
-    content: ChatMessage['content']
-    tool_call_id?: string
-  }>
+  messages: ChatRequestMessage[]
   model?: string
+  clientNow?: string
 }
 
 export interface ChatResponse {
-  message: {
-    role: 'assistant'
-    content: string
-  }
-  usage?: { prompt_tokens: number; completion_tokens: number }
+  newMessages: ChatRequestMessage[]
 }
 
 async function request<T>(
