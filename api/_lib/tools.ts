@@ -1,0 +1,206 @@
+import {
+  createRecord,
+  deleteRecord,
+  listRecords,
+  tableIds,
+  updateRecord,
+} from './nocodb.js'
+
+const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
+const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
+
+export const TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'save_food_entry',
+      description:
+        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this.',
+      parameters: {
+        type: 'object',
+        properties: {
+          description: {
+            type: 'string',
+            description: 'Concise prose: brand/restaurant if known, then food and key prep details. Example: "Chick-fil-A egg-and-cheese muffin meal with hash browns".',
+          },
+          datetime: {
+            type: 'string',
+            description: 'ISO datetime "YYYY-MM-DD HH:mm:ss". Defaults to the current local time if the user did not specify.',
+          },
+          meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
+          calories: { type: 'number' },
+          protein_g: { type: 'number' },
+          carbs_g: { type: 'number' },
+          fat_g: { type: 'number' },
+          ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+        },
+        required: ['description', 'meal', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'ai_confidence'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_food_entry',
+      description:
+        'Modify an existing entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          entry_id: { type: 'number' },
+          description: { type: 'string' },
+          datetime: { type: 'string' },
+          meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
+          calories: { type: 'number' },
+          protein_g: { type: 'number' },
+          carbs_g: { type: 'number' },
+          fat_g: { type: 'number' },
+          ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+        },
+        required: ['entry_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_food_entry',
+      description: 'Remove an entry from the log entirely.',
+      parameters: {
+        type: 'object',
+        properties: {
+          entry_id: { type: 'number' },
+        },
+        required: ['entry_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_entries',
+      description:
+        'List entries from a date range. Use this when the user references something older than today or you need to find an entry not in the today\'s-entries context.',
+      parameters: {
+        type: 'object',
+        properties: {
+          from: { type: 'string', description: 'YYYY-MM-DD inclusive' },
+          to: { type: 'string', description: 'YYYY-MM-DD inclusive' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+  },
+]
+
+export interface ToolResult {
+  ok: boolean
+  action?: 'logged' | 'updated' | 'deleted' | 'listed'
+  entry?: Record<string, unknown>
+  before?: Record<string, unknown>
+  entries?: Record<string, unknown>[]
+  error?: string
+}
+
+function normalizeArgs(args: Record<string, unknown>) {
+  const map: Record<string, string> = {
+    description: 'Description',
+    datetime: 'DateTime',
+    meal: 'Meal',
+    calories: 'Calories',
+    protein_g: 'Protein_g',
+    carbs_g: 'Carbs_g',
+    fat_g: 'Fat_g',
+    ai_confidence: 'AI_Confidence',
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(args)) {
+    const key = map[k]
+    if (key && v !== undefined) out[key] = v
+  }
+  return out
+}
+
+export async function executeTool(name: string, rawArgs: string): Promise<ToolResult> {
+  let args: Record<string, unknown>
+  try {
+    args = JSON.parse(rawArgs || '{}')
+  } catch (e) {
+    return { ok: false, error: `bad arguments JSON: ${(e as Error).message}` }
+  }
+
+  const tableId = tableIds.foodEntries()
+
+  try {
+    if (name === 'save_food_entry') {
+      const fields = normalizeArgs(args)
+      const created = (await createRecord(tableId, fields)) as { Id: number }
+      const fetched = await listRecords<Record<string, unknown>>(tableId, {
+        where: `(Id,eq,${created.Id})`,
+        limit: 1,
+      })
+      return { ok: true, action: 'logged', entry: fetched.list[0] ?? { Id: created.Id, ...fields } }
+    }
+
+    if (name === 'update_food_entry') {
+      const id = Number(args.entry_id)
+      if (!Number.isFinite(id)) return { ok: false, error: 'entry_id required' }
+      const beforeList = await listRecords<Record<string, unknown>>(tableId, {
+        where: `(Id,eq,${id})`,
+        limit: 1,
+      })
+      const before = beforeList.list[0]
+      const { entry_id: _entryId, ...rest } = args
+      void _entryId
+      const fields = normalizeArgs(rest as Record<string, unknown>)
+      await updateRecord(tableId, id, fields)
+      const afterList = await listRecords<Record<string, unknown>>(tableId, {
+        where: `(Id,eq,${id})`,
+        limit: 1,
+      })
+      return { ok: true, action: 'updated', before, entry: afterList.list[0] }
+    }
+
+    if (name === 'delete_food_entry') {
+      const id = Number(args.entry_id)
+      if (!Number.isFinite(id)) return { ok: false, error: 'entry_id required' }
+      const beforeList = await listRecords<Record<string, unknown>>(tableId, {
+        where: `(Id,eq,${id})`,
+        limit: 1,
+      })
+      const before = beforeList.list[0]
+      await deleteRecord(tableId, id)
+      return { ok: true, action: 'deleted', before }
+    }
+
+    if (name === 'list_entries') {
+      const from = String(args.from ?? '')
+      const to = String(args.to ?? '')
+      const where = [
+        from ? `(DateTime,ge,exactDate,${from})` : null,
+        to ? `(DateTime,le,exactDate,${to})` : null,
+      ].filter(Boolean).join('~and')
+      const result = await listRecords<Record<string, unknown>>(tableId, {
+        where: where || undefined,
+        sort: '-DateTime',
+        limit: 100,
+      })
+      return { ok: true, action: 'listed', entries: result.list }
+    }
+
+    return { ok: false, error: `unknown tool: ${name}` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Compact per-line summary for injecting today's entries into the system prompt. */
+export function formatEntryLine(e: Record<string, unknown>): string {
+  const id = e.Id
+  const dt = String(e.DateTime ?? '')
+  const meal = e.Meal ?? '—'
+  const desc = e.Description ?? ''
+  const cals = e.Calories ?? 0
+  const time = dt ? new Date(dt.replace(' ', 'T')).toISOString().slice(11, 16) : '--:--'
+  return `entry_id=${id} | ${time} ${meal} | ${desc} | ${Math.round(Number(cals))} kcal`
+}

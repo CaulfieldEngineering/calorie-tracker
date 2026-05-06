@@ -14,19 +14,31 @@ export interface ChatTextPart {
 
 export type ChatContentPart = ChatTextPart | ChatImagePart
 
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+/**
+ * One element of the chat history. Mirrors the OpenAI/OpenRouter message shape
+ * so the array can be sent verbatim to the model.
+ *
+ * Display rules:
+ *  - role:'user'                       -> right-aligned bubble
+ *  - role:'assistant' with content     -> left-aligned bubble (markdown)
+ *  - role:'assistant' with tool_calls  -> render an EventCard per tool call
+ *                                         (paired with the matching tool result)
+ *  - role:'tool'                       -> not rendered directly; provides the
+ *                                         result that the EventCard reads
+ */
 export interface ChatMessage {
   id: string
   role: ChatRole
-  content: string | ChatContentPart[]
-  toolCalls?: ToolCall[]
-  toolCallId?: string
+  content: string | ChatContentPart[] | null
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
   createdAt: number
-}
-
-export interface ToolCall {
-  id: string
-  name: string
-  arguments: Record<string, unknown>
 }
 
 export interface FoodEntry {
@@ -50,4 +62,14 @@ export interface NocoAttachment {
   title?: string
   mimetype?: string
   size?: number
+}
+
+/** Result payload returned from a save/update/delete/list tool, parsed from the tool message. */
+export interface ToolResult {
+  ok: boolean
+  action?: 'logged' | 'updated' | 'deleted' | 'listed'
+  entry?: FoodEntry
+  before?: FoodEntry
+  entries?: FoodEntry[]
+  error?: string
 }
