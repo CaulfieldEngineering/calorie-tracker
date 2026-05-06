@@ -31,10 +31,10 @@ export function ChatPage() {
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [restoring, setRestoring] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // On mount, restore the most recent conversation if there is one.
+  // On mount, restore the single persistent conversation. There's only one;
+  // the server compacts older messages internally when it gets too long.
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -58,8 +58,6 @@ export function ChatPage() {
         }
       } catch {
         // Restore failure is non-fatal — start fresh.
-      } finally {
-        if (!cancelled) setRestoring(false)
       }
     })()
     return () => {
@@ -81,15 +79,6 @@ export function ChatPage() {
     }
     return m
   }, [messages])
-
-  function startNewChat() {
-    if (pending) return
-    setMessages([GREETING])
-    setConversationId(null)
-    setStaged([])
-    setInput('')
-    setError(null)
-  }
 
   async function addFiles(files: FileList | File[]) {
     setError(null)
@@ -187,25 +176,7 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="Chat">
-        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-          <span>
-            {restoring
-              ? 'Restoring…'
-              : conversationId != null
-                ? `Continuing conversation`
-                : 'New conversation'}
-          </span>
-          <button
-            type="button"
-            onClick={startNewChat}
-            disabled={pending}
-            className="rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
-          >
-            + New chat
-          </button>
-        </div>
-      </PageHeader>
+      <PageHeader title="Chat" />
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">
