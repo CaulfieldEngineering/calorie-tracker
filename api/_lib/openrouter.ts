@@ -42,7 +42,6 @@ export async function callOpenRouter(req: ORChatRequest): Promise<ORChatResponse
     headers: {
       authorization: `Bearer ${key}`,
       'content-type': 'application/json',
-      'HTTP-Referer': process.env.OPENROUTER_REFERER ?? 'https://calorie-tracker.local',
       'X-Title': 'Calorie Tracker',
     },
     body: JSON.stringify(req),
