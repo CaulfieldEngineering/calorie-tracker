@@ -31,8 +31,8 @@ export interface ToolCall {
 
 export interface FoodEntry {
   Id?: number
-  Date: string
-  Time: string
+  /** ISO-ish "YYYY-MM-DD HH:mm:ss" stored in NocoDB DateTime column */
+  DateTime: string
   Meal: MealType
   Description: string
   Calories: number
