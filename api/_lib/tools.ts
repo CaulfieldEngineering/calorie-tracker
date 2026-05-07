@@ -102,13 +102,32 @@ export const TOOLS = [
     type: 'function',
     function: {
       name: 'delete_food_entry',
-      description: 'Remove an entry from the log entirely.',
+      description: 'Remove a SINGLE entry from the log. For removing two or more entries at once, prefer delete_food_entries — fewer tool rounds and matches the user\'s "delete all the X" request shape.',
       parameters: {
         type: 'object',
         properties: {
           entry_id: { type: 'number' },
         },
         required: ['entry_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_food_entries',
+      description:
+        'Bulk-delete entries by ID. Use this when the user asks to remove more than one entry at a time — e.g. "delete all the garden salad entries", "remove those test entries", "they\'re not real, get rid of them". Combine with list_entries first when you need to find candidates by name. Returns the rows that were deleted (parallel to delete_food_entry\'s `before`) so the chat can summarise what was removed without a second list call.',
+      parameters: {
+        type: 'object',
+        properties: {
+          entry_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'IDs of the entries to remove. Order does not matter; duplicates are deduped server-side.',
+          },
+        },
+        required: ['entry_ids'],
       },
     },
   },
@@ -281,6 +300,7 @@ export interface ToolResult {
     | 'logged'
     | 'updated'
     | 'deleted'
+    | 'deleted_many'
     | 'listed'
     | 'devnote'
     | 'meal_saved'
@@ -289,6 +309,12 @@ export interface ToolResult {
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
+  /** delete_food_entries: snapshots of every row that was removed. */
+  before_many?: Record<string, unknown>[]
+  /** delete_food_entries: how many rows actually got deleted. */
+  deleted_count?: number
+  /** delete_food_entries: per-id failure detail, if any. */
+  failed_ids?: number[]
   devnote?: Record<string, unknown>
   /** save_meal result. */
   meal?: Record<string, unknown>
@@ -489,6 +515,65 @@ export async function executeTool(
       const before = beforeList.list[0]
       await deleteRecord(tableId, id)
       return { ok: true, action: 'deleted', before }
+    }
+
+    if (name === 'delete_food_entries') {
+      const raw = Array.isArray(args.entry_ids) ? args.entry_ids : []
+      // Coerce to finite integers, dedupe, drop garbage so a single bad
+      // value doesn't poison the whole batch.
+      const ids = Array.from(
+        new Set(
+          raw
+            .map((v) => Number(v))
+            .filter((n) => Number.isFinite(n) && n > 0),
+        ),
+      ) as number[]
+      if (ids.length === 0) {
+        return { ok: false, error: 'entry_ids must be a non-empty array of numbers' }
+      }
+      // Snapshot every row first so the chat card can show what was
+      // removed (parallel to delete_food_entry's `before`). One list
+      // call covers the lot — Id IN (1,2,3,...) via NocoDB's `in` op.
+      const where = `(Id,in,${ids.join(',')})`
+      const snapshotResp = await listRecords<Record<string, unknown>>(tableId, {
+        where,
+        limit: Math.max(1, ids.length),
+      })
+      const beforeMap = new Map<number, Record<string, unknown>>()
+      for (const row of snapshotResp.list) {
+        const rid = Number(row.Id)
+        if (Number.isFinite(rid)) beforeMap.set(rid, row)
+      }
+      const before_many: Record<string, unknown>[] = []
+      const failed_ids: number[] = []
+      // Sequential to play nicely with the rate limiter — devnote #64.
+      // Bulk DELETE isn't supported by NocoDB v2 across arbitrary rows
+      // anyway, so we issue one DELETE per id.
+      for (const id of ids) {
+        try {
+          await deleteRecord(tableId, id)
+          const row = beforeMap.get(id)
+          if (row) before_many.push(row)
+        } catch (err) {
+          failed_ids.push(id)
+          console.warn(
+            `delete_food_entries: id=${id} failed:`,
+            err instanceof Error ? err.message : err,
+          )
+        }
+      }
+      return {
+        ok: failed_ids.length === 0,
+        action: 'deleted_many',
+        before_many,
+        deleted_count: before_many.length,
+        ...(failed_ids.length ? { failed_ids } : {}),
+        ...(failed_ids.length
+          ? {
+              error: `${failed_ids.length} of ${ids.length} deletes failed (ids: ${failed_ids.join(', ')})`,
+            }
+          : {}),
+      }
     }
 
     if (name === 'list_entries') {

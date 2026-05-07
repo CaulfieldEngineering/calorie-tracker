@@ -10,7 +10,10 @@ import {
 import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
 
-const MAX_TOOL_ROUNDS = 5
+// Bumped from 5 → 8 (devnote #65) so a "delete all my X entries" flow
+// can list_entries → delete_food_entries → ack within budget even if
+// the model wants an extra clarifying round in the middle.
+const MAX_TOOL_ROUNDS = 8
 
 /**
  * History compaction:
@@ -56,9 +59,16 @@ Citations (REQUIRED on every save_food_entry):
 - Never mention citations in chat ("Sources: ..."). The UI surfaces them as a small "n sources" disclosure on the card.
 
 Modifying past entries:
-- Today's entries are listed below. Use entry_id to identify rows when calling update_food_entry or delete_food_entry.
+- Today's entries are listed below. Use entry_id to identify rows when calling update_food_entry, delete_food_entry, or delete_food_entries.
 - For older entries, call list_entries first to find them.
 - When the user says things like "actually I only had half" or "delete the coffee", figure out which entry from context.
+
+Bulk deletions (IMPORTANT):
+- When the user asks to remove MORE THAN ONE entry — "delete all the garden salad entries", "remove those test entries", "they're not real, get rid of them", "wipe yesterday's snacks" — use delete_food_entries with the matching IDs in ONE call. Do NOT loop delete_food_entry per row; you'll burn tool rounds and may run out of budget.
+- Find candidates first when they're not all in today's-entries: call list_entries with a sensible date range (last 7 days for "recent garden salads"; last 30 days for "all garden salads"; the explicit date range if the user gave one). Filter the returned list by name/description to identify the matches.
+- Confirm if ambiguous. If the user says "delete the salads" and you find 12 across different kinds (garden, caesar, kale), ask which ones. If they all clearly match ("delete the garden salad entries", you found 6 garden salads), just delete — the user is being explicit.
+- After deletion, give a brief one-line confirmation: "Deleted 6 garden salad entries." or "Removed those 3 test entries." Do not list every removed item by row — the EventCard / chat surface already shows the action.
+- If a delete_food_entries call comes back with non-empty failed_ids, mention it: "Removed 5; 1 couldn't be deleted (already gone?)."
 
 Browsing past entries (THIS IS IMPORTANT):
 - The today's-entries context shown below is ONLY for today. It is NOT a summary of all the user's history.
