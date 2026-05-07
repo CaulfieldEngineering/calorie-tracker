@@ -100,24 +100,28 @@ export function MobileNav() {
   // shell reaches the actual screen bottom without any positional
   // tricks of its own.
   //
-  // The inner row is h-20 (80px) and the NavLinks vertically centre via
-  // justify-center + py-3 — devnote #46. The previous combination
-  // (h-14 + justify-end + pb-4) put the icons against the row's top
-  // border because there was only ~4px of slack above the icon stack.
-  // h-20 + py-3 gives ~22px of equal whitespace above and below the
-  // icon group while keeping the icon-bottom ~22px clear of the screen
-  // edge — comfortably above the home-indicator pill.
+  // The inner row is h-16 (64px) and the NavLinks vertically centre via
+  // justify-center + py-3 — devnote #46, refined again. History:
+  //   • h-14 + justify-end + pb-4: icons crammed against the top border.
+  //   • h-20 + items-center + py-3: ~22px whitespace above the icons,
+  //     which read as a gap below the chat composer — Joe noticed it
+  //     in the post-#63 screenshot.
+  //   • h-16 + items-center + py-3 (current): standard iOS tab-bar
+  //     height (≈49pt). Content cluster is ~36px so 2–3px slack on each
+  //     side — icons clear both edges without leaving a visible gap
+  //     above them. Bottom of the icons still sits 12px above the
+  //     screen edge, comfortably above the home-indicator pill.
   const queuedDeletions = useQueuedDeletionCount()
   const composerFocused = useComposerFocus()
   // Hide the nav entirely while the chat composer is focused (#63).
   // Returning null (vs. display:none) collapses the layout cleanly so
-  // the chat scroll area absorbs the freed 80px and the composer sits
+  // the chat scroll area absorbs the freed 64px and the composer sits
   // flush above the iOS keyboard accessory bar with no empty strip
   // between them.
   if (composerFocused) return null
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
-      <ul className="grid h-20 grid-cols-4">
+      <ul className="grid h-16 grid-cols-4">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
