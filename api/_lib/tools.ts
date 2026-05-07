@@ -6,6 +6,7 @@ import {
   updateRecord,
   type NocoAttachmentMeta,
 } from './nocodb.js'
+import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
 const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
@@ -281,16 +282,33 @@ export async function executeTool(
     if (name === 'list_entries') {
       const from = String(args.from ?? '')
       const to = String(args.to ?? '')
+      // Convert AI-supplied LOCAL dates into a wider UTC fetch window, then
+      // post-filter by local-date-of-entry so the assistant gets the same
+      // local-day view the diary uses. Without this, an evening entry
+      // crosses UTC midnight and lands a day off (devnote #41).
+      const offsetMinutes = parseClientNow(ctx.clientNow)?.offsetMinutes ?? 0
+      const fetchFrom = from ? shiftDateString(from, -1) : ''
+      const fetchTo = to ? shiftDateString(to, 1) : ''
       const where = [
-        from ? `(DateTime,ge,exactDate,${from})` : null,
-        to ? `(DateTime,le,exactDate,${to})` : null,
+        fetchFrom ? `(DateTime,ge,exactDate,${fetchFrom})` : null,
+        fetchTo ? `(DateTime,le,exactDate,${fetchTo})` : null,
       ].filter(Boolean).join('~and')
       const result = await listRecords<Record<string, unknown>>(tableId, {
         where: where || undefined,
         sort: '-DateTime',
-        limit: 100,
+        limit: 200,
       })
-      return { ok: true, action: 'listed', entries: result.list }
+      const filtered =
+        from || to
+          ? result.list.filter((e) => {
+              const dt = typeof e.DateTime === 'string' ? e.DateTime : ''
+              const local = entryLocalDate(dt, offsetMinutes)
+              if (from && local < from) return false
+              if (to && local > to) return false
+              return true
+            })
+          : result.list
+      return { ok: true, action: 'listed', entries: filtered }
     }
 
     if (name === 'log_devnote') {

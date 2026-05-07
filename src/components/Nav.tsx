@@ -47,16 +47,28 @@ export function DesktopNav() {
 }
 
 export function MobileNav() {
+  // iOS-PWA-correct bottom nav (devnote #18, third pass).
+  // Pattern: outer <nav> paints its bg AND extends through the home-indicator
+  // strip via padding-bottom: env(safe-area-inset-bottom). The inner <ul>
+  // is the FIXED-HEIGHT touchable area where the buttons live, with no
+  // padding of its own — flex centering inside that explicit height puts
+  // the icons + labels in the visual middle of the touch target. Without
+  // the fixed height the buttons used to flex-center across "the natural
+  // height of the tallest NavLink", which collapsed to icon+label height
+  // and made them appear at the top of the bg-painted strip.
   return (
-    <nav className="safe-bottom shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
-      <ul className="grid grid-cols-3">
+    <nav
+      className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden"
+      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
+      <ul className="grid h-14 grid-cols-3">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
               to={to}
               end={to === '/'}
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] ${
+                `flex h-full flex-col items-center justify-center gap-0.5 text-[11px] ${
                   isActive ? 'text-slate-100' : 'text-slate-500'
                 }`
               }

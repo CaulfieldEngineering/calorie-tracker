@@ -1,20 +1,29 @@
 @import "tailwindcss";
 
 /*
- * Layout height is JS-driven via --app-h (set from window.innerHeight in
- * src/lib/viewport.ts). 100dvh on iOS PWA standalone is unreliable — it
- * can return the full physical screen height while the actually-visible
- * viewport is smaller, leaving an empty band below the bottom nav (the
- * second-occurrence regression of bug #18). innerHeight matches the
- * visible viewport consistently. The 100dvh fallback covers the brief
- * window before the JS sync runs and any non-browser environments
- * (SSR-like, tests).
+ * Pin slate-950 to a known hex so the value EXACTLY matches:
+ *  - the bg in src/index.css for body / html / #root
+ *  - every `bg-slate-950` Tailwind class in JSX (App, Nav, etc.)
+ *  - the <meta name="theme-color"> in index.html (which iOS uses to paint
+ *    the safe-area / home-indicator strip in PWA standalone mode)
+ *
+ * Tailwind v4's default slate-950 is an oklch() value that differs slightly
+ * from #020617 — that mismatch was the visible band Joe kept seeing under
+ * the bottom nav (devnote #18). Overriding the colour token here makes all
+ * three layers identical.
+ *
+ * #020617 was historically slate-950 in Tailwind v3 and is the value the
+ * theme-color meta uses, so we adopt it as the single source of truth.
  */
+@theme {
+  --color-slate-950: #020617;
+}
+
 html, body, #root {
-  height: 100%;                     /* legacy fallback */
-  height: 100dvh;                   /* dynamic viewport fallback */
-  height: var(--app-h, 100dvh);     /* JS-pinned actual viewport */
-  background-color: #0f172a;
+  height: 100%;            /* legacy fallback */
+  height: 100dvh;          /* dynamic viewport */
+  /* Same value as bg-slate-950 in JSX (forced by the @theme override above). */
+  background-color: var(--color-slate-950);
   color: #f8fafc;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
