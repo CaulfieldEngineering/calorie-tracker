@@ -4,6 +4,7 @@ import {
   listRecords,
   tableIds,
   updateRecord,
+  type NocoAttachmentMeta,
 } from './nocodb.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
@@ -19,6 +20,11 @@ export const TOOLS = [
       parameters: {
         type: 'object',
         properties: {
+          title: {
+            type: 'string',
+            description:
+              'Short label (≤ 50 chars) for list views, e.g. "Chick-fil-A breakfast" or "Egg-and-cheese muffin". Optional — derived from description if omitted.',
+          },
           description: {
             type: 'string',
             description: 'Concise prose: brand/restaurant if known, then food and key prep details. Example: "Chick-fil-A egg-and-cheese muffin meal with hash browns".',
@@ -71,6 +77,7 @@ export const TOOLS = [
         type: 'object',
         properties: {
           entry_id: { type: 'number' },
+          title: { type: 'string' },
           description: { type: 'string' },
           datetime: { type: 'string' },
           meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
@@ -119,7 +126,7 @@ export const TOOLS = [
     function: {
       name: 'log_devnote',
       description:
-        'Log a developer note: a bug report, feature request, or general note about the app itself (NOT about food). Call this when the user describes app behavior that seems wrong/broken/missing, or proposes a feature/improvement, or wants to remember something about the app for later. Do NOT use this for calorie disagreements or food-related complaints.',
+        'Log a developer note: a bug report, feature request, or general note about the app itself (NOT about food). Call this when the user describes app behavior that seems wrong/broken/missing, or proposes a feature/improvement, or wants to remember something about the app for later. Do NOT use this for calorie disagreements or food-related complaints. If the user has shared images relevant to the report (e.g. a screenshot of the bug), set attach_recent_images to true so the attached images are pulled from the most recent user turn into the devnote.',
       parameters: {
         type: 'object',
         properties: {
@@ -127,6 +134,11 @@ export const TOOLS = [
           description: { type: 'string', description: 'Full details of what the user said. Quote them where helpful.' },
           type: { type: 'string', enum: ['bug', 'feature', 'note'] },
           severity: { type: 'string', enum: ['low', 'medium', 'high'], description: 'For bugs: how broken. For features: how important. Default medium.' },
+          attach_recent_images: {
+            type: 'boolean',
+            description:
+              'Pull image attachments from the most recent user turn (typically a screenshot) into the devnote. Use when the report is clearly about something the user just shared visually.',
+          },
         },
         required: ['title', 'type'],
       },
@@ -158,6 +170,7 @@ function normalizeDateTime(v: unknown, fallbackIso?: string): string {
 
 function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
   const map: Record<string, string> = {
+    title: 'Title',
     description: 'Description',
     meal: 'Meal',
     calories: 'Calories',
@@ -185,6 +198,13 @@ function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
 export interface ToolContext {
   /** ISO datetime representing the user's current local time. */
   clientNow?: string
+  /**
+   * Attachment metadata for images on the most recent user turn. Available
+   * to log_devnote so the assistant can file a bug with the screenshot the
+   * user just shared, without re-uploading. Set in api/chat.ts after the
+   * user message is persisted.
+   */
+  recentUserAttachments?: NocoAttachmentMeta[]
 }
 
 export async function executeTool(
@@ -263,13 +283,19 @@ export async function executeTool(
 
     if (name === 'log_devnote') {
       const devNoteTable = tableIds.devNotes()
-      const fields = {
+      const fields: Record<string, unknown> = {
         Title: String(args.title ?? '').slice(0, 200) || 'Untitled',
         Description: String(args.description ?? ''),
         Type: ['bug', 'feature', 'note'].includes(String(args.type)) ? args.type : 'note',
         Severity: ['low', 'medium', 'high'].includes(String(args.severity)) ? args.severity : 'medium',
         Status: 'open',
         Source: 'ai',
+      }
+      // Carry forward any screenshot the user just shared. We re-use the
+      // existing NocoDB attachment metadata rather than re-uploading — the
+      // file already lives in NocoDB storage from the chat-history row.
+      if (args.attach_recent_images === true && ctx.recentUserAttachments?.length) {
+        fields.Attachment = ctx.recentUserAttachments
       }
       const created = (await createRecord(devNoteTable, fields)) as Record<string, unknown>
       return { ok: true, action: 'devnote', devnote: { ...fields, Id: created.Id } }
@@ -286,8 +312,10 @@ export function formatEntryLine(e: Record<string, unknown>): string {
   const id = e.Id
   const dt = String(e.DateTime ?? '')
   const meal = e.Meal ?? '—'
-  const desc = e.Description ?? ''
+  const title = String(e.Title ?? '').trim()
+  const desc = String(e.Description ?? '').trim()
+  const label = title || desc
   const cals = e.Calories ?? 0
   const time = dt ? new Date(dt.replace(' ', 'T')).toISOString().slice(11, 16) : '--:--'
-  return `entry_id=${id} | ${time} ${meal} | ${desc} | ${Math.round(Number(cals))} kcal`
+  return `entry_id=${id} | ${time} ${meal} | ${label} | ${Math.round(Number(cals))} kcal`
 }
