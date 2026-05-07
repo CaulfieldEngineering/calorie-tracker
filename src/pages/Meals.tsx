@@ -4,10 +4,16 @@ import { Plus, Image as ImageIcon } from 'lucide-react'
 import type { Meal, NocoAttachmentMeta } from '../lib/types'
 import { deleteMeal, listMeals } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
+import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { MealDetailModal } from '../components/MealDetailModal'
 import { MealFormModal } from '../components/MealFormModal'
 
 type SortMode = 'recent' | 'usage'
+
+const SORT_OPTIONS: DropdownOption[] = [
+  { value: 'recent', label: 'Recent' },
+  { value: 'usage', label: 'Most Logged' },
+]
 
 /**
  * Saved-meals list (devnote #55). Default sort = recency; toggle to
@@ -89,20 +95,22 @@ export function MealsPage() {
             placeholder="Search saved meals"
             className="min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
           />
-          <div className="flex shrink-0 items-center gap-1" role="tablist" aria-label="Sort">
-            {(['recent', 'usage'] as SortMode[]).map((v) => (
-              <button
-                key={v}
-                role="tab"
-                aria-selected={sort === v}
-                onClick={() => setSort(v)}
-                className={`rounded-md px-2.5 py-1.5 text-[11px] uppercase tracking-wide transition-colors ${
-                  sort === v ? 'bg-slate-800 text-slate-100' : 'text-slate-500 hover:text-slate-300'
-                }`}
-              >
-                {v === 'recent' ? 'Recent' : 'Most Logged'}
-              </button>
-            ))}
+          {/*
+            Sort dropdown (devnote #58) — same custom <Dropdown>
+            component the Settings model picker uses. Two options:
+            Recent (default) and Most Logged. We considered a third
+            "All" option but it would just expose database-insertion
+            order, not a meaningful state for the user.
+          */}
+          <div className="shrink-0">
+            <Dropdown
+              value={sort}
+              options={SORT_OPTIONS}
+              onChange={(v) => setSort(v as SortMode)}
+              ariaLabel="Sort saved meals"
+              size="compact"
+              width="auto"
+            />
           </div>
         </div>
       </PageHeader>
