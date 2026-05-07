@@ -361,7 +361,6 @@ function DayView({
 }) {
   const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
   const over = Math.max(0, Math.round(totals.calories - dailyKcalTarget))
-  const proteinRemaining = Math.max(0, Math.round(dailyProteinTarget - totals.protein))
 
   /** Group entries by Meal in canonical order. */
   const grouped = useMemo(() => {
@@ -404,7 +403,7 @@ function DayView({
 
         {/* Macro micro-strip */}
         <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-800/60 bg-slate-900/40 px-3 py-2 text-center text-[11px]">
-          <MacroChip label="P" value={totals.protein} target={dailyProteinTarget} remaining={proteinRemaining} />
+          <MacroChip label="P" value={totals.protein} target={dailyProteinTarget} />
           <MacroChip label="C" value={totals.carbs} />
           <MacroChip label="F" value={totals.fat} />
         </div>
@@ -423,23 +422,27 @@ function DayView({
           </div>
         )}
 
-        {/* Scroll the meal sections, not the page. */}
+        {/*
+          Scroll the meal sections, not the page. Every meal in
+          MEAL_ORDER renders unconditionally (devnote #43) so the
+          structure of the day is visible even before any entries are
+          logged. Empty sections render a muted "No entries" line; non-
+          empty ones render the entry list and a real subtotal.
+        */}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {entries.length > 0 &&
-            MEAL_ORDER.map((meal) => {
-              const items = grouped.get(meal) ?? []
-              if (items.length === 0) return null
-              const sub = sumEntries(items)
-              return (
-                <MealSection
-                  key={meal}
-                  meal={meal}
-                  entries={items}
-                  subtotal={sub}
-                  onOpenEntry={onOpenEntry}
-                />
-              )
-            })}
+          {MEAL_ORDER.map((meal) => {
+            const items = grouped.get(meal) ?? []
+            const sub = items.length === 0 ? ZERO_TOTALS : sumEntries(items)
+            return (
+              <MealSection
+                key={meal}
+                meal={meal}
+                entries={items}
+                subtotal={sub}
+                onOpenEntry={onOpenEntry}
+              />
+            )
+          })}
         </div>
       </div>
     </div>
@@ -457,21 +460,29 @@ function MealSection({
   subtotal: Totals
   onOpenEntry: (e: FoodEntry) => void
 }) {
+  const empty = entries.length === 0
   return (
     <section className="border-t border-slate-800/40 first:border-t-0 py-2">
       <header className="flex items-baseline justify-between">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+        <h3 className={`text-[11px] font-semibold uppercase tracking-wide ${empty ? 'text-slate-600' : 'text-slate-400'}`}>
           {meal}
         </h3>
         <span className="font-mono text-[11px] tabular-nums text-slate-500">
           {Math.round(subtotal.calories)} kcal · P{Math.round(subtotal.protein)} · C{Math.round(subtotal.carbs)} · F{Math.round(subtotal.fat)}
         </span>
       </header>
-      <ul className="mt-1 divide-y divide-slate-800/40">
-        {entries.map((e) => (
-          <DayEntryRow key={e.Id} entry={e} onOpen={() => onOpenEntry(e)} />
-        ))}
-      </ul>
+      {empty ? (
+        // Quiet empty-state line so the section still has a visible body
+        // (devnote #43). Same horizontal rhythm as a real DayEntryRow so
+        // it doesn't feel collapsed.
+        <div className="mt-1 py-2 text-[12px] italic text-slate-600">No entries</div>
+      ) : (
+        <ul className="mt-1 divide-y divide-slate-800/40">
+          {entries.map((e) => (
+            <DayEntryRow key={e.Id} entry={e} onOpen={() => onOpenEntry(e)} />
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -531,23 +542,25 @@ function MacroChip({
   label,
   value,
   target,
-  remaining,
 }: {
   label: string
   value: number
   target?: number
-  remaining?: number
 }) {
+  // The unit `g` lives INSIDE each numeric span so it inherits that
+  // span's colour — devnote #45: previously the trailing g rendered
+  // in the consumed-value colour even when paired with the target
+  // (slate-600), which read as inconsistent.
+  // The "n left" remaining indicator is intentionally gone — devnote
+  // #44, Joe didn't want it on the protein chip and the carb/fat
+  // chips never carried it anyway.
   return (
     <div>
-      <span className="font-mono tabular-nums text-slate-200">
-        {Math.round(value)}
-        {target ? <span className="text-slate-600">/{target}</span> : null}g
+      <span className="font-mono tabular-nums">
+        <span className="text-slate-200">{Math.round(value)}g</span>
+        {target ? <span className="text-slate-600">{` / ${target}g`}</span> : null}
       </span>
       <span className="ml-1 text-slate-600">{label}</span>
-      {target && remaining != null ? (
-        <div className="text-[10px] text-slate-600">{remaining} left</div>
-      ) : null}
     </div>
   )
 }
