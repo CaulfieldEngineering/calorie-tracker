@@ -110,7 +110,10 @@ function BuildInfo() {
   const time = __BUILD_TIME__
   const version = __APP_VERSION__
   const display = `v${version} · ${sha} · ${formatBuildTime(time)}`
-  const fullInfo = `Calorie Tracker v${version}\ncommit: ${sha}\nbuilt: ${time}\nUA: ${navigator.userAgent}`
+  // Clipboard copy retains BOTH the human-readable EST stamp and the raw
+  // UTC ISO so the recipient (or future Joe) has the precise instant
+  // regardless of their reading timezone.
+  const fullInfo = `Calorie Tracker v${version}\ncommit: ${sha}\nbuilt: ${formatBuildTime(time)} (${time})\nUA: ${navigator.userAgent}`
 
   async function copy() {
     try {
@@ -160,13 +163,30 @@ function BuildInfo() {
   )
 }
 
+/**
+ * Render the build instant in America/New_York so Joe sees the same
+ * timezone he's actually working in (per his "stamp it in EST" ask).
+ * Intl handles the EST/EDT switch automatically — `timeZoneName: 'short'`
+ * emits the active label. Falls back to the raw ISO if the build instant
+ * was unparseable (shouldn't happen — `__BUILD_TIME__` is always set by
+ * the vite-define) so we don't silently swallow a bad input.
+ */
 function formatBuildTime(iso: string): string {
   const d = new Date(iso)
   if (isNaN(d.getTime())) return iso
-  // Compact UTC timestamp — the hex SHA is the precise identifier; the
-  // timestamp is just a quick human anchor.
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZoneName: 'short',
+    }).format(d)
+  } catch {
+    // Should never trip on a modern engine, but keep a short UTC stamp as
+    // last resort so the footer never errors.
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
+  }
 }
 
 function ModelField({
