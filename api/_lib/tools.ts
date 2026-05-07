@@ -39,6 +39,11 @@ export const TOOLS = [
           carbs_g: { type: 'number' },
           fat_g: { type: 'number' },
           ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+          attach_recent_images: {
+            type: 'boolean',
+            description:
+              'Pull image attachments from the most recent user turn (typically a photo of the food / label / menu) onto the entry\'s Photos column. Use when the user just shared a relevant image.',
+          },
           citations: {
             type: 'array',
             description:
@@ -226,6 +231,13 @@ export async function executeTool(
       // Always provide a DateTime — the AI is asked to pass one but doesn't
       // always; without it the entry is invisible to date-filtered Diary views.
       const fields = normalizeArgs(args, ctx.clientNow)
+      // Carry forward any food photo the user just shared. Mirrors the
+      // log_devnote pattern: the chat persistence layer already uploaded
+      // the image to NocoDB storage, so we reuse the metadata directly
+      // rather than re-uploading.
+      if (args.attach_recent_images === true && ctx.recentUserAttachments?.length) {
+        fields.Photos = ctx.recentUserAttachments
+      }
       const created = (await createRecord(tableId, fields)) as { Id: number }
       const fetched = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${created.Id})`,

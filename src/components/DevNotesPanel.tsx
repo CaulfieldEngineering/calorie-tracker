@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Bug, FileText, Lightbulb, Trash2 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { deleteDevNote, listDevNotes, updateDevNote } from '../lib/api'
+import { ImageLightbox } from './ImageLightbox'
 import type { DevNote, DevNoteStatus, NocoAttachmentMeta } from '../lib/types'
 
 const TYPE_ICON: Record<string, ComponentType<{ size?: number; strokeWidth?: number; className?: string }>> = {
@@ -22,6 +23,7 @@ export function DevNotesPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copyHint, setCopyHint] = useState<string | null>(null)
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -120,6 +122,10 @@ export function DevNotesPanel() {
         </div>
       )}
 
+      {lightboxSrc && (
+        <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      )}
+
       <ul className="mt-4 space-y-2">
         {loading && <li className="text-xs text-slate-500">Loading…</li>}
         {!loading && notes.length === 0 && (
@@ -158,7 +164,7 @@ export function DevNotesPanel() {
                       {n.Description}
                     </div>
                   )}
-                  <DevNoteAttachments raw={n.Attachment} />
+                  <DevNoteAttachments raw={n.Attachment} onOpen={setLightboxSrc} />
                   {(n.Page || n.CreatedAt) && (
                     <div className="mt-1.5 text-[11px] text-slate-600">
                       {n.CreatedAt ? formatDate(n.CreatedAt) : ''}
@@ -214,9 +220,16 @@ export function DevNotesPanel() {
 /**
  * Render NocoDB Attachment column entries (image thumbnails). Defensively
  * handles both array (modern read shape) and JSON-string (legacy) values
- * since the Attachment column was added without a forced backfill.
+ * since the Attachment column was added without a forced backfill. Tap a
+ * thumbnail to open the shared ImageLightbox (devnote feature #32).
  */
-function DevNoteAttachments({ raw }: { raw: DevNote['Attachment'] }) {
+function DevNoteAttachments({
+  raw,
+  onOpen,
+}: {
+  raw: DevNote['Attachment']
+  onOpen: (src: string) => void
+}) {
   let metas: NocoAttachmentMeta[] = []
   if (Array.isArray(raw)) {
     metas = raw
@@ -236,15 +249,14 @@ function DevNoteAttachments({ raw }: { raw: DevNote['Attachment'] }) {
         if (!url) return null
         return (
           <li key={i}>
-            <a
-              href={url}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => onOpen(url)}
+              aria-label={`Open ${m.title ?? 'attachment'}`}
               className="block h-12 w-12 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
-              title={m.title ?? 'Attachment'}
             >
               <img src={url} alt={m.title ?? ''} loading="lazy" className="h-full w-full object-cover" />
-            </a>
+            </button>
           </li>
         )
       })}
