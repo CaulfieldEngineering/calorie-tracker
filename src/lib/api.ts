@@ -1,4 +1,4 @@
-import type { ChatHistoryRow, ChatMessage, DevNote, FoodEntry } from './types'
+import type { ChatHistoryRow, ChatMessage, DevNote, FoodEntry, Meal } from './types'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -219,4 +219,63 @@ export async function updateDevNote(id: number, patch: Partial<DevNote>): Promis
 
 export async function deleteDevNote(id: number): Promise<void> {
   await request<void>(`/api/devnotes/${id}`, { method: 'DELETE' }, 'deleteDevNote')
+}
+
+// ───── Meals (saved-meal templates, devnote #55) ─────────────────────
+
+export interface MealCreateInput {
+  title: string
+  description?: string
+  calories: number
+  protein: number
+  carbs: number
+  fat: number
+  tags?: string
+  /** Inline base64 data URLs to upload as photo attachments. */
+  photoDataUrls?: string[]
+}
+
+export type MealUpdateInput = Partial<MealCreateInput>
+
+export async function listMeals(params: {
+  query?: string
+  sort?: 'recent' | 'usage'
+} = {}): Promise<Meal[]> {
+  const search = new URLSearchParams()
+  if (params.query) search.set('query', params.query)
+  if (params.sort) search.set('sort', params.sort)
+  const json = await request<{ list?: Meal[] }>(
+    `/api/meals?${search}`,
+    {},
+    'listMeals',
+  )
+  return json.list ?? []
+}
+
+export async function createMeal(input: MealCreateInput): Promise<Meal> {
+  return request<Meal>(
+    '/api/meals',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'createMeal',
+  )
+}
+
+export async function updateMeal(id: number, patch: MealUpdateInput): Promise<Meal> {
+  return request<Meal>(
+    `/api/meals/${id}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'updateMeal',
+  )
+}
+
+export async function deleteMeal(id: number): Promise<void> {
+  await request<void>(`/api/meals/${id}`, { method: 'DELETE' }, 'deleteMeal')
 }
