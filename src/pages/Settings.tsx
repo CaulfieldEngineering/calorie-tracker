@@ -165,11 +165,14 @@ function BuildInfo() {
 
 /**
  * Render the build instant in America/New_York so Joe sees the same
- * timezone he's actually working in (per his "stamp it in EST" ask).
- * Intl handles the EST/EDT switch automatically — `timeZoneName: 'short'`
- * emits the active label. Falls back to the raw ISO if the build instant
- * was unparseable (shouldn't happen — `__BUILD_TIME__` is always set by
- * the vite-define) so we don't silently swallow a bad input.
+ * timezone he actually works in (per his "stamp it in EST" ask).
+ *
+ * Important: we use INDIVIDUAL component options (year/month/day/hour/
+ * minute/timeZoneName) — NOT the `dateStyle`/`timeStyle` shorthands.
+ * iOS Safari has a known bug where combining `dateStyle`/`timeStyle`
+ * with `timeZoneName` throws a TypeError, which silently fell into the
+ * UTC fallback (this is what Joe was seeing — "13:09 UTC"). Explicit
+ * options work everywhere.
  */
 function formatBuildTime(iso: string): string {
   const d = new Date(iso)
@@ -177,15 +180,56 @@ function formatBuildTime(iso: string): string {
   try {
     return new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
-      dateStyle: 'short',
-      timeStyle: 'short',
+      year: '2-digit',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
       timeZoneName: 'short',
     }).format(d)
   } catch {
-    // Should never trip on a modern engine, but keep a short UTC stamp as
-    // last resort so the footer never errors.
+    // Last-resort fallback if Intl is broken in this engine. Compute the
+    // EST/EDT label by hand from the offset and tag the timestamp so we
+    // never silently revert to UTC the way the previous fallback did.
+    const offsetMin = -getNyOffsetMinutes(d)
+    const shifted = new Date(d.getTime() - offsetMin * 60_000)
     const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
+    const tz = offsetMin === -240 ? 'EDT' : offsetMin === -300 ? 'EST' : `UTC${offsetMin >= 0 ? '+' : ''}${offsetMin / 60}`
+    return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())} ${tz}`
+  }
+}
+
+/** Best-effort America/New_York UTC offset in minutes (negative). Uses
+ *  Intl when available; otherwise a coarse March–November = EDT (-240)
+ *  vs winter = EST (-300) heuristic that's accurate within ±2 weeks of
+ *  the DST transitions. Only ever invoked when Intl's primary path
+ *  threw, so the heuristic is acceptable. */
+function getNyOffsetMinutes(d: Date): number {
+  try {
+    const utc = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(d)
+    const parts: Record<string, string> = {}
+    for (const p of utc) parts[p.type] = p.value
+    const ny = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour),
+      Number(parts.minute),
+      Number(parts.second),
+    )
+    return Math.round((d.getTime() - ny) / 60_000)
+  } catch {
+    const m = d.getUTCMonth() + 1
+    return m >= 3 && m <= 10 ? 240 : 300
   }
 }
 

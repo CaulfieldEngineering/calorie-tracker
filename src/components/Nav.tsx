@@ -47,25 +47,21 @@ export function DesktopNav() {
 }
 
 export function MobileNav() {
-  // Bottom nav, fixed-to-viewport variant (devnote #18, sixth pass).
-  //
-  // Earlier passes treated the nav as a flex child of the App shell; that
-  // shell is bound by `height: 100dvh`, which on iOS PWA standalone
-  // EXCLUDES safe-area-inset-bottom — leaving ~34px of unreachable space
-  // between the nav and the actual screen bottom. No amount of internal
-  // padding tweaking on the nav can reach past that boundary.
-  //
-  // Position-fixed against the layout viewport DOES reach the full screen
-  // (with viewport-fit=cover), so the nav now floats anchored to
-  // bottom: 0 of the layout viewport — actually flush with the screen
-  // edge. Ancestor `<main>` reserves the corresponding height (`pb-14
-  // md:pb-0` in App.tsx) so page content stays above the nav.
+  // Bottom nav, in-flow under a fixed App shell (devnote #18, seventh
+  // pass). The previous attempt used `position: fixed` on the nav to
+  // escape the body's `100dvh` boundary, but iOS Safari still respects
+  // that boundary for fixed descendants of a constrained body. Instead
+  // we anchor the WHOLE App shell with `position: fixed; inset: 0`
+  // (App.tsx) — that shell covers the full layout viewport including
+  // the home-indicator zone, so the in-flow nav at the bottom of the
+  // shell reaches the actual screen bottom without any positional
+  // tricks of its own.
   //
   // NavLinks use justify-end + pb-2 so the icons sit ~8px above the
-  // screen bottom — Joe wanted the buttons as flush as possible without
-  // crossing into the home-indicator pill.
+  // screen edge — flush per Joe's spec without crossing into the
+  // home-indicator pill.
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/60 bg-slate-950 md:hidden">
+    <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid h-14 grid-cols-3">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
