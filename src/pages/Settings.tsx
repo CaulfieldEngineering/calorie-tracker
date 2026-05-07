@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { DevNotesModal } from '../components/DevNotesModal'
+import { Dropdown, type DropdownOption } from '../components/Dropdown'
 
 const REASONING_PRESETS = [
   'anthropic/claude-sonnet-4.6',
@@ -325,17 +326,10 @@ function getNyOffsetMinutes(d: Date): number {
 }
 
 /**
- * Model selector — fully custom dropdown (devnote #57).
- *
- * The previous version was a native `<select>` with `appearance: none`
- * + an absolute-positioned chevron overlay, which on iOS PWA standalone
- * left a transient visual blob over the first option as the native
- * picker animated open. Switching to a button-driven custom panel
- * sidesteps the native-vs-custom layering entirely. No opacity
- * transitions, plain `display: none` toggle when closed.
- *
- * Empty value = "Server default". A saved value not in the preset list
- * (custom OpenRouter id set via dev tooling) is preserved as a labelled
+ * Model selector — uses the shared <Dropdown> component (devnote #58
+ * extracted what had been an inline implementation here). Empty value
+ * = "Server default". A saved value not in the preset list (custom
+ * OpenRouter id set via dev tooling) is preserved as a labelled
  * "(custom)" option at the top so visiting Settings doesn't reset it.
  */
 function ModelField({
@@ -349,110 +343,26 @@ function ModelField({
   presets: string[]
   onChange: (v: string) => void
 }) {
-  const [open, setOpen] = useState(false)
-  const wrapperRef = useRef<HTMLDivElement>(null)
-  const triggerId = `model-${label.replace(/\s+/g, '-').toLowerCase()}`
-  const labelId = `${triggerId}-label`
+  const labelId = `model-${label.replace(/\s+/g, '-').toLowerCase()}-label`
   const isCustom = value !== '' && !presets.includes(value)
-  const labelText =
-    value === ''
-      ? 'Server default'
-      : isCustom
-        ? `${value} (custom)`
-        : (value.split('/')[1] ?? value)
 
-  // Build the option list once per render. Server-default first, custom
-  // (if any) second so the user doesn't lose context on the value they
-  // already had, then the preset list.
-  const options: { value: string; label: string }[] = [
+  const options: DropdownOption[] = [
     { value: '', label: 'Server default' },
   ]
   if (isCustom) options.push({ value, label: `${value} (custom)` })
   for (const p of presets) options.push({ value: p, label: p.split('/')[1] ?? p })
-
-  // Close on outside click / Escape. Both listeners are registered only
-  // while the panel is open, so they're idle when nothing is hovering.
-  useEffect(() => {
-    if (!open) return
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDocClick)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDocClick)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  function pick(v: string) {
-    onChange(v)
-    setOpen(false)
-  }
 
   return (
     <div className="grid min-w-0 gap-1.5">
       <span id={labelId} className="text-[11px] uppercase tracking-wide text-slate-500">
         {label}
       </span>
-      <div ref={wrapperRef} className="relative">
-        <button
-          id={triggerId}
-          type="button"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-labelledby={`${labelId} ${triggerId}`}
-          onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center justify-between rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-left text-sm text-slate-100 focus:border-slate-500 focus:outline-none"
-        >
-          <span className="truncate">{labelText}</span>
-          <ChevronDown
-            size={14}
-            strokeWidth={1.75}
-            className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`}
-            aria-hidden="true"
-          />
-        </button>
-        {open && (
-          // No opacity transition / fade. display:none-equivalent (the
-          // panel is unmounted entirely when closed) so iOS doesn't see
-          // a stale layer lingering after a tap.
-          <ul
-            role="listbox"
-            aria-labelledby={labelId}
-            className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-md border border-slate-700 bg-slate-900 py-1 shadow-lg"
-          >
-            {options.map((opt) => {
-              const selected = opt.value === value
-              return (
-                <li key={opt.value || '__default__'}>
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onClick={() => pick(opt.value)}
-                    className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition-colors ${
-                      selected
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-200 hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {selected && (
-                      <Check size={14} strokeWidth={2} className="shrink-0 text-slate-400" aria-hidden="true" />
-                    )}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
+      <Dropdown
+        value={value}
+        options={options}
+        onChange={onChange}
+        ariaLabelledBy={labelId}
+      />
     </div>
   )
 }
