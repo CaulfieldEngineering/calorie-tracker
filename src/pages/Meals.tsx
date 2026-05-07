@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, Image as ImageIcon } from 'lucide-react'
 import type { Meal, NocoAttachmentMeta } from '../lib/types'
-import { deleteMeal, listMeals } from '../lib/api'
+import { deleteMeal, listMeals, logMeal } from '../lib/api'
+import { localIsoNow } from '../lib/time'
 import { PageHeader } from '../components/PageHeader'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { MealDetailModal } from '../components/MealDetailModal'
 import { MealFormModal } from '../components/MealFormModal'
+import { SwipeableRow } from '../components/SwipeableRow'
 
 type SortMode = 'recent' | 'usage'
 
@@ -59,11 +61,38 @@ export function MealsPage() {
 
   async function handleDelete(meal: Meal) {
     if (!meal.Id) return
-    if (!confirm(`Delete saved meal "${meal.Title}"?`)) return
+    if (
+      !confirm(
+        `Delete this meal? This won't affect any food entries already logged from it.\n\n"${meal.Title}"`,
+      )
+    ) {
+      return
+    }
     setDetail(null)
     try {
       await deleteMeal(meal.Id)
       setMeals((cur) => cur.filter((m) => m.Id !== meal.Id))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  /**
+   * Quick-log a saved meal from the swipe-right action (devnote #60).
+   * Mirrors `log_saved_meal({ meal_id })` no-modifier path: server
+   * copies meal data → new FoodEntry, bumps UsageCount. We optimistically
+   * bump the local UsageCount so the list re-sort under "Most Logged"
+   * reflects the new state without waiting for a refetch.
+   */
+  async function handleQuickLog(meal: Meal) {
+    if (!meal.Id) return
+    try {
+      await logMeal(meal.Id, { clientNow: localIsoNow() })
+      setMeals((cur) =>
+        cur.map((m) =>
+          m.Id === meal.Id ? { ...m, UsageCount: (m.UsageCount ?? 0) + 1 } : m,
+        ),
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -143,7 +172,15 @@ export function MealsPage() {
           {meals.length > 0 && (
             <ul className="divide-y divide-slate-800/40">
               {meals.map((m) => (
-                <MealRow key={m.Id} meal={m} onOpen={() => setDetail(m)} />
+                <SwipeableRow
+                  key={m.Id}
+                  onSwipeLeft={() => void handleDelete(m)}
+                  onSwipeRight={() => void handleQuickLog(m)}
+                  leftActionLabel="Log"
+                  rightActionLabel="Delete"
+                >
+                  <MealRow meal={m} onOpen={() => setDetail(m)} />
+                </SwipeableRow>
               ))}
             </ul>
           )}

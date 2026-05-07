@@ -182,7 +182,10 @@ const TIER_LABEL: Record<number, string> = {
 function CitationsDisclosure({ citations }: { citations: Citation[] }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="mt-1.5">
+    // mt-1 (4px) — was mt-1.5 (6px), which made this gap visibly larger
+    // than the rest of the card (devnote #59). Vertical rhythm is now
+    // consistent: 4 / 4 / 2 / 4 between title / desc / macros / citations.
+    <div className="mt-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
