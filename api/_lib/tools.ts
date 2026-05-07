@@ -24,11 +24,12 @@ export const TOOLS = [
           title: {
             type: 'string',
             description:
-              'Short label (≤ 50 chars) for list views, e.g. "Chick-fil-A breakfast" or "Egg-and-cheese muffin". Optional — derived from description if omitted.',
+              'Short label (≤ 50 chars) for list views, in AP Title Case. Capitalize major words; lowercase short articles/prepositions/conjunctions (a/an/the/and/or/of/in/on/at/with/for/to/by/from/etc.) UNLESS first or last. Preserve brand-internal casing ("Uber Eats", "Chick-fil-A", "iPhone"). Preserve foreign-language parentheticals as written ("(Burrito de Pollo)" stays). Examples: "Uber Eats Chicken Burrito", "Garden Salad with Iceberg Lettuce", "Two Scrambled Eggs". Optional — derived from description if omitted.',
           },
           description: {
             type: 'string',
-            description: 'Concise prose: brand/restaurant if known, then food and key prep details. Example: "Chick-fil-A egg-and-cheese muffin meal with hash browns".',
+            description:
+              'Light markdown for readability — NOT bloat. Lead with a sentence that bolds the dish name; bold key proportions or specifics that carry calorie-meaningful info. For multi-component meals, use a short bulleted list. Simple entries stay one sentence. Examples:\n  • "**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~3 tbsp** blue-cheese dressing."\n  • "**Two scrambled eggs**, cooked with butter."\n  • "**Uber Eats chicken burrito** *(Burrito de Pollo)* — regular size:\\n- white rice + black beans\\n- chicken (~5 oz)\\n- cheese, sour cream, mild salsa\\n- flour tortilla"',
           },
           datetime: {
             type: 'string',

@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "setup:nocodb": "node --env-file=.env.local scripts/setup-nocodb.mjs",
-    "backfill:titles": "node --env-file=.env.local scripts/backfill-food-entry-titles.mjs"
+    "backfill:titles": "node --env-file=.env.local scripts/backfill-food-entry-titles.mjs",
+    "reformat:entries": "node --env-file=.env.local scripts/reformat-food-entries.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.4",
