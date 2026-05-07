@@ -162,19 +162,86 @@ export interface ToolResult {
   error?: string
 }
 
-function normalizeDateTime(v: unknown, fallbackIso?: string): string {
-  let s = typeof v === 'string' && v.trim() ? v.trim() : (fallbackIso ?? new Date().toISOString())
-  // Accept "YYYY-MM-DDTHH:mm:ss[.sssZ]" or "YYYY-MM-DD HH:mm:ss"; emit the latter.
-  s = s.replace('T', ' ')
-  // Strip milliseconds and trailing Z / timezone offset; NocoDB stores naive datetime.
-  s = s.replace(/\.\d+/, '').replace(/Z$/, '').replace(/[+-]\d{2}:?\d{2}$/, '').trim()
-  // If only a date is given, pad to seconds.
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) s = `${s} 00:00:00`
-  // If shorter than full datetime, return as-is and let NocoDB handle.
-  return s
+/**
+ * Normalise a user / AI-supplied datetime to a UTC `YYYY-MM-DD HH:mm:ss`
+ * string suitable for NocoDB's DateTime column.
+ *
+ * Critical contract (devnote #42 — 4-hour drift bug):
+ *  - NocoDB tags every value we POST to a DateTime column with `+00:00`,
+ *    so whatever wall-clock we emit is treated as UTC. We MUST emit UTC.
+ *  - The previous version stripped the offset / `Z` and emitted the
+ *    naked wall clock. That worked when the input was already UTC
+ *    (e.g. `new Date().toISOString()`) but broke when the input was a
+ *    local-with-offset ISO (`2026-05-07T09:08:00-04:00`) — the EDT wall
+ *    clock got persisted as if it were UTC, knocking displayed times
+ *    back 4 hours.
+ *
+ * Handling rules:
+ *  1. Input has explicit TZ (`Z` or `±HH:MM`): parse directly — that's
+ *     an unambiguous instant.
+ *  2. Input has no TZ marker: treat as the USER's local wall clock and
+ *     apply the offset from `clientNowIso` (which the client always
+ *     sends as a local-with-offset ISO).
+ *  3. Input is missing entirely: fall back to clientNowIso, then
+ *     `new Date()` (UTC) as a last resort.
+ *  4. Date-only input (`YYYY-MM-DD`): pad with `00:00:00` of the user's
+ *     local timezone (offset from clientNow).
+ */
+function normalizeDateTime(v: unknown, clientNowIso?: string): string {
+  let raw: string
+  if (typeof v === 'string' && v.trim()) {
+    raw = v.trim()
+  } else if (clientNowIso) {
+    raw = clientNowIso
+  } else {
+    raw = new Date().toISOString()
+  }
+  // Accept either separator. Date-only → midnight local.
+  let s = raw.replace(' ', 'T')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) s = `${s}T00:00:00`
+
+  let instant: Date
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+    instant = new Date(s)
+  } else {
+    // No TZ — treat as user-local. Apply clientNow offset so the same
+    // wall-clock points at the right absolute instant. If clientNow is
+    // missing or unparseable we fall back to offset 0 (UTC) — better
+    // than crashing, but the client should always pass clientNow.
+    const offsetMin = parseClientNow(clientNowIso)?.offsetMinutes ?? 0
+    const sign = offsetMin >= 0 ? '+' : '-'
+    const abs = Math.abs(offsetMin)
+    const oh = String(Math.floor(abs / 60)).padStart(2, '0')
+    const om = String(abs % 60).padStart(2, '0')
+    instant = new Date(`${s}${sign}${oh}:${om}`)
+  }
+
+  if (isNaN(instant.getTime())) {
+    // Couldn't parse — return the cleaned-up string and let NocoDB say no.
+    return s.replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').replace(/[+-]\d{2}:?\d{2}$/, '')
+  }
+
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${instant.getUTCFullYear()}-${pad(instant.getUTCMonth() + 1)}-${pad(instant.getUTCDate())}` +
+    ` ${pad(instant.getUTCHours())}:${pad(instant.getUTCMinutes())}:${pad(instant.getUTCSeconds())}`
+  )
 }
 
-function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
+/**
+ * @param clientNowIso  Local-with-offset ISO from the client (used both as
+ *   the offset source for naive AI-supplied datetimes and, when
+ *   `defaultDateTime` is true, as the fallback when the AI didn't pass one).
+ * @param defaultDateTime  Apply clientNow as the DateTime when the AI omits
+ *   it. true for save_food_entry (entries without a date are invisible in
+ *   the diary), false for update_food_entry (we never want to silently
+ *   reset an existing row's timestamp).
+ */
+function normalizeArgs(
+  args: Record<string, unknown>,
+  clientNowIso?: string,
+  defaultDateTime = false,
+) {
   const map: Record<string, string> = {
     title: 'Title',
     description: 'Description',
@@ -190,9 +257,14 @@ function normalizeArgs(args: Record<string, unknown>, fallbackNow?: string) {
     const key = map[k]
     if (key && v !== undefined) out[key] = v
   }
-  // DateTime gets special treatment: always normalize, default if missing.
-  if (args.datetime !== undefined || fallbackNow !== undefined) {
-    out.DateTime = normalizeDateTime(args.datetime, fallbackNow)
+  // DateTime: always parse + emit UTC when present; only fall back to
+  // clientNow when the caller asked us to default (save_food_entry).
+  // Either way we pass clientNow so naive timestamps (no TZ marker) get
+  // the correct offset applied — devnote #42.
+  if (args.datetime !== undefined) {
+    out.DateTime = normalizeDateTime(args.datetime, clientNowIso)
+  } else if (defaultDateTime) {
+    out.DateTime = normalizeDateTime(undefined, clientNowIso)
   }
   // Citations get JSON-serialized into the Citations LongText column.
   if (Array.isArray(args.citations) && args.citations.length > 0) {
@@ -231,7 +303,7 @@ export async function executeTool(
     if (name === 'save_food_entry') {
       // Always provide a DateTime — the AI is asked to pass one but doesn't
       // always; without it the entry is invisible to date-filtered Diary views.
-      const fields = normalizeArgs(args, ctx.clientNow)
+      const fields = normalizeArgs(args, ctx.clientNow, /* defaultDateTime */ true)
       // Carry forward any food photo the user just shared. Mirrors the
       // log_devnote pattern: the chat persistence layer already uploaded
       // the image to NocoDB storage, so we reuse the metadata directly
@@ -257,8 +329,11 @@ export async function executeTool(
       const before = beforeList.list[0]
       const { entry_id: _entryId, ...rest } = args
       void _entryId
-      // No fallbackNow on update — only normalize datetime if explicitly set.
-      const fields = normalizeArgs(rest as Record<string, unknown>)
+      // Pass clientNow so naive timestamps the AI supplies on update get
+      // the correct offset. defaultDateTime is false — we never want to
+      // silently reset an existing row's timestamp when the AI doesn't
+      // include `datetime` in its update args.
+      const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
       await updateRecord(tableId, id, fields)
       const afterList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
