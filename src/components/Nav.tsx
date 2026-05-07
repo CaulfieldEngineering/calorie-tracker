@@ -47,24 +47,22 @@ export function DesktopNav() {
 }
 
 export function MobileNav() {
-  // iOS-PWA-correct bottom nav (devnote #18, third + fourth pass).
-  // Pattern: outer <nav> paints its bg AND extends through the home-indicator
-  // strip. Inner <ul> is the FIXED-HEIGHT touchable area; flex centering
-  // inside an explicit height puts icons + labels in the visual middle of
-  // the touch target.
+  // Bottom nav, flush variant (devnote #18, fifth pass — per Joe's
+  // explicit instruction).
   //
-  // Padding-bottom is `max(8px, calc(env(safe-area-inset-bottom) - 12px))`:
-  // we trim 12px off the system-reported safe-area inset so the buttons
-  // sit closer to the home indicator (matches modern iOS tab-bar visual
-  // density), while keeping a hard 8px floor so non-home-indicator
-  // devices still get breathing room. The bg still extends to the screen
-  // edge — only the *button row* shifts down.
+  // We DELIBERATELY do not honour env(safe-area-inset-bottom) here. The
+  // button row sits at the very bottom of the visible viewport; the iOS
+  // home-indicator pill floats over the nav's bg (iOS handles tap-through
+  // so the gesture isn't impaired). This matches the visual density Joe
+  // wanted after iterating through three previous safe-area variants.
+  // Inner ul keeps a small fixed bottom pad for breathing room — no
+  // env() math.
   return (
     <nav
       className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden"
-      style={{ paddingBottom: 'max(8px, calc(env(safe-area-inset-bottom) - 12px))' }}
+      style={{ paddingBottom: 0 }}
     >
-      <ul className="grid h-14 grid-cols-3">
+      <ul className="grid h-14 grid-cols-3 pb-1">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
