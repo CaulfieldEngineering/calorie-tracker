@@ -57,21 +57,23 @@ export function MobileNav() {
   // shell reaches the actual screen bottom without any positional
   // tricks of its own.
   //
-  // NavLinks use justify-end + pb-4 so the icons sit ~16px above the
-  // screen edge — devnote #46, pb-3 (12px) felt too low. pb-4 matches
-  // the visual density of iOS-styled tab bars and gives the icons a
-  // comfortable margin above the home-indicator pill (~5px tall, ~8px
-  // off the bottom).
+  // The inner row is h-20 (80px) and the NavLinks vertically centre via
+  // justify-center + py-3 — devnote #46. The previous combination
+  // (h-14 + justify-end + pb-4) put the icons against the row's top
+  // border because there was only ~4px of slack above the icon stack.
+  // h-20 + py-3 gives ~22px of equal whitespace above and below the
+  // icon group while keeping the icon-bottom ~22px clear of the screen
+  // edge — comfortably above the home-indicator pill.
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
-      <ul className="grid h-14 grid-cols-3">
+      <ul className="grid h-20 grid-cols-3">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
               to={to}
               end={to === '/'}
               className={({ isActive }) =>
-                `flex h-full flex-col items-center justify-end gap-0.5 pb-4 text-[11px] ${
+                `flex h-full flex-col items-center justify-center gap-0.5 py-3 text-[11px] ${
                   isActive ? 'text-slate-100' : 'text-slate-500'
                 }`
               }
