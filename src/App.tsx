@@ -7,16 +7,18 @@ import { SettingsPage } from './pages/Settings'
 export default function App() {
   return (
     <BrowserRouter>
-      <div className="flex h-full flex-col bg-slate-950">
+      {/*
+        App shell is `position: fixed; inset: 0` so it spans the
+        full layout viewport regardless of how the browser interprets
+        100dvh / 100vh. iOS PWA standalone with `viewport-fit=cover`
+        gives us the full screen here — no safe-area-inset-bottom
+        chopped off. The in-flow MobileNav at the bottom of this
+        shell therefore reaches the actual screen bottom, which is
+        the seventh-pass fix for devnote #18.
+      */}
+      <div className="fixed inset-0 flex flex-col bg-slate-950">
         <DesktopNav />
-        {/*
-          On mobile MobileNav is `position: fixed; bottom: 0` (devnote
-          #18) and lives outside the flex flow, so we reserve its
-          height (h-14 = 56px) here so chat / diary / settings content
-          isn't hidden under the floating nav. Disabled at md+ where
-          DesktopNav already lives in-flow at the top.
-        */}
-        <main className="min-h-0 flex-1 pb-14 md:pb-0">
+        <main className="min-h-0 flex-1">
           <Routes>
             <Route path="/" element={<ChatPage />} />
             <Route path="/diary" element={<DiaryPage />} />
