@@ -82,6 +82,14 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        // skipWaiting + clientsClaim let a freshly-installed SW take
+        // over the page as soon as it's ready, instead of sitting in
+        // the WAITING state until every old controller has released.
+        // Without this the in-app "Reload to update" button needed two
+        // clicks: the first reload ran under the OLD SW and nothing
+        // changed; the second picked up the new one (devnote #50).
+        skipWaiting: true,
+        clientsClaim: true,
       },
       devOptions: {
         enabled: true,

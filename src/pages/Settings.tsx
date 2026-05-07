@@ -131,13 +131,57 @@ function BuildInfo() {
 
   async function reload() {
     setReloading(true)
-    try {
-      const reg = await navigator.serviceWorker?.getRegistration()
-      if (reg) await reg.update()
-    } catch {
-      // Falling through to the location.reload() below is enough.
+    // Canonical "force update now" sequence (devnote #50). The previous
+    // version called `update()` then immediately reloaded — but the new
+    // SW landed in `waiting` and the reload ran under the OLD SW, so
+    // nothing changed until a second click. Now we either:
+    //   (a) wait for a freshly-installing SW to finish, then reload
+    //       once it takes over (`controllerchange`), or
+    //   (b) if there's a `waiting` SW already, ditto, or
+    //   (c) if there's no SW work to do, just reload.
+    //
+    // The reload-on-controllerchange listener also catches the case
+    // where workbox's `skipWaiting + clientsClaim` finishes the
+    // hand-off mid-flight, so we never reload under a stale controller.
+    if (!('serviceWorker' in navigator)) {
+      location.reload()
+      return
     }
-    location.reload()
+    let didReload = false
+    const reloadOnce = () => {
+      if (didReload) return
+      didReload = true
+      location.reload()
+    }
+    navigator.serviceWorker.addEventListener('controllerchange', reloadOnce, {
+      once: true,
+    })
+    try {
+      const reg = await navigator.serviceWorker.getRegistration()
+      if (!reg) {
+        reloadOnce()
+        return
+      }
+      await reg.update()
+      // Already-waiting SW: nudge it to take over.
+      if (reg.waiting) return
+      // Currently-installing SW: wait for it to enter `installed` state,
+      // at which point clientsClaim will trigger controllerchange.
+      if (reg.installing) {
+        const installing = reg.installing
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && !navigator.serviceWorker.controller) {
+            reloadOnce()
+          }
+        })
+        return
+      }
+      // No new SW to swap in — reload anyway so any HTTP-cached pages
+      // refresh and Joe sees a deterministic action.
+      reloadOnce()
+    } catch {
+      reloadOnce()
+    }
   }
 
   return (
