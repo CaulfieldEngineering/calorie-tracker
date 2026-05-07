@@ -37,18 +37,29 @@ export interface ChatResponse {
 }
 
 /**
- * fetch wrapper with light retry for transient failures.
+ * fetch wrapper with retry-and-backoff for transient failures.
  *
  * Why retry: bug #25 ("Load failed" after many messages) is the Safari/iOS
  * generic message for any aborted fetch — most often a Vercel cold start, a
- * dropped connection during keyboard transitions, or a NocoDB hiccup. A
- * single quick retry hides the vast majority of these without changing the
- * UX. We only retry idempotent verbs (no method = GET) and 5xx responses.
+ * dropped connection during keyboard transitions, or a NocoDB hiccup.
+ *
+ * Why exponential backoff (devnote #64): NocoDB Cloud's free-tier 429
+ * (ThrottlerException) was only being retried once at 250ms — almost
+ * useless against bursty navigation that lights up the rate limiter. We
+ * now do up to 4 attempts (idempotent verbs only) with ~500ms / ~1s /
+ * ~2s ± 25% jitter so concurrent retriers don't synchronise.
+ *
+ * Non-idempotent verbs (POST/PATCH/DELETE) still get a single attempt —
+ * we don't want to double-create / double-update on a flaky 429. The
+ * server-side mirror in api/_lib/nocodb.ts handles those retries
+ * internally where it's safe (each call is a single NocoDB op).
  *
  * Errors are normalized to a stable "label (status): detail" shape so the UI
  * can render meaningful copy instead of the bare TypeError.
  */
 const TRANSIENT_STATUS = new Set([0, 408, 425, 429, 500, 502, 503, 504])
+const MAX_IDEMPOTENT_ATTEMPTS = 4
+const BASE_DELAY_MS = 500
 
 function isTransientStatus(status: number): boolean {
   return TRANSIENT_STATUS.has(status)
@@ -60,19 +71,25 @@ function isIdempotent(method: string | undefined): boolean {
   return m === 'GET' || m === 'HEAD'
 }
 
+function backoffDelay(attempt: number): number {
+  const base = BASE_DELAY_MS * Math.pow(2, attempt - 1)
+  const jitter = base * 0.5 * (Math.random() - 0.5) * 2 // ±25%
+  return Math.max(50, Math.round(base + jitter))
+}
+
 async function request<T>(
   url: string,
   init: RequestInit = {},
   label = 'request',
 ): Promise<T> {
-  const maxAttempts = isIdempotent(init.method) ? 2 : 1
+  const maxAttempts = isIdempotent(init.method) ? MAX_IDEMPOTENT_ATTEMPTS : 1
   let lastErr: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetch(url, init)
       if (!res.ok) {
         if (isTransientStatus(res.status) && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 250 * attempt))
+          await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
           continue
         }
         const text = await res.text()
@@ -89,11 +106,12 @@ async function request<T>(
       return (await res.json()) as T
     } catch (err) {
       lastErr = err
-      // Network-level fetch error (TypeError/AbortError). Retry once if idempotent.
+      // Network-level fetch error (TypeError/AbortError). Don't retry on
+      // explicit aborts.
       const isAbort = err instanceof DOMException && err.name === 'AbortError'
       if (isAbort) throw err
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 250 * attempt))
+        await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
         continue
       }
       if (err instanceof Error) {

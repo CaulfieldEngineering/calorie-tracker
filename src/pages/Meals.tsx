@@ -33,6 +33,18 @@ export function MealsPage() {
   const [error, setError] = useState<string | null>(null)
   const [sort, setSort] = useState<SortMode>('recent')
   const [query, setQuery] = useState('')
+  /**
+   * Debounced echo of `query` used as the actual fetch input. Without
+   * this, every keystroke spawned a listMeals call — a ~10-letter search
+   * was easily enough to hit NocoDB Cloud's free-tier rate limit and
+   * surface a ThrottlerException (devnote #64). 250ms covers normal
+   * typing while still feeling immediate.
+   */
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(query), 250)
+    return () => window.clearTimeout(t)
+  }, [query])
   const [detail, setDetail] = useState<Meal | null>(null)
   const [editing, setEditing] = useState<Meal | null>(null)
   const [creating, setCreating] = useState(false)
@@ -47,14 +59,14 @@ export function MealsPage() {
     setLoading(true)
     setError(null)
     try {
-      const rows = await listMeals({ sort, query: query.trim() || undefined })
+      const rows = await listMeals({ sort, query: debouncedQuery.trim() || undefined })
       setMeals(rows)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
-  }, [sort, query])
+  }, [sort, debouncedQuery])
 
   useEffect(() => {
     // Fire-and-forget refetch on filter/sort/query change. setState

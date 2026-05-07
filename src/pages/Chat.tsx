@@ -15,6 +15,7 @@ import {
   formatDeletionsForPrompt,
   peekDeletions,
 } from '../lib/deletion-queue'
+import { setComposerFocused } from '../lib/composer-focus'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -209,6 +210,13 @@ export function ChatPage() {
   useEffect(() => {
     writeCache({ messages })
   }, [messages])
+
+  // Reset composer-focus state if the page unmounts while focused —
+  // textarea blur usually fires first, but route changes can race that
+  // and leave the nav hidden on Diary / Meals (#63).
+  useEffect(() => {
+    return () => setComposerFocused(false)
+  }, [])
 
   // Auto-grow the textarea up to ~6 lines as the user types.
   useEffect(() => {
@@ -634,6 +642,13 @@ export function ChatPage() {
                 // keyboard + accessory bar (#61).
                 pinnedToBottomRef.current = true
                 requestAnimationFrame(() => scrollToBottom('auto'))
+                // Hide the bottom MobileNav while typing (#63) so the
+                // composer sits flush above the iOS keyboard accessory
+                // bar — no wasted strip of tabs between them.
+                setComposerFocused(true)
+              }}
+              onBlur={() => {
+                setComposerFocused(false)
               }}
               placeholder="What did you eat?"
               className="flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
