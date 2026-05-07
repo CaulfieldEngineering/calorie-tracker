@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
-import { listEntries } from '../lib/api'
+import { deleteEntry, listEntries } from '../lib/api'
 import { loadSettings } from '../lib/settings'
+import { queueDeletion } from '../lib/deletion-queue'
 import { PageHeader } from '../components/PageHeader'
 import { EntryDetailModal } from '../components/EntryDetailModal'
+import { SwipeableRow } from '../components/SwipeableRow'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -150,6 +152,14 @@ export function DiaryPage() {
    *  page level so the modal renders above the page chrome regardless of
    *  which view (day/week/month) launched it. */
   const [detailEntry, setDetailEntry] = useState<FoodEntry | null>(null)
+  /**
+   * Single-row-open-at-a-time state for the day-view swipe gestures
+   * (devnote #62). Tracks which entry id is currently revealed and on
+   * which side; opening any other row collapses this one. Lifted up to
+   * the page level (not the MealSection) so the constraint applies
+   * across meal sections — opening Lunch's row closes Breakfast's, etc.
+   */
+  const [swipeOpen, setSwipeOpen] = useState<{ id: number; side: 'left' | 'right' } | null>(null)
 
   /**
    * Local-date bounds the user is asking about. Drives both the fetch
@@ -216,6 +226,48 @@ export function DiaryPage() {
     setAnchor(new Date(y, m - 1, day))
   }
 
+  /**
+   * User-initiated deletion via swipe → tap Delete (devnote #62).
+   *
+   * Confirms, deletes from NocoDB, drops the row from local state, and
+   * queues a snapshot of the deleted entry so the next chat send can
+   * inform the AI. The swipe-open row is collapsed regardless of the
+   * confirm outcome — the user shouldn't be left staring at a red
+   * Delete button after cancelling.
+   *
+   * AI-driven deletions (delete_food_entry tool) DO NOT funnel through
+   * here — the AI already knows what it deleted. Only manual, UI-driven
+   * deletions queue.
+   */
+  const handleDelete = useCallback(async (entry: FoodEntry) => {
+    if (entry.Id == null) return
+    setSwipeOpen(null)
+    const title = deriveEntryTitle(entry)
+    if (!confirm(`Delete this entry? It will be removed from your diary.\n\n"${title}"`)) {
+      return
+    }
+    try {
+      await deleteEntry(entry.Id)
+      queueDeletion(entry)
+      setEntries((cur) => cur.filter((e) => e.Id !== entry.Id))
+      // If the detail modal is open on this entry, close it.
+      setDetailEntry((cur) => (cur && cur.Id === entry.Id ? null : cur))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  const handleSwipeChange = useCallback(
+    (id: number, side: 'left' | 'right' | null) => {
+      if (side) {
+        setSwipeOpen({ id, side })
+      } else {
+        setSwipeOpen((cur) => (cur?.id === id ? null : cur))
+      }
+    },
+    [],
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Diary">
@@ -259,6 +311,9 @@ export function DiaryPage() {
           dailyProteinTarget={settings.dailyProteinG}
           offsetMinutes={offsetMinutes}
           onOpenEntry={setDetailEntry}
+          onDeleteEntry={handleDelete}
+          swipeOpen={swipeOpen}
+          onSwipeChange={handleSwipeChange}
         />
       ) : (
         <RangeView
@@ -349,6 +404,9 @@ function DayView({
   dailyProteinTarget,
   offsetMinutes,
   onOpenEntry,
+  onDeleteEntry,
+  swipeOpen,
+  onSwipeChange,
 }: {
   entries: FoodEntry[]
   totals: Totals
@@ -358,6 +416,9 @@ function DayView({
   dailyProteinTarget: number
   offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
+  onDeleteEntry: (e: FoodEntry) => void
+  swipeOpen: { id: number; side: 'left' | 'right' } | null
+  onSwipeChange: (id: number, side: 'left' | 'right' | null) => void
 }) {
   const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
   const over = Math.max(0, Math.round(totals.calories - dailyKcalTarget))
@@ -440,6 +501,9 @@ function DayView({
                 entries={items}
                 subtotal={sub}
                 onOpenEntry={onOpenEntry}
+                onDeleteEntry={onDeleteEntry}
+                swipeOpen={swipeOpen}
+                onSwipeChange={onSwipeChange}
               />
             )
           })}
@@ -454,11 +518,17 @@ function MealSection({
   entries,
   subtotal,
   onOpenEntry,
+  onDeleteEntry,
+  swipeOpen,
+  onSwipeChange,
 }: {
   meal: MealType
   entries: FoodEntry[]
   subtotal: Totals
   onOpenEntry: (e: FoodEntry) => void
+  onDeleteEntry: (e: FoodEntry) => void
+  swipeOpen: { id: number; side: 'left' | 'right' } | null
+  onSwipeChange: (id: number, side: 'left' | 'right' | null) => void
 }) {
   const empty = entries.length === 0
   return (
@@ -479,7 +549,22 @@ function MealSection({
       ) : (
         <ul className="mt-1 divide-y divide-slate-800/40">
           {entries.map((e) => (
-            <DayEntryRow key={e.Id} entry={e} onOpen={() => onOpenEntry(e)} />
+            <SwipeableRow
+              key={e.Id}
+              // Single-row-open across the whole DayView. e.Id is the row
+              // anchor; null when this row isn't the open one.
+              isOpen={swipeOpen != null && e.Id != null && swipeOpen.id === e.Id ? swipeOpen.side : null}
+              onOpenChange={(side) => {
+                if (e.Id != null) onSwipeChange(e.Id, side)
+              }}
+              // Right-side action (revealed by swipe-LEFT) = Delete. We
+              // do NOT wire a left-side action — there is no inline edit
+              // affordance in the diary today, and a stub Edit button
+              // would just be misleading (devnote #62).
+              rightAction={{ onTap: () => onDeleteEntry(e) }}
+            >
+              <DayEntryRow entry={e} onOpen={() => onOpenEntry(e)} />
+            </SwipeableRow>
           ))}
         </ul>
       )}

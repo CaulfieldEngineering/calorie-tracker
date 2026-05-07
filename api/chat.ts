@@ -116,7 +116,16 @@ Saved meals (list_saved_meals / save_meal / log_saved_meal):
   • If the modifier is vague ("a bit more", "way more"), give your best estimate and set ai_confidence: "low" so the user knows the number is rough.
   • If the user gave precise quantities ("100g extra chicken", "50% less rice"), use them directly — that's higher confidence than a vague modifier.
 - After save_meal: one short ack, e.g. "Saved 'Garden Salad' as a meal." After log_saved_meal: ack the log AND mention any modifier-applied delta in human terms, e.g. "Logged your usual salad — 50% more dressing, ~395 kcal."
-- Saved meals are TEMPLATES, not logs. Do NOT call log_saved_meal when the user is just asking about saved meals; only when they want to record having eaten one.`
+- Saved meals are TEMPLATES, not logs. Do NOT call log_saved_meal when the user is just asking about saved meals; only when they want to record having eaten one.
+
+User action context (the [USER ACTION CONTEXT] block, when present below):
+- Sometimes a [USER ACTION CONTEXT] block appears in this prompt, describing things the user did directly in the app UI since their last message — e.g. swiping to delete an entry from the Diary.
+- It is FACTUAL APP STATE, not a user message. The action already happened (e.g. the entry is already gone from the database). Do not call delete_food_entry for items listed there — they're already deleted.
+- Do NOT echo or summarise the block to the user, and do NOT acknowledge it on its own ("ok, I'll delete X" — too late, it's done). Just respond to the user's actual message.
+- DO use it to resolve fuzzy references in their next message. Examples:
+  • User deletes "Garden Salad" from Diary, then chats "actually log it again as a snack" → use the block to know what "it" was, then save_food_entry with appropriate values for a snack-time copy.
+  • User deletes "Coffee" from Diary, then chats "what'd I have for breakfast?" → answer normally; the deletion is already reflected in today's-entries.
+- The block lists each deleted entry as: "Title" (Meal, time, kcal: P# C# F#) — short description.`
 
 /**
  * Resolve the user's "today" date + a human-readable "now" string from the
@@ -205,6 +214,7 @@ function buildSystemPrompt(
   savedMealsContext: string,
   nowText: string,
   summary: string | null,
+  userActionContext: string | null,
 ): string {
   const blocks = [BASE_SYSTEM]
   if (summary) {
@@ -215,6 +225,13 @@ function buildSystemPrompt(
   blocks.push(`\nCurrent local time for the user: ${nowText}`)
   blocks.push(`\n${todayContext}`)
   blocks.push(`\n${savedMealsContext}`)
+  // [USER ACTION CONTEXT] when present (devnote #62). Goes AFTER
+  // today's-entries so the model has freshly-listed entries above and
+  // the deltas-since-last-chat below — chronological order, easier to
+  // reason about. Skipped when empty so the prompt stays tight.
+  if (userActionContext) {
+    blocks.push(`\n${userActionContext}`)
+  }
   return blocks.join('\n')
 }
 
@@ -461,6 +478,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       message: ORMessage
       model?: string
       clientNow?: string
+      userActionContext?: string
     }
     if (!body?.message?.role) {
       res.status(400).json({ error: 'message required' })
@@ -510,7 +528,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ])
     const { nowText } = inferTodayBounds(body.clientNow)
     const { summary, recent } = await maybeCompact(fullMessages, model)
-    const systemPrompt = buildSystemPrompt(todayContext, savedMealsContext, nowText, summary)
+    const userActionContext =
+      typeof body.userActionContext === 'string' && body.userActionContext.trim()
+        ? body.userActionContext.trim()
+        : null
+    const systemPrompt = buildSystemPrompt(
+      todayContext,
+      savedMealsContext,
+      nowText,
+      summary,
+      userActionContext,
+    )
 
     // STEP 3: Run the model loop. If this throws, we still return 200 — the
     // user message is already saved and the client gets a clear error to show.
