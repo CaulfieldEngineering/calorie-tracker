@@ -10,6 +10,11 @@ import type {
 import { listChatMessages, postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { localIsoNow } from '../lib/time'
+import {
+  clearDeletions,
+  formatDeletionsForPrompt,
+  peekDeletions,
+} from '../lib/deletion-queue'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -466,13 +471,27 @@ export function ChatPage() {
         settings.reasoningModel ||
         undefined
 
+      // Snapshot any queued manual-deletion context (devnote #62). We
+      // peek (don't clear yet) so a network failure leaves the queue
+      // intact for the next attempt; clearDeletions runs only after the
+      // server returns. The deletedAt timestamps act as stable IDs so
+      // any deletions queued WHILE the request is in flight aren't
+      // accidentally dropped.
+      const queuedDeletions = peekDeletions()
+      const userActionContext = formatDeletionsForPrompt(queuedDeletions)
+
       const res = await postChat({
         message: { role: 'user', content: userContent },
         model,
         // Local wall-clock + offset, so server-side date math reflects the
         // user's actual day (see src/lib/time.ts for the TZ contract).
         clientNow: localIsoNow(),
+        ...(userActionContext ? { userActionContext } : {}),
       })
+
+      if (queuedDeletions.length > 0) {
+        clearDeletions(queuedDeletions.map((q) => q.deletedAt))
+      }
 
       const appended: ChatMessage[] = res.newMessages.map((m) => ({
         id: uid(),
