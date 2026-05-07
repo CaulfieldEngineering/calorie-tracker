@@ -104,11 +104,18 @@ Saved meals (list_saved_meals / save_meal / log_saved_meal):
 - "Submit my usual X" / "log my usual X" / "I had my usual X" / "the usual" → call list_saved_meals(query=X) to find the match, then log_saved_meal with that meal_id. If multiple match, ask one short clarifying question naming the candidates by Title (NEVER by id).
 - If you log the SAME thing 2+ times in the last ~2 weeks (look at today's-entries plus list_entries calls if needed), gently suggest saving it: "This looks like your usual lunch — want me to save it as a meal so you can log it faster?" One-line, low-pressure. Save only if the user agrees.
 - "Save my last X as a meal" / "save this as a meal" → call save_meal. If the source is an existing FoodEntry, pass source_entry_id so the server seeds the macros from it; you don't need to re-derive them.
-- Adjustments to a logged saved meal:
-  • PORTION-SIZE phrases ("1.5x", "50% more", "half a portion", "double") → use multiplier (1.5, 0.5, 2). The server scales macros proportionally and suffixes the description with "(×N)".
-  • INGREDIENT-CHANGE phrases ("without cheese", "extra avocado", "minus the dressing", "with grilled chicken instead of fried") → use modifier as the free-form text. The server re-runs an internal LLM pass to recompute macros and the description. Slower than multiplier — only when the change is qualitative.
-  • You can pass both — modifier is applied first, then multiplier scales the modifier-adjusted result.
-- After save_meal: one short ack, e.g. "Saved 'Garden Salad' as a meal." After log_saved_meal: ack the log AND mention any modifier/multiplier applied, e.g. "Logged your usual salad — 50% more dressing, ~620 kcal."
+- log_saved_meal handling — IMPORTANT, you do the math:
+  • No modifier (the default) → log_saved_meal({ meal_id }). Server copies the meal's title / description / macros into the new entry as-is.
+  • Modifier present → YOU read the meal's description, reason about the modifier's effect on each macro, and pass the adjusted values via the override params (title, description, calories, protein_g, carbs_g, fat_g, ai_confidence).
+  • The modifier is a single natural-language string covering BOTH proportional scaling ("twice as much", "50% more", "half") AND ingredient changes ("without cheese", "minus dressing", "extra avocado"). Don't try to choose between modes — just decide what the change means and compute the deltas.
+  • Examples of how to think:
+      - "log my usual salad" → log_saved_meal({ meal_id }).
+      - "log my usual salad but with 50% more dressing" → the saved description says "~3 tbsp blue-cheese dressing"; that's ~150 kcal / ~16 g fat; +50% = +75 kcal / +8 g fat. Pass: { meal_id, modifier: "with 50% more dressing", title: "Garden Salad (more dressing)", description: "**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~4½ tbsp** (50% more) blue-cheese dressing.", calories: <kcal+75>, protein_g: 8, carbs_g: 22, fat_g: <fat+8> }.
+      - "log my usual salad without the cheese" → subtract the cheese contribution; description gains "**(no cheese)**". Lower confidence if you're unsure how much of the dressing's macros came from the cheese itself.
+      - "I had two of my usual breakfast burritos" → 2× across all macros; title gets "(×2)"; description bolds "**Two breakfast burritos**".
+  • If the modifier is vague ("a bit more", "way more"), give your best estimate and set ai_confidence: "low" so the user knows the number is rough.
+  • If the user gave precise quantities ("100g extra chicken", "50% less rice"), use them directly — that's higher confidence than a vague modifier.
+- After save_meal: one short ack, e.g. "Saved 'Garden Salad' as a meal." After log_saved_meal: ack the log AND mention any modifier-applied delta in human terms, e.g. "Logged your usual salad — 50% more dressing, ~395 kcal."
 - Saved meals are TEMPLATES, not logs. Do NOT call log_saved_meal when the user is just asking about saved meals; only when they want to record having eaten one.`
 
 /**
