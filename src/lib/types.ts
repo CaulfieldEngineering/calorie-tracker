@@ -54,6 +54,9 @@ export interface Citation {
 
 export interface FoodEntry {
   Id?: number
+  /** Short label for list views, e.g. "Chick-fil-A breakfast". When the
+   *  AI doesn't supply one we derive it from Description at display time. */
+  Title?: string | null
   /** ISO-ish "YYYY-MM-DD HH:mm:ss" stored in NocoDB DateTime column */
   DateTime: string
   Meal: MealType
@@ -65,9 +68,25 @@ export interface FoodEntry {
   AI_Confidence: 'low' | 'medium' | 'high'
   /** JSON-serialized array of Citation objects in NocoDB; parsed on read. */
   Citations?: Citation[] | string | null
-  Photos?: NocoAttachment[]
+  /** NocoDB Attachment column (multi). Read shape: array of metadata with
+   *  fresh signedUrls; legacy/serialized rows can come back as a string. */
+  Photos?: NocoAttachmentMeta[] | string | null
   CreatedAt?: string
   UpdatedAt?: string
+}
+
+/** Derive a short list-view label from Description when Title is empty.
+ *  Behaviour: prefer the first sentence; cap at 60 chars on a word boundary. */
+export function deriveEntryTitle(entry: { Title?: string | null; Description?: string }): string {
+  const t = (entry.Title ?? '').trim()
+  if (t) return t
+  const desc = (entry.Description ?? '').trim()
+  if (!desc) return 'Untitled'
+  const firstSentence = desc.split(/(?<=[.!?])\s/)[0] ?? desc
+  if (firstSentence.length <= 60) return firstSentence
+  const trimmed = firstSentence.slice(0, 60)
+  const lastSpace = trimmed.lastIndexOf(' ')
+  return (lastSpace > 24 ? trimmed.slice(0, lastSpace) : trimmed) + '…'
 }
 
 export interface NocoAttachment {
@@ -103,6 +122,9 @@ export interface DevNote {
   Page?: string
   UserAgent?: string
   CreatedAt?: string
+  /** NocoDB-hosted attachment metadata. Read-only on the client; the
+   *  signedUrl regenerates on every fetch. */
+  Attachment?: NocoAttachmentMeta[] | string | null
 }
 
 /** Attachment metadata as returned by NocoDB on read. NocoDB regenerates

@@ -15,6 +15,35 @@ function headers() {
   }
 }
 
+/**
+ * fetch wrapper with a single retry for transient NocoDB failures (5xx,
+ * 408/429, network drops). NocoDB Cloud occasionally cold-starts the worker
+ * between bursts and the first call after a quiet period times out. Without
+ * a retry, this surfaces in the chat as a confusing "Load failed" — bug #25.
+ */
+const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
+async function nocoFetch(url: string, init: RequestInit, retries = 1): Promise<Response> {
+  let attempt = 0
+  while (true) {
+    try {
+      const res = await fetch(url, init)
+      if (!res.ok && NOCODB_TRANSIENT.has(res.status) && attempt < retries) {
+        attempt++
+        await new Promise((r) => setTimeout(r, 200 * attempt))
+        continue
+      }
+      return res
+    } catch (err) {
+      if (attempt < retries) {
+        attempt++
+        await new Promise((r) => setTimeout(r, 200 * attempt))
+        continue
+      }
+      throw err
+    }
+  }
+}
+
 export interface NocoListParams {
   where?: string
   sort?: string
@@ -35,7 +64,7 @@ export async function listRecords<T = unknown>(
   if (params.limit) search.set('limit', String(params.limit))
   if (params.offset) search.set('offset', String(params.offset))
   const url = `${base()}/api/v2/tables/${tableId}/records?${search}`
-  const res = await fetch(url, { headers: headers() })
+  const res = await nocoFetch(url, { headers: headers() })
   if (!res.ok) throw new Error(`NocoDB list ${res.status}: ${await res.text()}`)
   return res.json() as ReturnType<typeof listRecords<T>>
 }
@@ -45,7 +74,7 @@ export async function createRecord<T = unknown>(
   record: Record<string, unknown>,
 ): Promise<T> {
   const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await fetch(url, {
+  const res = await nocoFetch(url, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(record),
@@ -60,7 +89,7 @@ export async function updateRecord<T = unknown>(
   patch: Record<string, unknown>,
 ): Promise<T> {
   const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await fetch(url, {
+  const res = await nocoFetch(url, {
     method: 'PATCH',
     headers: headers(),
     body: JSON.stringify({ Id: id, ...patch }),
@@ -71,7 +100,7 @@ export async function updateRecord<T = unknown>(
 
 export async function deleteRecord(tableId: string, id: number): Promise<void> {
   const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await fetch(url, {
+  const res = await nocoFetch(url, {
     method: 'DELETE',
     headers: headers(),
     body: JSON.stringify({ Id: id }),
@@ -122,7 +151,7 @@ export async function uploadDataUrl(
   form.append('file', new Blob([buffer], { type: mimetype }), filename)
 
   const url = `${base()}/api/v2/storage/upload?path=${encodeURIComponent(storagePath)}`
-  const res = await fetch(url, {
+  const res = await nocoFetch(url, {
     method: 'POST',
     headers: { 'xc-token': env('NOCODB_API_TOKEN') },
     body: form,

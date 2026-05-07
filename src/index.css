@@ -1,10 +1,19 @@
 @import "tailwindcss";
 
+/*
+ * Layout height is JS-driven via --app-h (set from window.innerHeight in
+ * src/lib/viewport.ts). 100dvh on iOS PWA standalone is unreliable — it
+ * can return the full physical screen height while the actually-visible
+ * viewport is smaller, leaving an empty band below the bottom nav (the
+ * second-occurrence regression of bug #18). innerHeight matches the
+ * visible viewport consistently. The 100dvh fallback covers the brief
+ * window before the JS sync runs and any non-browser environments
+ * (SSR-like, tests).
+ */
 html, body, #root {
-  /* 100dvh tracks the dynamic viewport (iOS PWA address-bar quirks); 100%
-   * is the fallback for older browsers. */
-  height: 100%;
-  height: 100dvh;
+  height: 100%;                     /* legacy fallback */
+  height: 100dvh;                   /* dynamic viewport fallback */
+  height: var(--app-h, 100dvh);     /* JS-pinned actual viewport */
   background-color: #0f172a;
   color: #f8fafc;
   -webkit-font-smoothing: antialiased;
@@ -12,11 +21,36 @@ html, body, #root {
   overscroll-behavior: none;
 }
 
+html, body {
+  overflow: hidden;        /* only inner scrollers move */
+}
+
 body {
   margin: 0;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Stable text rendering on iOS during PWA orientation/keyboard transitions. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
 }
 
 /* iOS safe-area padding for PWAs. */
-.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-top    { padding-top: env(safe-area-inset-top); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+
+/* Visually-hidden helper for screen-reader-only labels. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
