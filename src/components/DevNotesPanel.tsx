@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Bug, FileText, Lightbulb, Trash2 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { deleteDevNote, listDevNotes, updateDevNote } from '../lib/api'
-import type { DevNote, DevNoteStatus } from '../lib/types'
+import type { DevNote, DevNoteStatus, NocoAttachmentMeta } from '../lib/types'
 
 const TYPE_ICON: Record<string, ComponentType<{ size?: number; strokeWidth?: number; className?: string }>> = {
   bug: Bug,
@@ -23,7 +23,7 @@ export function DevNotesPanel() {
   const [error, setError] = useState<string | null>(null)
   const [copyHint, setCopyHint] = useState<string | null>(null)
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
@@ -34,12 +34,15 @@ export function DevNotesPanel() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [filter])
 
   useEffect(() => {
+    // Fire-and-forget refetch on filter change. The setState calls happen
+    // asynchronously inside `load`; the lint rule still flags it because
+    // the call is synchronous from the effect's perspective.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter])
+  }, [load])
 
   async function setStatus(id: number, status: DevNoteStatus) {
     setNotes((cur) => cur.map((n) => (n.Id === id ? { ...n, Status: status } : n)))
@@ -155,6 +158,7 @@ export function DevNotesPanel() {
                       {n.Description}
                     </div>
                   )}
+                  <DevNoteAttachments raw={n.Attachment} />
                   {(n.Page || n.CreatedAt) && (
                     <div className="mt-1.5 text-[11px] text-slate-600">
                       {n.CreatedAt ? formatDate(n.CreatedAt) : ''}
@@ -204,6 +208,47 @@ export function DevNotesPanel() {
         })}
       </ul>
     </section>
+  )
+}
+
+/**
+ * Render NocoDB Attachment column entries (image thumbnails). Defensively
+ * handles both array (modern read shape) and JSON-string (legacy) values
+ * since the Attachment column was added without a forced backfill.
+ */
+function DevNoteAttachments({ raw }: { raw: DevNote['Attachment'] }) {
+  let metas: NocoAttachmentMeta[] = []
+  if (Array.isArray(raw)) {
+    metas = raw
+  } else if (typeof raw === 'string' && raw) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) metas = parsed
+    } catch {
+      // ignore
+    }
+  }
+  if (metas.length === 0) return null
+  return (
+    <ul className="mt-2 flex flex-wrap gap-1.5">
+      {metas.map((m, i) => {
+        const url = m.signedUrl ?? m.url
+        if (!url) return null
+        return (
+          <li key={i}>
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              className="block h-12 w-12 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
+              title={m.title ?? 'Attachment'}
+            >
+              <img src={url} alt={m.title ?? ''} loading="lazy" className="h-full w-full object-cover" />
+            </a>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 

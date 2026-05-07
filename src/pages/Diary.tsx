@@ -1,48 +1,146 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { FoodEntry } from '../lib/types'
+import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react'
+import type { FoodEntry, MealType } from '../lib/types'
+import { deriveEntryTitle } from '../lib/types'
 import { listEntries } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { PageHeader } from '../components/PageHeader'
+import { localDate, parseEntryDateTime } from '../lib/time'
 
-type Range = 'today' | 'week' | 'month'
+type Range = 'day' | 'week' | 'month'
 
-function rangeBounds(range: Range): { from: string; to: string } {
-  const now = new Date()
-  const to = now.toISOString().slice(0, 10)
-  const start = new Date(now)
-  if (range === 'week') start.setDate(now.getDate() - 6)
-  else if (range === 'month') start.setDate(now.getDate() - 29)
-  return { from: start.toISOString().slice(0, 10), to }
+/** Order in which meal sections render in the day view (MFP-style). */
+const MEAL_ORDER: readonly MealType[] = [
+  'Breakfast',
+  'Lunch',
+  'Dinner',
+  'Snack',
+  'Drink',
+]
+
+/**
+ * Compute the inclusive [from, to] date window for a given range, in the
+ * user's LOCAL timezone. Using `toISOString().slice(0,10)` here was bug #21:
+ * after local midnight in negative-offset zones, the UTC date is "tomorrow"
+ * and the today view wouldn't match entries logged with local timestamps.
+ */
+function rangeBounds(range: Range, anchor: Date): { from: string; to: string } {
+  if (range === 'day') {
+    const d = localDate(anchor)
+    return { from: d, to: d }
+  }
+  const start = new Date(anchor)
+  if (range === 'week') start.setDate(anchor.getDate() - 6)
+  else start.setDate(anchor.getDate() - 29)
+  return { from: localDate(start), to: localDate(anchor) }
 }
 
 function formatTime(iso: string): string {
   if (!iso) return ''
-  const d = new Date(iso.includes('T') ? iso : iso.replace(' ', 'T'))
+  const d = parseEntryDateTime(iso)
   if (isNaN(d.getTime())) return iso
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 }
 
 function formatDateTime(iso: string): string {
   if (!iso) return ''
-  const d = new Date(iso.includes('T') ? iso : iso.replace(' ', 'T'))
+  const d = parseEntryDateTime(iso)
   if (isNaN(d.getTime())) return iso
   const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
   return `${date} · ${time}`
 }
 
+/**
+ * Best-effort fallback Meal classification. The schema makes `Meal` non-null
+ * and the AI almost always sets it, but this keeps a legacy entry from
+ * disappearing into a "no meal" hole — we slot it into the right group based
+ * on time of day, matching the heuristic the AI itself uses (see
+ * api/chat.ts).
+ */
+function inferMealFromTime(iso: string): MealType {
+  const d = parseEntryDateTime(iso)
+  if (isNaN(d.getTime())) return 'Snack'
+  const h = d.getHours() + d.getMinutes() / 60
+  if (h >= 4 && h < 10.5) return 'Breakfast'
+  if (h >= 10.5 && h < 14) return 'Lunch'
+  if (h >= 17 && h < 21) return 'Dinner'
+  return 'Snack'
+}
+
+function entryMeal(e: FoodEntry): MealType {
+  if (e.Meal && MEAL_ORDER.includes(e.Meal)) return e.Meal
+  return inferMealFromTime(e.DateTime)
+}
+
+interface Totals {
+  calories: number
+  protein: number
+  carbs: number
+  fat: number
+}
+
+const ZERO_TOTALS: Totals = { calories: 0, protein: 0, carbs: 0, fat: 0 }
+
+function sumEntries(entries: FoodEntry[]): Totals {
+  return entries.reduce(
+    (acc, e) => ({
+      calories: acc.calories + (e.Calories ?? 0),
+      protein: acc.protein + (e.Protein_g ?? 0),
+      carbs: acc.carbs + (e.Carbs_g ?? 0),
+      fat: acc.fat + (e.Fat_g ?? 0),
+    }),
+    ZERO_TOTALS,
+  )
+}
+
+function isSameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  )
+}
+
+function formatNavLabel(d: Date): string {
+  const today = new Date()
+  if (isSameLocalDay(d, today)) return 'Today'
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  if (isSameLocalDay(d, yesterday)) return 'Yesterday'
+  const tomorrow = new Date(today)
+  tomorrow.setDate(today.getDate() + 1)
+  if (isSameLocalDay(d, tomorrow)) return 'Tomorrow'
+  const now = today.getFullYear() === d.getFullYear()
+  return d.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: now ? undefined : 'numeric',
+  })
+}
+
 export function DiaryPage() {
-  const [range, setRange] = useState<Range>('today')
+  const [range, setRange] = useState<Range>('day')
+  /** Anchor day for the day view AND end-of-window for week/month. */
+  const [anchor, setAnchor] = useState<Date>(() => new Date())
   const [entries, setEntries] = useState<FoodEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [settings] = useState(() => loadSettings())
 
+  const bounds = useMemo(() => rangeBounds(range, anchor), [range, anchor])
+
   useEffect(() => {
     let cancelled = false
+    // The synchronous setLoading / setError on entry are intentional: we
+    // mark the request in-flight before handing off to fetch, whose
+    // resolution updates state asynchronously. This is the canonical
+    // request-on-prop-change pattern, not a render loop.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
     setError(null)
-    listEntries(rangeBounds(range))
+    listEntries(bounds)
       .then((rows) => {
         if (!cancelled) setEntries(rows)
       })
@@ -55,42 +153,62 @@ export function DiaryPage() {
     return () => {
       cancelled = true
     }
-  }, [range])
+  }, [bounds])
 
-  const totals = useMemo(() => {
-    return entries.reduce(
-      (acc, e) => ({
-        calories: acc.calories + (e.Calories ?? 0),
-        protein: acc.protein + (e.Protein_g ?? 0),
-        carbs: acc.carbs + (e.Carbs_g ?? 0),
-        fat: acc.fat + (e.Fat_g ?? 0),
-      }),
-      { calories: 0, protein: 0, carbs: 0, fat: 0 },
-    )
-  }, [entries])
+  const totals = useMemo(() => sumEntries(entries), [entries])
+
+  function shiftDay(delta: number) {
+    setAnchor((d) => {
+      const next = new Date(d)
+      next.setDate(d.getDate() + delta)
+      return next
+    })
+  }
+
+  function pickDate(value: string) {
+    if (!value) return
+    // <input type="date"> emits YYYY-MM-DD in local convention; building from
+    // parts (rather than `new Date(value)`) avoids the off-by-one UTC parse.
+    const [y, m, day] = value.split('-').map(Number)
+    if (!y || !m || !day) return
+    setAnchor(new Date(y, m - 1, day))
+  }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Diary">
-        <div className="flex gap-1">
-          {(['today', 'week', 'month'] as Range[]).map((r) => (
-            <button
-              key={r}
-              onClick={() => setRange(r)}
-              className={`rounded-md px-3 py-1.5 text-xs uppercase tracking-wide transition-colors ${
-                range === r
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-500 hover:text-slate-300'
-              }`}
-            >
-              {r}
-            </button>
-          ))}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1" role="tablist" aria-label="Range">
+            {(['day', 'week', 'month'] as Range[]).map((r) => (
+              <button
+                key={r}
+                role="tab"
+                aria-selected={range === r}
+                onClick={() => setRange(r)}
+                className={`rounded-md px-3 py-1.5 text-xs uppercase tracking-wide transition-colors ${
+                  range === r
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          {range === 'day' && (
+            <DayNavigator
+              anchor={anchor}
+              onPrev={() => shiftDay(-1)}
+              onNext={() => shiftDay(1)}
+              onToday={() => setAnchor(new Date())}
+              onPick={pickDate}
+            />
+          )}
         </div>
       </PageHeader>
 
-      {range === 'today' ? (
-        <TodayView
+      {range === 'day' ? (
+        <DayView
           entries={entries}
           totals={totals}
           loading={loading}
@@ -105,14 +223,69 @@ export function DiaryPage() {
   )
 }
 
-interface Totals {
-  calories: number
-  protein: number
-  carbs: number
-  fat: number
+function DayNavigator({
+  anchor,
+  onPrev,
+  onNext,
+  onToday,
+  onPick,
+}: {
+  anchor: Date
+  onPrev: () => void
+  onNext: () => void
+  onToday: () => void
+  onPick: (value: string) => void
+}) {
+  const isToday = isSameLocalDay(anchor, new Date())
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={onPrev}
+        aria-label="Previous day"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+      >
+        <ChevronLeft size={16} strokeWidth={1.75} />
+      </button>
+      <label className="relative">
+        <span className="sr-only">Pick date</span>
+        <span
+          className="block min-w-[7rem] rounded-md bg-slate-800/40 px-2.5 py-1 text-center text-xs font-medium text-slate-200"
+          aria-hidden="true"
+        >
+          {formatNavLabel(anchor)}
+        </span>
+        <input
+          type="date"
+          value={localDate(anchor)}
+          onChange={(e) => onPick(e.target.value)}
+          // The native input is overlaid invisibly so the styled label stays
+          // visible while still being keyboard- and screen-reader-accessible.
+          className="absolute inset-0 cursor-pointer opacity-0"
+        />
+      </label>
+      <button
+        type="button"
+        onClick={onNext}
+        aria-label="Next day"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+      >
+        <ChevronRight size={16} strokeWidth={1.75} />
+      </button>
+      {!isToday && (
+        <button
+          type="button"
+          onClick={onToday}
+          className="ml-1 rounded-md px-2 py-1 text-[11px] uppercase tracking-wide text-slate-500 hover:text-slate-200"
+        >
+          Today
+        </button>
+      )}
+    </div>
+  )
 }
 
-function TodayView({
+function DayView({
   entries,
   totals,
   loading,
@@ -130,6 +303,17 @@ function TodayView({
   const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
   const over = Math.max(0, Math.round(totals.calories - dailyKcalTarget))
   const proteinRemaining = Math.max(0, Math.round(dailyProteinTarget - totals.protein))
+
+  /** Group entries by Meal in canonical order. */
+  const grouped = useMemo(() => {
+    const buckets = new Map<MealType, FoodEntry[]>()
+    for (const m of MEAL_ORDER) buckets.set(m, [])
+    const sorted = [...entries].sort((a, b) =>
+      (a.DateTime ?? '').localeCompare(b.DateTime ?? ''),
+    )
+    for (const e of sorted) buckets.get(entryMeal(e))!.push(e)
+    return buckets
+  }, [entries])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 md:px-6">
@@ -170,36 +354,98 @@ function TodayView({
       <div className="mx-auto mt-2 flex min-h-0 w-full max-w-3xl flex-1 flex-col">
         {loading && <div className="text-xs text-slate-500">Loading…</div>}
         {error && (
-          <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+          <div role="alert" className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
             {error}
           </div>
         )}
         {!loading && entries.length === 0 && !error && (
           <div className="rounded-md border border-dashed border-slate-800 px-4 py-8 text-center text-xs text-slate-500">
-            No entries yet. Log something in Chat.
+            No entries logged. Open Chat to log something.
           </div>
         )}
-        {/* Single-line dense rows; if there are many, the area scrolls inside, not the page. */}
-        <ul className="min-h-0 flex-1 divide-y divide-slate-800/50 overflow-y-auto">
-          {entries.map((e) => (
-            <li key={e.Id} className="flex items-center gap-3 py-2">
-              <span className="w-12 shrink-0 text-[11px] tabular-nums text-slate-500">
-                {formatTime(e.DateTime)}
-              </span>
-              <span className="w-14 shrink-0 text-[10px] uppercase tracking-wide text-slate-500">
-                {e.Meal}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm text-slate-100" title={e.Description}>
-                {e.Description}
-              </span>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-slate-300">
-                {Math.round(e.Calories ?? 0)}
-              </span>
-            </li>
-          ))}
-        </ul>
+
+        {/* Scroll the meal sections, not the page. */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {entries.length > 0 &&
+            MEAL_ORDER.map((meal) => {
+              const items = grouped.get(meal) ?? []
+              if (items.length === 0) return null
+              const sub = sumEntries(items)
+              return <MealSection key={meal} meal={meal} entries={items} subtotal={sub} />
+            })}
+        </div>
       </div>
     </div>
+  )
+}
+
+function MealSection({
+  meal,
+  entries,
+  subtotal,
+}: {
+  meal: MealType
+  entries: FoodEntry[]
+  subtotal: Totals
+}) {
+  return (
+    <section className="border-t border-slate-800/40 first:border-t-0 py-2">
+      <header className="flex items-baseline justify-between">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+          {meal}
+        </h3>
+        <span className="font-mono text-[11px] tabular-nums text-slate-500">
+          {Math.round(subtotal.calories)} kcal · P{Math.round(subtotal.protein)} · C{Math.round(subtotal.carbs)} · F{Math.round(subtotal.fat)}
+        </span>
+      </header>
+      <ul className="mt-1 divide-y divide-slate-800/40">
+        {entries.map((e) => (
+          <DayEntryRow key={e.Id} entry={e} />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function DayEntryRow({ entry }: { entry: FoodEntry }) {
+  const [open, setOpen] = useState(false)
+  const title = deriveEntryTitle(entry)
+  const hasMoreDetail =
+    !!entry.Description && entry.Description.trim() !== title.trim()
+  return (
+    <li className="py-2">
+      <button
+        type="button"
+        onClick={() => hasMoreDetail && setOpen((v) => !v)}
+        aria-expanded={hasMoreDetail ? open : undefined}
+        className={`flex w-full items-center gap-3 text-left ${hasMoreDetail ? 'cursor-pointer' : 'cursor-default'}`}
+      >
+        <span className="w-12 shrink-0 text-[11px] tabular-nums text-slate-500">
+          {formatTime(entry.DateTime)}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm text-slate-100">{title}</span>
+        <span className="shrink-0 font-mono text-xs tabular-nums text-slate-300">
+          {Math.round(entry.Calories ?? 0)}
+        </span>
+        {hasMoreDetail && (
+          <ChevronDown
+            size={14}
+            strokeWidth={1.75}
+            className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`}
+          />
+        )}
+      </button>
+      {open && hasMoreDetail && (
+        <div className="mt-1 pl-12 pr-6 text-[12px] text-slate-400">
+          <div className="whitespace-pre-wrap">{entry.Description}</div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            P {Math.round(entry.Protein_g ?? 0)}g · C {Math.round(entry.Carbs_g ?? 0)}g · F{' '}
+            {Math.round(entry.Fat_g ?? 0)}g
+            {entry.AI_Confidence ? <> · {entry.AI_Confidence}</> : null}
+          </div>
+        </div>
+      )}
+    </li>
   )
 }
 
@@ -259,7 +505,7 @@ function RangeView({
 
         {loading && <div className="text-xs text-slate-500">Loading…</div>}
         {error && (
-          <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+          <div role="alert" className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
             {error}
           </div>
         )}
@@ -275,13 +521,16 @@ function RangeView({
             <li key={e.Id} className="rounded-md border border-slate-800/60 bg-slate-900/40 p-3">
               <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-wide text-slate-500">
                 <span>
-                  {formatDateTime(e.DateTime)} · {e.Meal}
+                  {formatDateTime(e.DateTime)} · {entryMeal(e)}
                 </span>
                 <span className="font-mono tabular-nums text-slate-300">
                   {Math.round(e.Calories ?? 0)} kcal
                 </span>
               </div>
-              <div className="mt-1 text-sm text-slate-100">{e.Description}</div>
+              <div className="mt-1 text-sm font-medium text-slate-100">{deriveEntryTitle(e)}</div>
+              {e.Description && e.Description.trim() !== deriveEntryTitle(e) && (
+                <div className="mt-0.5 text-[12px] text-slate-400">{e.Description}</div>
+              )}
               <div className="mt-1 text-[11px] text-slate-500">
                 P {Math.round(e.Protein_g ?? 0)}g · C {Math.round(e.Carbs_g ?? 0)}g · F{' '}
                 {Math.round(e.Fat_g ?? 0)}g
