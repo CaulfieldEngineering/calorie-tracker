@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type {
@@ -11,6 +11,7 @@ import type {
 } from '../lib/types'
 import { listChatMessages, postChat } from '../lib/api'
 import { loadSettings } from '../lib/settings'
+import { localIsoNow } from '../lib/time'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -154,6 +155,16 @@ export function ChatPage() {
   const [error, setError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const bottomAnchorRef = useRef<HTMLDivElement>(null)
+  /**
+   * Tracks whether the user is "pinned" to the bottom of the conversation.
+   * iMessage-style behavior: if you're already at (or near) the bottom, new
+   * messages auto-scroll into view. If you've deliberately scrolled up to read
+   * earlier history, we leave you there. The threshold is generous (96px) so
+   * the pin survives momentum scroll and keyboard-induced viewport shifts.
+   */
+  const pinnedToBottomRef = useRef(true)
+  const didInitialScrollRef = useRef(false)
 
   // Persist cache on every change.
   useEffect(() => {
@@ -214,6 +225,73 @@ export function ChatPage() {
       cancelled = true
     }
   }, [])
+
+  /**
+   * Scroll-pin tracking. We mark the user "pinned" while they're within the
+   * threshold of the bottom; new messages then auto-scroll. Use a ref so the
+   * scroll handler doesn't trigger renders.
+   */
+  const SCROLL_PIN_THRESHOLD = 96
+  const isNearBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return true
+    return el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_PIN_THRESHOLD
+  }, [])
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior })
+  }, [])
+
+  function handleScroll() {
+    pinnedToBottomRef.current = isNearBottom()
+  }
+
+  // First paint: jump to bottom without animation so the user always opens
+  // on the most recent turn. Subsequent updates use the pin logic below.
+  useLayoutEffect(() => {
+    if (didInitialScrollRef.current) return
+    didInitialScrollRef.current = true
+    scrollToBottom('auto')
+  }, [scrollToBottom])
+
+  // After every render that might add height, follow if pinned. Using
+  // useLayoutEffect avoids a flash where the user briefly sees the prior
+  // bottom before the new message scrolls into view.
+  useLayoutEffect(() => {
+    if (pinnedToBottomRef.current) {
+      scrollToBottom('auto')
+    }
+  }, [messages, pending, scrollToBottom])
+
+  /**
+   * Track the iOS soft-keyboard via visualViewport so the message list and
+   * composer stay above it. When the keyboard opens the layout viewport
+   * (used by `100dvh`) doesn't always shrink in standalone PWAs — without
+   * compensation, the input slides under the keyboard and scrolling locks
+   * up (bug #19). We expose the keyboard's height as a CSS custom property
+   * so layout adjustments stay in CSS.
+   */
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const root = document.documentElement
+    const update = () => {
+      const overlap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
+      root.style.setProperty('--kb-h', `${Math.round(overlap)}px`)
+      // Keep us pinned at the bottom while the keyboard animates in.
+      if (pinnedToBottomRef.current) scrollToBottom('auto')
+    }
+    update()
+    vv.addEventListener('resize', update)
+    vv.addEventListener('scroll', update)
+    return () => {
+      vv.removeEventListener('resize', update)
+      vv.removeEventListener('scroll', update)
+      root.style.removeProperty('--kb-h')
+    }
+  }, [scrollToBottom])
 
   /** Map tool_call_id -> parsed ToolResult so EventCards can look up their result. */
   const toolResults = useMemo(() => {
@@ -302,6 +380,8 @@ export function ChatPage() {
       content: userContent,
       createdAt: Date.now(),
     }
+    // Sending always re-pins to the bottom — the user just acted.
+    pinnedToBottomRef.current = true
     setMessages((cur) => [...cur, userMsg])
     setInput('')
     setStaged([])
@@ -319,7 +399,9 @@ export function ChatPage() {
       const res = await postChat({
         message: { role: 'user', content: userContent },
         model,
-        clientNow: new Date().toISOString(),
+        // Local wall-clock + offset, so server-side date math reflects the
+        // user's actual day (see src/lib/time.ts for the TZ contract).
+        clientNow: localIsoNow(),
       })
 
       const appended: ChatMessage[] = res.newMessages.map((m) => ({
@@ -351,17 +433,30 @@ export function ChatPage() {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setPending(false)
-      requestAnimationFrame(() => {
-        scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-      })
+      // Smooth scroll AFTER the new messages are committed to the DOM. The
+      // useLayoutEffect handles the auto-scroll for typical "pinned" cases;
+      // this animation is purely cosmetic for the user-initiated send.
+      requestAnimationFrame(() => scrollToBottom('smooth'))
     }
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Chat" />
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        // overscroll-contain stops scroll-chaining into the body when the
+        // user reaches the top/bottom — the parent body has its own
+        // overscroll-none, but iOS PWAs need the scroller to opt-in too.
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 md:px-6"
+        style={{ WebkitOverflowScrolling: 'touch' }}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+        aria-label="Conversation"
+      >
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {items.map((it) =>
             it.kind === 'divider' ? (
@@ -375,12 +470,20 @@ export function ChatPage() {
               <ChatItem key={it.key} message={it.message} toolResults={toolResults} />
             ),
           )}
-          {pending && <div className="text-xs text-slate-500">Thinking…</div>}
+          {pending && (
+            <div className="text-xs text-slate-500" aria-live="polite">
+              Thinking…
+            </div>
+          )}
           {error && (
-            <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+            <div
+              role="alert"
+              className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
+            >
               {error}
             </div>
           )}
+          <div ref={bottomAnchorRef} aria-hidden="true" />
         </div>
       </div>
 
@@ -390,7 +493,14 @@ export function ChatPage() {
           void send()
         }}
         onPaste={onPaste}
-        className="border-t border-slate-800/60 bg-slate-950/80 px-4 py-3 backdrop-blur md:px-6"
+        // Lift the composer above the soft keyboard on iOS PWAs. `--kb-h`
+        // is set by the visualViewport effect; 0px when the keyboard is
+        // closed, so this is a no-op outside that context. We do NOT add
+        // safe-area-inset-bottom here — the MobileNav directly below the
+        // <main> already pads for the home indicator on mobile, and on
+        // desktop there is no safe area to reserve.
+        style={{ paddingBottom: 'calc(0.75rem + var(--kb-h, 0px))' }}
+        className="shrink-0 border-t border-slate-800/60 bg-slate-950/80 px-4 pt-3 backdrop-blur md:px-6"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-2">
           {staged.length > 0 && (
