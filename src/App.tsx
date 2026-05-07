@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { DesktopNav, MobileNav } from './components/Nav'
+import { NavGapDebug } from './components/NavGapDebug'
 import { ChatPage } from './pages/Chat'
 import { DiaryPage } from './pages/Diary'
 import { SettingsPage } from './pages/Settings'
@@ -27,6 +28,8 @@ export default function App() {
           </Routes>
         </main>
         <MobileNav />
+        {/* No-op unless ?debug=nav or localStorage.debug_nav=1 — see component. */}
+        <NavGapDebug />
       </div>
     </BrowserRouter>
   )
