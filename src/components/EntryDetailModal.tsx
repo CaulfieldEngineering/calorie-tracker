@@ -60,27 +60,43 @@ export function EntryDetailModal({ entry, onClose }: Props) {
     entry.Description && entry.Description.trim() && entry.Description.trim() !== title.trim()
 
   return (
+    // Centered floating modal (devnote #51) — was previously bottom-
+    // docked with rounded-top corners. Same pattern as ImageLightbox:
+    // (a) backdrop fills the full viewport with the dim + blur, (b) an
+    // inset wrapper reserves safe-area padding and centers the panel,
+    // (c) the panel itself has rounded corners on all four sides and a
+    // max-w cap so it doesn't span the full inset on tablet/desktop.
     <div
       role="presentation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
     >
       <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="entry-modal-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        onTouchEnd={onTouchEnd}
+        className="absolute flex items-center justify-center"
         style={{
-          transform: `translateY(${translateY}px)`,
-          transition: translateY === 0 ? 'transform 180ms ease-out' : 'none',
+          inset:
+            'max(env(safe-area-inset-top), 5vh) 5vw max(env(safe-area-inset-bottom), 5vh) 5vw',
         }}
-        className="safe-bottom flex max-h-[88vh] w-full max-w-xl flex-col rounded-t-2xl border border-slate-800 bg-slate-950 shadow-2xl outline-none sm:rounded-2xl"
       >
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="entry-modal-title"
+          tabIndex={-1}
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+          style={{
+            transform: `translateY(${translateY}px)`,
+            transition: translateY === 0 ? 'transform 180ms ease-out' : 'none',
+          }}
+          // max-h-full caps the panel at the inset wrapper's height; the
+          // inner scroll region below handles overflow when content is
+          // taller than that.
+          className="flex max-h-full w-full max-w-2xl flex-col rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl outline-none"
+        >
         <header className="flex items-start justify-between gap-3 border-b border-slate-800/60 px-5 pb-3 pt-5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
@@ -159,6 +175,7 @@ export function EntryDetailModal({ entry, onClose }: Props) {
               </ul>
             </section>
           )}
+        </div>
         </div>
       </div>
 
