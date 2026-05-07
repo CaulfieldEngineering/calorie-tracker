@@ -7,7 +7,7 @@ import {
   uploadDataUrl,
   type NocoAttachmentMeta,
 } from './_lib/nocodb.js'
-import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
+import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
 
 const MAX_TOOL_ROUNDS = 5
@@ -97,7 +97,19 @@ Dev notes (log_devnote tool):
 - When the user describes app behavior that's wrong/broken/missing, or proposes a feature/improvement to the app itself, call log_devnote with the right type ('bug' / 'feature' / 'note').
 - After logging: one short reply, e.g. "Logged that as a bug." or "Saved that as a feature request." Do not ask "should I log this?" — just do it.
 - Do NOT log calorie/macro disagreements as bugs — those are estimate refinements, not app issues.
-- If the user just shared a screenshot or photo that appears to motivate the report (UI bug, broken layout, weird behavior), set attach_recent_images: true on the log_devnote call so the screenshot is filed with the dev note.`
+- If the user just shared a screenshot or photo that appears to motivate the report (UI bug, broken layout, weird behavior), set attach_recent_images: true on the log_devnote call so the screenshot is filed with the dev note.
+
+Saved meals (list_saved_meals / save_meal / log_saved_meal):
+- The user can keep a list of saved-meal TEMPLATES — reusable patterns separate from individual food-entry logs. The list is shown below if non-empty.
+- "Submit my usual X" / "log my usual X" / "I had my usual X" / "the usual" → call list_saved_meals(query=X) to find the match, then log_saved_meal with that meal_id. If multiple match, ask one short clarifying question naming the candidates by Title (NEVER by id).
+- If you log the SAME thing 2+ times in the last ~2 weeks (look at today's-entries plus list_entries calls if needed), gently suggest saving it: "This looks like your usual lunch — want me to save it as a meal so you can log it faster?" One-line, low-pressure. Save only if the user agrees.
+- "Save my last X as a meal" / "save this as a meal" → call save_meal. If the source is an existing FoodEntry, pass source_entry_id so the server seeds the macros from it; you don't need to re-derive them.
+- Adjustments to a logged saved meal:
+  • PORTION-SIZE phrases ("1.5x", "50% more", "half a portion", "double") → use multiplier (1.5, 0.5, 2). The server scales macros proportionally and suffixes the description with "(×N)".
+  • INGREDIENT-CHANGE phrases ("without cheese", "extra avocado", "minus the dressing", "with grilled chicken instead of fried") → use modifier as the free-form text. The server re-runs an internal LLM pass to recompute macros and the description. Slower than multiplier — only when the change is qualitative.
+  • You can pass both — modifier is applied first, then multiplier scales the modifier-adjusted result.
+- After save_meal: one short ack, e.g. "Saved 'Garden Salad' as a meal." After log_saved_meal: ack the log AND mention any modifier/multiplier applied, e.g. "Logged your usual salad — 50% more dressing, ~620 kcal."
+- Saved meals are TEMPLATES, not logs. Do NOT call log_saved_meal when the user is just asking about saved meals; only when they want to record having eaten one.`
 
 /**
  * Resolve the user's "today" date + a human-readable "now" string from the
@@ -158,7 +170,35 @@ async function fetchTodayContext(clientNowIso: string | undefined): Promise<stri
   }
 }
 
-function buildSystemPrompt(todayContext: string, nowText: string, summary: string | null): string {
+/**
+ * Inject the user's saved-meal templates into the system prompt so the
+ * AI can resolve "my usual X" without first calling list_saved_meals.
+ * Capped at 25 most-used + recent so the prompt stays tight.
+ */
+async function fetchSavedMealsContext(): Promise<string> {
+  try {
+    const result = await listRecords<Record<string, unknown>>(tableIds.meals(), {
+      sort: '-UsageCount,-CreatedAt',
+      limit: 25,
+    })
+    if (result.list.length === 0) {
+      return 'Saved meals: (none yet)'
+    }
+    return [
+      "Saved meals (templates, not entries — use log_saved_meal to log one):",
+      ...result.list.map((m) => `  - ${formatMealLine(m)}`),
+    ].join('\n')
+  } catch (err) {
+    return `Saved meals: (lookup failed: ${err instanceof Error ? err.message : String(err)})`
+  }
+}
+
+function buildSystemPrompt(
+  todayContext: string,
+  savedMealsContext: string,
+  nowText: string,
+  summary: string | null,
+): string {
   const blocks = [BASE_SYSTEM]
   if (summary) {
     blocks.push(
@@ -167,6 +207,7 @@ function buildSystemPrompt(todayContext: string, nowText: string, summary: strin
   }
   blocks.push(`\nCurrent local time for the user: ${nowText}`)
   blocks.push(`\n${todayContext}`)
+  blocks.push(`\n${savedMealsContext}`)
   return blocks.join('\n')
 }
 
@@ -456,10 +497,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .filter((m): m is ORMessage => m !== null)
     const fullMessages = userPersisted ? fromDb : [...fromDb, body.message]
 
-    const todayContext = await fetchTodayContext(body.clientNow)
+    const [todayContext, savedMealsContext] = await Promise.all([
+      fetchTodayContext(body.clientNow),
+      fetchSavedMealsContext(),
+    ])
     const { nowText } = inferTodayBounds(body.clientNow)
     const { summary, recent } = await maybeCompact(fullMessages, model)
-    const systemPrompt = buildSystemPrompt(todayContext, nowText, summary)
+    const systemPrompt = buildSystemPrompt(todayContext, savedMealsContext, nowText, summary)
 
     // STEP 3: Run the model loop. If this throws, we still return 200 — the
     // user message is already saved and the client gets a clear error to show.

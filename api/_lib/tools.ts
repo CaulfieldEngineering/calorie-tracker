@@ -7,6 +7,7 @@ import {
   type NocoAttachmentMeta,
 } from './nocodb.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
+import { callOpenRouter } from './openrouter.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
 const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
@@ -151,15 +152,126 @@ export const TOOLS = [
       },
     },
   },
+  // ───── Saved-Meal tools (devnote #55) ─────────────────────────────
+  {
+    type: 'function',
+    function: {
+      name: 'list_saved_meals',
+      description:
+        'List the user\'s saved-meal TEMPLATES (the Meals table — distinct from FoodEntries which are individual logs). Use this to find a meal when the user says "log my usual X" / "submit my usual X", asks "what meals do I have saved", or wants to pick from their saved list. Returns id + title + brief description + macros + usage count.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description:
+              'Optional fuzzy filter — matched against Title, Description, and Tags. Use to resolve "my usual salad" to a specific saved meal.',
+          },
+          sort: {
+            type: 'string',
+            enum: ['recent', 'usage'],
+            description:
+              '"recent" (default) sorts by CreatedAt desc; "usage" sorts by UsageCount desc — useful when the user references "the one I usually log".',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_meal',
+      description:
+        'Create a saved-meal template the user can log quickly later. Call this when the user explicitly asks to save a meal ("save this as a meal", "remember this", "save my usual lunch"). If source_entry_id is provided, the server seeds title/description/macros from that FoodEntry — useful for "save my last lunch as a meal".',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: 'AP Title Case label (≤ 50 chars), same casing rule as save_food_entry.title.',
+          },
+          description: {
+            type: 'string',
+            description: 'Light markdown — same style as save_food_entry.description.',
+          },
+          kcal: { type: 'number' },
+          p: { type: 'number' },
+          c: { type: 'number' },
+          f: { type: 'number' },
+          tags: {
+            type: 'string',
+            description: 'Optional comma-separated tags (e.g. "salad,lunch") for filtering.',
+          },
+          source_entry_id: {
+            type: 'number',
+            description:
+              'Optional FoodEntry.Id to inherit defaults from. When set, the server reads that row\'s Title / Description / macros and uses them where the explicit args are missing. Use for "save my last X as a meal" where the explicit args from the user are sparse.',
+          },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'log_saved_meal',
+      description:
+        'Log a saved meal as a fresh FoodEntry. The simple path copies the meal\'s title/description/macros into a new entry and increments the meal\'s UsageCount.\n\n' +
+        'Two adjustment paths:\n' +
+        '  • multiplier — scale macros proportionally. Use for PORTION-SIZE phrases: "1.5x", "50% more", "half a portion" → 0.5, "double" → 2. Description gets a "(×N)" suffix.\n' +
+        '  • modifier — free-form text describing INGREDIENT CHANGES ("without cheese", "extra avocado", "minus the dressing", "with grilled chicken instead of fried"). The server re-runs an internal LLM pass to recompute macros and the description. Slower than multiplier — only use when the change is qualitative, not just bigger/smaller.\n\n' +
+        'If both are provided, multiplier is applied AFTER the modifier-adjusted macros.',
+      parameters: {
+        type: 'object',
+        properties: {
+          meal_id: { type: 'number' },
+          meal_type: {
+            type: 'string',
+            enum: MEAL_VALUES as unknown as string[],
+            description: 'Breakfast / Lunch / etc. Defaults to inferred-from-time (same heuristic as save_food_entry).',
+          },
+          at_time: {
+            type: 'string',
+            description: 'When the meal was eaten. ISO local string. Defaults to now.',
+          },
+          multiplier: {
+            type: 'number',
+            description: 'Scale macros: 0.5 (half), 1.5 (50% more), 2 (double).',
+          },
+          modifier: {
+            type: 'string',
+            description:
+              'Free-form ingredient-change text. Triggers an internal LLM re-estimate.',
+          },
+        },
+        required: ['meal_id'],
+      },
+    },
+  },
 ]
 
 export interface ToolResult {
   ok: boolean
-  action?: 'logged' | 'updated' | 'deleted' | 'listed' | 'devnote'
+  action?:
+    | 'logged'
+    | 'updated'
+    | 'deleted'
+    | 'listed'
+    | 'devnote'
+    | 'meal_saved'
+    | 'meal_logged'
+    | 'meals_listed'
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
   devnote?: Record<string, unknown>
+  /** save_meal result. */
+  meal?: Record<string, unknown>
+  /** list_saved_meals result. */
+  meals?: Record<string, unknown>[]
+  /** Free-form note surfaced to the chat (e.g. "scaled by 1.5x"). */
+  note?: string
   error?: string
 }
 
@@ -407,9 +519,282 @@ export async function executeTool(
       return { ok: true, action: 'devnote', devnote: { ...fields, Id: created.Id } }
     }
 
+    // ───── Saved-Meal tool branches (devnote #55) ────────────────────
+    if (name === 'list_saved_meals') {
+      const mealsTable = tableIds.meals()
+      const q = typeof args.query === 'string' ? args.query.trim() : ''
+      const sort = args.sort === 'usage' ? '-UsageCount,-CreatedAt' : '-CreatedAt'
+      const where = q
+        ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`
+        : undefined
+      const result = await listRecords<Record<string, unknown>>(mealsTable, {
+        where,
+        sort,
+        limit: 50,
+      })
+      return { ok: true, action: 'meals_listed', meals: result.list }
+    }
+
+    if (name === 'save_meal') {
+      const mealsTable = tableIds.meals()
+      // Optional inheritance from a source FoodEntry. Lets the AI honour
+      // "save my last lunch as a meal" without re-deriving the macros it
+      // already knows.
+      let seed: Record<string, unknown> = {}
+      const sourceId = Number(args.source_entry_id)
+      if (Number.isFinite(sourceId)) {
+        const seedRow = await listRecords<Record<string, unknown>>(tableIds.foodEntries(), {
+          where: `(Id,eq,${sourceId})`,
+          limit: 1,
+        })
+        const r = seedRow.list[0]
+        if (r) {
+          seed = {
+            Title: r.Title,
+            Description: r.Description,
+            Calories: r.Calories,
+            Protein: r.Protein_g,
+            Carbs: r.Carbs_g,
+            Fat: r.Fat_g,
+            // Photos: we deliberately do NOT clone — saving a meal doesn't
+            // imply re-using the entry's photo. AI can supply photos via
+            // the Meals UI separately.
+          }
+        }
+      }
+      const fields: Record<string, unknown> = {
+        Title: pickString(args.title, seed.Title) || 'Untitled',
+        Description: pickString(args.description, seed.Description) ?? '',
+        Calories: pickNumber(args.kcal, seed.Calories) ?? 0,
+        Protein: pickNumber(args.p, seed.Protein) ?? 0,
+        Carbs: pickNumber(args.c, seed.Carbs) ?? 0,
+        Fat: pickNumber(args.f, seed.Fat) ?? 0,
+        Tags: typeof args.tags === 'string' ? args.tags : '',
+        UsageCount: 0,
+      }
+      const created = (await createRecord(mealsTable, fields)) as Record<string, unknown>
+      return { ok: true, action: 'meal_saved', meal: { ...fields, Id: created.Id } }
+    }
+
+    if (name === 'log_saved_meal') {
+      const mealId = Number(args.meal_id)
+      if (!Number.isFinite(mealId)) return { ok: false, error: 'meal_id required' }
+      const mealsTable = tableIds.meals()
+      const mealRow = await listRecords<Record<string, unknown>>(mealsTable, {
+        where: `(Id,eq,${mealId})`,
+        limit: 1,
+      })
+      const meal = mealRow.list[0]
+      if (!meal) return { ok: false, error: `meal ${mealId} not found` }
+
+      const title = String(meal.Title ?? '')
+      let description = String(meal.Description ?? '')
+      let kcal = Number(meal.Calories ?? 0)
+      let p = Number(meal.Protein ?? 0)
+      let c = Number(meal.Carbs ?? 0)
+      let f = Number(meal.Fat ?? 0)
+      let confidence: 'low' | 'medium' | 'high' = 'medium'
+      const notes: string[] = []
+
+      // Modifier path — qualitative ingredient changes. Re-estimate via
+      // a quick LLM call so the FoodEntry's macros and description
+      // reflect the change. Multiplier is applied AFTER any modifier
+      // adjustment per the tool description.
+      const modifier = typeof args.modifier === 'string' ? args.modifier.trim() : ''
+      if (modifier) {
+        try {
+          const adjusted = await reestimateWithModifier(
+            { title, description, kcal, p, c, f },
+            modifier,
+          )
+          if (adjusted) {
+            description = adjusted.description
+            kcal = adjusted.kcal
+            p = adjusted.p
+            c = adjusted.c
+            f = adjusted.f
+            confidence = adjusted.confidence
+            notes.push(`modifier: ${modifier}`)
+          }
+        } catch (err) {
+          // Re-estimate failed — fall back to original meal values plus a
+          // text suffix so the modifier is at least visible.
+          description = `${description}\n\n*Modifier:* ${modifier} *(macros unchanged — re-estimate failed: ${err instanceof Error ? err.message : 'unknown error'})*`
+          confidence = 'low'
+        }
+      }
+
+      const multiplier = Number(args.multiplier)
+      if (Number.isFinite(multiplier) && multiplier > 0 && multiplier !== 1) {
+        kcal = Math.round(kcal * multiplier)
+        p = Math.round(p * multiplier)
+        c = Math.round(c * multiplier)
+        f = Math.round(f * multiplier)
+        // Append the scale suffix once. Avoid stacking " (×N)" twice.
+        description = `${description.trimEnd()} *(×${multiplier})*`.trim()
+        notes.push(`scaled ×${multiplier}`)
+      }
+
+      // Build the FoodEntry insert. Reuse normalizeDateTime so a naive
+      // `at_time` from the AI gets the user's offset applied (devnote
+      // #41 / #42).
+      const inferMeal = (dt: string): string => {
+        const d = parseClientNow(dt)
+        const h = d ? Number(d.localTime.split(':')[0]) : new Date().getUTCHours()
+        if (h >= 4 && h < 10) return 'Breakfast'
+        if (h >= 10 && h < 14) return 'Lunch'
+        if (h >= 17 && h < 21) return 'Dinner'
+        return 'Snack'
+      }
+      const fields: Record<string, unknown> = {
+        Title: title,
+        Description: description,
+        Calories: kcal,
+        Protein_g: p,
+        Carbs_g: c,
+        Fat_g: f,
+        AI_Confidence: confidence,
+        Meal: typeof args.meal_type === 'string' && (MEAL_VALUES as readonly string[]).includes(args.meal_type)
+          ? args.meal_type
+          : inferMeal(typeof args.at_time === 'string' ? args.at_time : (ctx.clientNow ?? '')),
+        DateTime: normalizeDateTime(args.at_time, ctx.clientNow),
+      }
+      // Photos: forward the meal's saved photos onto the new entry so the
+      // logged row visually matches the saved-meal card. Cheap reuse of
+      // the existing NocoAttachmentMeta — the files already live in
+      // NocoDB storage.
+      const mealPhotos = parseAttachmentList(meal.Photos)
+      if (mealPhotos.length) fields.Photos = mealPhotos
+
+      const entryTable = tableIds.foodEntries()
+      const created = (await createRecord(entryTable, fields)) as { Id: number }
+      const entryFetched = await listRecords<Record<string, unknown>>(entryTable, {
+        where: `(Id,eq,${created.Id})`,
+        limit: 1,
+      })
+
+      // Bump UsageCount so most-logged sort surfaces favourite meals.
+      // Best-effort — failure here doesn't block the entry insert.
+      try {
+        await updateRecord(mealsTable, mealId, {
+          UsageCount: Number(meal.UsageCount ?? 0) + 1,
+        })
+      } catch {
+        // ignore
+      }
+
+      return {
+        ok: true,
+        action: 'meal_logged',
+        entry: entryFetched.list[0] ?? { Id: created.Id, ...fields },
+        meal,
+        ...(notes.length ? { note: notes.join(' · ') } : {}),
+      }
+    }
+
     return { ok: false, error: `unknown tool: ${name}` }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// ───── helpers used by the saved-meal branches above (devnote #55) ────
+
+function pickString(...candidates: unknown[]): string | undefined {
+  for (const v of candidates) {
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return undefined
+}
+
+function pickNumber(...candidates: unknown[]): number | undefined {
+  for (const v of candidates) {
+    const n = typeof v === 'number' ? v : Number(v)
+    if (Number.isFinite(n)) return n
+  }
+  return undefined
+}
+
+function parseAttachmentList(raw: unknown): NocoAttachmentMeta[] {
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw as NocoAttachmentMeta[]
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? (parsed as NocoAttachmentMeta[]) : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+/**
+ * Compact per-line summary for injecting saved-meal context into the
+ * system prompt (paired with formatEntryLine for FoodEntries).
+ */
+export function formatMealLine(m: Record<string, unknown>): string {
+  const id = m.Id
+  const title = String(m.Title ?? '').trim()
+  const cals = m.Calories ?? 0
+  const usage = m.UsageCount ?? 0
+  const tags = String(m.Tags ?? '').trim()
+  const tagPart = tags ? ` [${tags}]` : ''
+  return `meal_id=${id} | ${title} | ${Math.round(Number(cals))} kcal · used ${usage}×${tagPart}`
+}
+
+const REESTIMATE_SYSTEM = `You adjust an existing meal's macros for a stated ingredient/preparation modifier.
+Input: a JSON object describing the original meal (title, description, kcal, p, c, f) and a modifier string.
+Output: a JSON object with the SAME fields plus a "confidence" key ("low"|"medium"|"high"), reflecting the adjusted meal. Round numbers to whole values.
+Description rules: light markdown — keep the dish name bolded, append the modifier in plain prose, do NOT inflate length. Output ONLY the JSON object, no preamble.`
+
+/**
+ * Re-estimate macros for a saved meal under a free-form modifier string
+ * ("without cheese", "extra avocado", "sub grilled chicken"). Used by
+ * log_saved_meal when args.modifier is set. Returns null on a parse
+ * failure so the caller can fall back to text-suffix-only behaviour.
+ */
+async function reestimateWithModifier(
+  meal: { title: string; description: string; kcal: number; p: number; c: number; f: number },
+  modifier: string,
+): Promise<{
+  description: string
+  kcal: number
+  p: number
+  c: number
+  f: number
+  confidence: 'low' | 'medium' | 'high'
+} | null> {
+  const result = await callOpenRouter({
+    model: process.env.MEAL_MODIFIER_MODEL ?? 'anthropic/claude-haiku-4.5',
+    temperature: 0.2,
+    max_tokens: 500,
+    messages: [
+      { role: 'system', content: REESTIMATE_SYSTEM },
+      {
+        role: 'user',
+        content: JSON.stringify({ ...meal, modifier }),
+      },
+    ],
+  })
+  const text = result.choices[0]?.message.content
+  if (typeof text !== 'string' || !text.trim()) return null
+  // The model can sometimes wrap JSON in code fences; strip them.
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim()
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    const confidence = parsed.confidence
+    return {
+      description: String(parsed.description ?? meal.description),
+      kcal: Number(parsed.kcal ?? meal.kcal),
+      p: Number(parsed.p ?? meal.p),
+      c: Number(parsed.c ?? meal.c),
+      f: Number(parsed.f ?? meal.f),
+      confidence:
+        confidence === 'high' || confidence === 'low' ? confidence : 'medium',
+    }
+  } catch {
+    return null
   }
 }
 

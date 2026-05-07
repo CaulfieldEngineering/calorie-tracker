@@ -205,6 +205,34 @@ export interface NocoAttachmentMeta {
   height?: number
 }
 
+/**
+ * A user-saved meal: a reusable template that can be quickly logged as
+ * a FoodEntry (devnote #55). Distinct from FoodEntry — a Meal is a
+ * recipe / pattern; logging it inserts a fresh FoodEntry that copies
+ * the meal's macros (optionally scaled or AI-adjusted via a modifier).
+ *
+ * Note: macro columns are `Protein` / `Carbs` / `Fat` (without the `_g`
+ * suffix that FoodEntries uses) — chosen to match the spec for the new
+ * table. Both shapes are real; the macro-scale tools that bridge them
+ * map between the two.
+ */
+export interface Meal {
+  Id?: number
+  Title: string
+  Description?: string
+  Calories: number
+  Protein: number
+  Carbs: number
+  Fat: number
+  /** Free-form comma-separated tags ("salad,breakfast"). */
+  Tags?: string | null
+  /** Incremented every time this meal is logged via log_saved_meal. */
+  UsageCount?: number
+  Photos?: NocoAttachmentMeta[] | string | null
+  CreatedAt?: string
+  UpdatedAt?: string
+}
+
 /** One row from the ChatHistory table — a single message. */
 export interface ChatHistoryRow {
   Id: number
