@@ -2,6 +2,10 @@ import { NavLink } from 'react-router-dom'
 import { MessageSquare, BookOpen, UtensilsCrossed, Settings as SettingsIcon } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 import { peekDeletions, subscribeDeletions } from '../lib/deletion-queue'
+import {
+  getComposerFocused,
+  subscribeComposerFocus,
+} from '../lib/composer-focus'
 
 interface Tab {
   to: string
@@ -21,6 +25,19 @@ function useQueuedDeletionCount(): number {
     return subscribeDeletions(update)
   }, [])
   return count
+}
+
+/**
+ * Subscribe to the chat composer's focus state so MobileNav can hide
+ * itself while the user is typing (devnote #63). Returns true when the
+ * Chat textarea owns focus.
+ */
+function useComposerFocus(): boolean {
+  const [focused, setFocused] = useState(getComposerFocused)
+  useEffect(() => {
+    return subscribeComposerFocus(() => setFocused(getComposerFocused()))
+  }, [])
+  return focused
 }
 
 // Tab order: Chat (entry point) → Diary (today) → Meals (templates) →
@@ -91,6 +108,13 @@ export function MobileNav() {
   // icon group while keeping the icon-bottom ~22px clear of the screen
   // edge — comfortably above the home-indicator pill.
   const queuedDeletions = useQueuedDeletionCount()
+  const composerFocused = useComposerFocus()
+  // Hide the nav entirely while the chat composer is focused (#63).
+  // Returning null (vs. display:none) collapses the layout cleanly so
+  // the chat scroll area absorbs the freed 80px and the composer sits
+  // flush above the iOS keyboard accessory bar with no empty strip
+  // between them.
+  if (composerFocused) return null
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid h-20 grid-cols-4">

@@ -40,6 +40,10 @@ export function EventCard({ toolName, result }: Props) {
   const action = result.action
   if (action === 'listed') return null
 
+  if (action === 'deleted_many') {
+    return <DeletedManyCard result={result} />
+  }
+
   if (action === 'devnote' && result.devnote) {
     const n = result.devnote as DevNote
     const Icon = DEVNOTE_ICON[n.Type] ?? FileText
@@ -111,6 +115,56 @@ export function EventCard({ toolName, result }: Props) {
         {entry.AI_Confidence ? <> · {entry.AI_Confidence}</> : null}
       </div>
       {citations.length > 0 && action !== 'deleted' && <CitationsDisclosure citations={citations} />}
+    </div>
+  )
+}
+
+/**
+ * Card for delete_food_entries — bulk-delete result (devnote #65).
+ *
+ * Shows a single rose-rimmed card listing every removed entry by Title
+ * with line-through styling, plus a footer summarising count and total
+ * calories removed. Deliberately tighter than the per-row deleted card
+ * so a "deleted 8 entries" turn doesn't dominate the chat.
+ */
+function DeletedManyCard({ result }: { result: ToolResult }) {
+  const removed = (result.before_many ?? []) as FoodEntry[]
+  const count = result.deleted_count ?? removed.length
+  const failedIds = result.failed_ids ?? []
+  if (count === 0 && failedIds.length === 0 && !result.error) return null
+  const totalCals = removed.reduce((acc, e) => acc + (e.Calories ?? 0), 0)
+  return (
+    <div className="rounded-md border border-slate-800/60 border-l-2 border-l-rose-500 bg-slate-900/60 px-3 py-2">
+      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
+        <span className="flex items-center gap-2">
+          <Trash2 size={12} strokeWidth={1.75} className="text-rose-500" />
+          <span>Deleted</span>
+          <span className="text-slate-700">·</span>
+          <span>{count} {count === 1 ? 'entry' : 'entries'}</span>
+        </span>
+        {totalCals > 0 && (
+          <span className="font-mono text-xs tabular-nums text-slate-600 line-through">
+            {Math.round(totalCals)} kcal
+          </span>
+        )}
+      </div>
+      {removed.length > 0 && (
+        <ul className="mt-1 space-y-0.5 text-[12px] text-slate-500">
+          {removed.slice(0, 8).map((e) => (
+            <li key={e.Id ?? deriveEntryTitle(e)} className="truncate line-through">
+              {deriveEntryTitle(e)}
+            </li>
+          ))}
+          {removed.length > 8 && (
+            <li className="text-[11px] text-slate-600">+{removed.length - 8} more</li>
+          )}
+        </ul>
+      )}
+      {failedIds.length > 0 && (
+        <div className="mt-1 text-[11px] text-amber-400/80">
+          {failedIds.length} failed to delete
+        </div>
+      )}
     </div>
   )
 }
