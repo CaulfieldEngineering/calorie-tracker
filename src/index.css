@@ -20,8 +20,21 @@
 }
 
 html, body, #root {
+  /*
+   * Height cascade (devnote #18, eighth pass). The `position: fixed;
+   * inset: 0` App shell needs to reach the actual screen bottom in iOS
+   * PWA standalone — but `100dvh` excludes the home-indicator zone on
+   * home-indicator iPhones. `100lvh` is the LARGE viewport height: the
+   * maximum viewport size with all UA chrome retracted, which in
+   * PWA standalone equals the full screen. The earlier values stay as
+   * progressive fallbacks for non-supporting engines (older Safari,
+   * SSR-like environments, tests).
+   */
+  margin: 0;
+  padding: 0;
   height: 100%;            /* legacy fallback */
-  height: 100dvh;          /* dynamic viewport */
+  height: 100dvh;          /* dynamic-viewport fallback */
+  height: 100lvh;          /* large viewport — full screen in standalone PWA */
   /* Same value as bg-slate-950 in JSX (forced by the @theme override above). */
   background-color: var(--color-slate-950);
   color: #f8fafc;
