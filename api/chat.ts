@@ -8,6 +8,7 @@ import {
   type NocoAttachmentMeta,
 } from './_lib/nocodb.js'
 import { TOOLS, executeTool, formatEntryLine } from './_lib/tools.js'
+import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
 
 const MAX_TOOL_ROUNDS = 5
 
@@ -95,44 +96,58 @@ Dev notes (log_devnote tool):
 - If the user just shared a screenshot or photo that appears to motivate the report (UI bug, broken layout, weird behavior), set attach_recent_images: true on the log_devnote call so the screenshot is filed with the dev note.`
 
 /**
- * Compute the user's "today" date and a human-readable "now" string from
- * `clientNow`. The client sends a local-wall-clock-with-offset ISO string
- * (e.g. "2026-05-07T18:30:00-08:00"). We extract the wall clock so date math
- * reflects the user's actual local day, not UTC. See src/lib/time.ts for the
- * TZ contract.
+ * Resolve the user's "today" date + a human-readable "now" string from the
+ * client-supplied ISO. The client sends a local-wall-clock-with-offset
+ * (e.g. "2026-05-07T18:30:00-08:00"). We extract both the local date AND
+ * the offset so the today-filter can convert real-UTC entries back to the
+ * user's local day. See src/lib/time.ts and devnote #41.
  *
- * Falls back to UTC if `clientNow` is missing or unparseable — better than
+ * Falls back to UTC if `clientNow` is missing/unparseable — better than
  * crashing, but the client should always pass it.
  */
-function inferTodayBounds(clientNowIso: string | undefined): { from: string; to: string; nowText: string } {
-  if (clientNowIso) {
-    const m = clientNowIso.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?/)
-    if (m) {
-      const [, day, time] = m
-      return { from: day, to: day, nowText: `${day} ${time} (user local)` }
+function inferTodayBounds(clientNowIso: string | undefined): {
+  from: string
+  to: string
+  nowText: string
+  offsetMinutes: number
+} {
+  const parsed = parseClientNow(clientNowIso)
+  if (parsed) {
+    return {
+      from: parsed.localDate,
+      to: parsed.localDate,
+      nowText: `${parsed.localDate} ${parsed.localTime} (user local)`,
+      offsetMinutes: parsed.offsetMinutes,
     }
   }
   const now = new Date()
   const day = now.toISOString().slice(0, 10)
   const nowText = `${day} ${now.toISOString().slice(11, 16)} (UTC fallback)`
-  return { from: day, to: day, nowText }
+  return { from: day, to: day, nowText, offsetMinutes: 0 }
 }
 
 async function fetchTodayContext(clientNowIso: string | undefined): Promise<string> {
   try {
     const tableId = tableIds.foodEntries()
-    const { from, to } = inferTodayBounds(clientNowIso)
+    const { from, to, offsetMinutes } = inferTodayBounds(clientNowIso)
+    // Fetch the wider UTC window — entries logged in the user's evening can
+    // sit on the next UTC date, and morning entries on the previous one.
+    // We post-filter to the local day below.
     const result = await listRecords<Record<string, unknown>>(tableId, {
-      where: `(DateTime,ge,exactDate,${from})~and(DateTime,le,exactDate,${to})`,
+      where: `(DateTime,ge,exactDate,${shiftDateString(from, -1)})~and(DateTime,le,exactDate,${shiftDateString(to, 1)})`,
       sort: 'DateTime',
       limit: 100,
     })
-    if (result.list.length === 0) {
+    const today = result.list.filter((e) => {
+      const dt = typeof e.DateTime === 'string' ? e.DateTime : ''
+      return entryLocalDate(dt, offsetMinutes) === from
+    })
+    if (today.length === 0) {
       return "Today's entries: (none yet)"
     }
     return [
       "Today's entries (resolve fuzzy refs like 'lunch', 'the X' against this list):",
-      ...result.list.map((e) => `  - ${formatEntryLine(e)}`),
+      ...today.map((e) => `  - ${formatEntryLine(e)}`),
     ].join('\n')
   } catch (err) {
     return `Today's entries: (lookup failed: ${err instanceof Error ? err.message : String(err)})`

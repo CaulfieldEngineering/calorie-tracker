@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
 import { PageHeader } from '../components/PageHeader'
 import { DevNotesPanel } from '../components/DevNotesPanel'
@@ -34,7 +35,7 @@ export function SettingsPage() {
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
         <div className="mx-auto max-w-3xl space-y-4">
-          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-5">
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <h2 className="text-sm font-semibold tracking-tight text-slate-100">AI</h2>
             <p className="mt-1 text-xs text-slate-500">
               Leave blank for the server default. Paste any{' '}
@@ -65,7 +66,7 @@ export function SettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-5">
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <h2 className="text-sm font-semibold tracking-tight text-slate-100">Daily targets</h2>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
               <NumberField
@@ -84,10 +85,88 @@ export function SettingsPage() {
           <DevNotesPanel />
 
           <p className="text-center text-[11px] text-slate-600">Saved automatically on this device.</p>
+
+          <BuildInfo />
         </div>
       </div>
     </div>
   )
+}
+
+/**
+ * Tiny build-info footer (devnote #40). Shows app version, short commit
+ * SHA, and the build timestamp so Joe can verify which deploy his PWA is
+ * running. Three affordances:
+ *  - Tap the version line: copy a full info string to the clipboard for
+ *    pasting into bug reports.
+ *  - Tap "Reload to update": ask the service worker for a fresh
+ *    registration and force-reload the page (busts the SW cache without
+ *    needing to force-quit Safari).
+ */
+function BuildInfo() {
+  const [copied, setCopied] = useState(false)
+  const [reloading, setReloading] = useState(false)
+  const sha = __BUILD_SHA__
+  const time = __BUILD_TIME__
+  const version = __APP_VERSION__
+  const display = `v${version} · ${sha} · ${formatBuildTime(time)}`
+  const fullInfo = `Calorie Tracker v${version}\ncommit: ${sha}\nbuilt: ${time}\nUA: ${navigator.userAgent}`
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(fullInfo)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Clipboard can be blocked in PWA WebKit; fall back to logging so
+      // Joe can grab it from the Web Inspector if he's plugged in.
+      console.log(fullInfo)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    }
+  }
+
+  async function reload() {
+    setReloading(true)
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration()
+      if (reg) await reg.update()
+    } catch {
+      // Falling through to the location.reload() below is enough.
+    }
+    location.reload()
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2 pt-2 text-[10px] text-slate-600">
+      <button
+        type="button"
+        onClick={() => void copy()}
+        title="Tap to copy full build info"
+        className="rounded px-1.5 py-0.5 font-mono tabular-nums hover:bg-slate-900 hover:text-slate-400"
+      >
+        {copied ? 'copied' : display}
+      </button>
+      <button
+        type="button"
+        onClick={() => void reload()}
+        disabled={reloading}
+        className="flex items-center gap-1 rounded px-1.5 py-0.5 uppercase tracking-wide hover:bg-slate-900 hover:text-slate-400 disabled:opacity-50"
+      >
+        <RefreshCw size={10} strokeWidth={1.75} className={reloading ? 'animate-spin' : ''} />
+        {reloading ? 'reloading' : 'reload to update'}
+      </button>
+    </div>
+  )
+}
+
+function formatBuildTime(iso: string): string {
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return iso
+  // Compact UTC timestamp — the hex SHA is the precise identifier; the
+  // timestamp is just a quick human anchor.
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
 }
 
 function ModelField({
@@ -102,14 +181,17 @@ function ModelField({
   onChange: (v: string) => void
 }) {
   return (
-    <div className="grid gap-2">
-      <label className="grid gap-1.5">
+    <div className="grid min-w-0 gap-2">
+      <label className="grid min-w-0 gap-1.5">
         <span className="text-[11px] uppercase tracking-wide text-slate-500">{label}</span>
         <input
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="server default"
-          className="rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
+          // w-full + min-w-0 keeps the input from blowing past the grid
+          // cell on narrow viewports (devnote #39). Without these, native
+          // input default-width wins.
+          className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
         />
       </label>
       <div className="flex flex-wrap gap-1.5">
@@ -142,13 +224,17 @@ function NumberField({
   onChange: (v: number) => void
 }) {
   return (
-    <label className="grid gap-1.5">
+    <label className="grid min-w-0 gap-1.5">
       <span className="text-[11px] uppercase tracking-wide text-slate-500">{label}</span>
       <input
         type="number"
+        inputMode="numeric"
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-slate-600 focus:outline-none"
+        // w-full + min-w-0 fixes the Daily-Targets row blowing out its
+        // grid cell on iOS (devnote #39). Native number-input width was
+        // ignoring the column width without these.
+        className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-slate-600 focus:outline-none"
       />
     </label>
   )
