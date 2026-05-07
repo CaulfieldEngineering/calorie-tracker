@@ -110,11 +110,25 @@ export function MealsPage() {
       <div className="flex-1 overflow-y-auto px-3 py-3 md:px-6">
         <div className="mx-auto max-w-3xl">
           {loading && <div className="text-xs text-slate-500">Loading…</div>}
-          {error && (
+          {error && isMealsTableNotConfigured(error) ? (
+            // Special-case the missing-env-var error so Joe (or anyone)
+            // sees something actionable instead of a raw 500. The fix is
+            // adding NOCODB_TABLEID_MEALS to Vercel — devnote #56.
+            <div className="rounded-md border border-amber-900/60 bg-amber-950/30 px-4 py-4 text-sm text-amber-200">
+              <div className="font-semibold">Saved Meals isn't configured for this deploy.</div>
+              <p className="mt-1.5 text-xs text-amber-200/80">
+                Add this environment variable in your Vercel project (Project →
+                Settings → Environment Variables), then redeploy:
+              </p>
+              <pre className="mt-2 overflow-x-auto rounded bg-slate-950/60 p-2 font-mono text-[11px] text-amber-100">
+                NOCODB_TABLEID_MEALS=mjn77ylageas0m1
+              </pre>
+            </div>
+          ) : error ? (
             <div role="alert" className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
               {error}
             </div>
-          )}
+          ) : null}
           {!loading && meals.length === 0 && !error && (
             <EmptyState onCreate={() => setCreating(true)} hasQuery={query.trim().length > 0} />
           )}
@@ -268,4 +282,14 @@ function parsePhotos(raw: Meal['Photos']): NocoAttachmentMeta[] {
 
 function countPhotos(raw: Meal['Photos']): number {
   return parsePhotos(raw).length
+}
+
+/**
+ * Match the specific server-side env-var-missing error so we can show
+ * a friendly setup pane instead of a raw 500 (devnote #56). The error
+ * shape comes from api/_lib/nocodb.ts `env()` which throws
+ * `${NAME} not configured`.
+ */
+function isMealsTableNotConfigured(message: string): boolean {
+  return /NOCODB_TABLEID_MEALS\s+not\s+configured/i.test(message)
 }
