@@ -325,19 +325,28 @@ export function ChatPage() {
   }, [scrollToBottom])
 
   /**
-   * Track the iOS soft-keyboard via visualViewport so the message list and
-   * composer stay above it. When the keyboard opens the layout viewport
-   * (used by `100dvh`) doesn't always shrink in standalone PWAs — without
-   * compensation, the input slides under the keyboard and scrolling locks
-   * up (bug #19). We expose the keyboard's height as a CSS custom property
-   * so layout adjustments stay in CSS.
+   * Track the iOS soft-keyboard via visualViewport so the composer stays
+   * above it (bug #19, refined in #61).
+   *
+   * Formula: `--kb-h = window.innerHeight - visualViewport.height`.
+   *
+   * The previous version subtracted `vv.offsetTop`, which was wrong for
+   * iOS PWAs in standalone mode under the new `position: fixed; inset: 0`
+   * shell — vv.offsetTop is normally 0 there, but iOS Safari's keyboard
+   * accessory bar (the prediction strip with autocorrect chips) is part
+   * of the chrome that shrinks `vv.height` without changing offsetTop.
+   * The accessory bar then ate the bottom ~45px of the composer (#61).
+   *
+   * Listening to BOTH visualViewport.resize/scroll AND window.resize is
+   * required: iOS Safari fires `scroll` (not `resize`) on vv when the
+   * keyboard opens, while desktop browsers only fire window.resize.
    */
   useEffect(() => {
     const vv = window.visualViewport
     if (!vv) return
     const root = document.documentElement
     const update = () => {
-      const overlap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
+      const overlap = Math.max(0, window.innerHeight - vv.height)
       root.style.setProperty('--kb-h', `${Math.round(overlap)}px`)
       // Keep us pinned at the bottom while the keyboard animates in.
       if (pinnedToBottomRef.current) scrollToBottom('auto')
@@ -345,9 +354,11 @@ export function ChatPage() {
     update()
     vv.addEventListener('resize', update)
     vv.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
     return () => {
       vv.removeEventListener('resize', update)
       vv.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
       root.style.removeProperty('--kb-h')
     }
   }, [scrollToBottom])
@@ -596,6 +607,14 @@ export function ChatPage() {
                   e.preventDefault()
                   void send()
                 }
+              }}
+              onFocus={() => {
+                // When the keyboard opens, the layout reflows and any prior
+                // bottom-pin can drift. Re-pin and scroll on the next frame
+                // so the most recent message stays visible above the
+                // keyboard + accessory bar (#61).
+                pinnedToBottomRef.current = true
+                requestAnimationFrame(() => scrollToBottom('auto'))
               }}
               placeholder="What did you eat?"
               className="flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
