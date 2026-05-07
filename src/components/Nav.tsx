@@ -57,11 +57,11 @@ export function MobileNav() {
   // shell reaches the actual screen bottom without any positional
   // tricks of its own.
   //
-  // NavLinks use justify-end + pb-3 so the icons sit ~12px above the
-  // screen edge — flush per Joe's spec but cleared from the iPhone
-  // home-indicator pill (devnote #46). The pill is ~5px tall sitting
-  // ~8px from the screen bottom; pb-3 (12px) keeps the icons above the
-  // pill's top edge with a hair of slack.
+  // NavLinks use justify-end + pb-4 so the icons sit ~16px above the
+  // screen edge — devnote #46, pb-3 (12px) felt too low. pb-4 matches
+  // the visual density of iOS-styled tab bars and gives the icons a
+  // comfortable margin above the home-indicator pill (~5px tall, ~8px
+  // off the bottom).
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid h-14 grid-cols-3">
@@ -71,7 +71,7 @@ export function MobileNav() {
               to={to}
               end={to === '/'}
               className={({ isActive }) =>
-                `flex h-full flex-col items-center justify-end gap-0.5 pb-3 text-[11px] ${
+                `flex h-full flex-col items-center justify-end gap-0.5 pb-4 text-[11px] ${
                   isActive ? 'text-slate-100' : 'text-slate-500'
                 }`
               }
