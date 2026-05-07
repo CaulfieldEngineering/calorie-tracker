@@ -68,7 +68,9 @@ export interface FoodEntry {
   AI_Confidence: 'low' | 'medium' | 'high'
   /** JSON-serialized array of Citation objects in NocoDB; parsed on read. */
   Citations?: Citation[] | string | null
-  Photos?: NocoAttachment[]
+  /** NocoDB Attachment column (multi). Read shape: array of metadata with
+   *  fresh signedUrls; legacy/serialized rows can come back as a string. */
+  Photos?: NocoAttachmentMeta[] | string | null
   CreatedAt?: string
   UpdatedAt?: string
 }

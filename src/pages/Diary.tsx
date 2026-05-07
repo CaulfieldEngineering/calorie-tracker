@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react'
-import type { FoodEntry, MealType } from '../lib/types'
+import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
+import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { listEntries } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { PageHeader } from '../components/PageHeader'
+import { EntryDetailModal } from '../components/EntryDetailModal'
 import { localDate, parseEntryDateTime } from '../lib/time'
 
 type Range = 'day' | 'week' | 'month'
@@ -128,6 +129,10 @@ export function DiaryPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [settings] = useState(() => loadSettings())
+  /** Currently-open detail modal entry, or null when closed. Lifted to the
+   *  page level so the modal renders above the page chrome regardless of
+   *  which view (day/week/month) launched it. */
+  const [detailEntry, setDetailEntry] = useState<FoodEntry | null>(null)
 
   const bounds = useMemo(() => rangeBounds(range, anchor), [range, anchor])
 
@@ -215,9 +220,20 @@ export function DiaryPage() {
           error={error}
           dailyKcalTarget={settings.dailyKcal}
           dailyProteinTarget={settings.dailyProteinG}
+          onOpenEntry={setDetailEntry}
         />
       ) : (
-        <RangeView entries={entries} totals={totals} loading={loading} error={error} />
+        <RangeView
+          entries={entries}
+          totals={totals}
+          loading={loading}
+          error={error}
+          onOpenEntry={setDetailEntry}
+        />
+      )}
+
+      {detailEntry && (
+        <EntryDetailModal entry={detailEntry} onClose={() => setDetailEntry(null)} />
       )}
     </div>
   )
@@ -292,6 +308,7 @@ function DayView({
   error,
   dailyKcalTarget,
   dailyProteinTarget,
+  onOpenEntry,
 }: {
   entries: FoodEntry[]
   totals: Totals
@@ -299,6 +316,7 @@ function DayView({
   error: string | null
   dailyKcalTarget: number
   dailyProteinTarget: number
+  onOpenEntry: (e: FoodEntry) => void
 }) {
   const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
   const over = Math.max(0, Math.round(totals.calories - dailyKcalTarget))
@@ -371,7 +389,15 @@ function DayView({
               const items = grouped.get(meal) ?? []
               if (items.length === 0) return null
               const sub = sumEntries(items)
-              return <MealSection key={meal} meal={meal} entries={items} subtotal={sub} />
+              return (
+                <MealSection
+                  key={meal}
+                  meal={meal}
+                  entries={items}
+                  subtotal={sub}
+                  onOpenEntry={onOpenEntry}
+                />
+              )
             })}
         </div>
       </div>
@@ -383,10 +409,12 @@ function MealSection({
   meal,
   entries,
   subtotal,
+  onOpenEntry,
 }: {
   meal: MealType
   entries: FoodEntry[]
   subtotal: Totals
+  onOpenEntry: (e: FoodEntry) => void
 }) {
   return (
     <section className="border-t border-slate-800/40 first:border-t-0 py-2">
@@ -400,53 +428,62 @@ function MealSection({
       </header>
       <ul className="mt-1 divide-y divide-slate-800/40">
         {entries.map((e) => (
-          <DayEntryRow key={e.Id} entry={e} />
+          <DayEntryRow key={e.Id} entry={e} onOpen={() => onOpenEntry(e)} />
         ))}
       </ul>
     </section>
   )
 }
 
-function DayEntryRow({ entry }: { entry: FoodEntry }) {
-  const [open, setOpen] = useState(false)
+/**
+ * Compact day-list row. Title + minimal metadata; tap opens the detail
+ * modal (devnote feature #35) where Description renders as markdown and
+ * Photos surface as thumbnails. The whole row is the click target so the
+ * tap target is generous on mobile.
+ */
+function DayEntryRow({ entry, onOpen }: { entry: FoodEntry; onOpen: () => void }) {
   const title = deriveEntryTitle(entry)
-  const hasMoreDetail =
-    !!entry.Description && entry.Description.trim() !== title.trim()
+  const photoCount = countPhotos(entry.Photos)
   return (
-    <li className="py-2">
+    <li>
       <button
         type="button"
-        onClick={() => hasMoreDetail && setOpen((v) => !v)}
-        aria-expanded={hasMoreDetail ? open : undefined}
-        className={`flex w-full items-center gap-3 text-left ${hasMoreDetail ? 'cursor-pointer' : 'cursor-default'}`}
+        onClick={onOpen}
+        className="flex w-full items-center gap-3 py-2 text-left transition-colors hover:bg-slate-900/40"
       >
         <span className="w-12 shrink-0 text-[11px] tabular-nums text-slate-500">
           {formatTime(entry.DateTime)}
         </span>
         <span className="min-w-0 flex-1 truncate text-sm text-slate-100">{title}</span>
+        {photoCount > 0 && (
+          <span
+            aria-label={`${photoCount} photo${photoCount === 1 ? '' : 's'}`}
+            className="flex shrink-0 items-center gap-0.5 text-[10px] text-slate-500"
+          >
+            <ImageIcon size={11} strokeWidth={1.75} />
+            {photoCount > 1 && <span className="tabular-nums">{photoCount}</span>}
+          </span>
+        )}
         <span className="shrink-0 font-mono text-xs tabular-nums text-slate-300">
           {Math.round(entry.Calories ?? 0)}
         </span>
-        {hasMoreDetail && (
-          <ChevronDown
-            size={14}
-            strokeWidth={1.75}
-            className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`}
-          />
-        )}
       </button>
-      {open && hasMoreDetail && (
-        <div className="mt-1 pl-12 pr-6 text-[12px] text-slate-400">
-          <div className="whitespace-pre-wrap">{entry.Description}</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            P {Math.round(entry.Protein_g ?? 0)}g · C {Math.round(entry.Carbs_g ?? 0)}g · F{' '}
-            {Math.round(entry.Fat_g ?? 0)}g
-            {entry.AI_Confidence ? <> · {entry.AI_Confidence}</> : null}
-          </div>
-        </div>
-      )}
     </li>
   )
+}
+
+function countPhotos(raw: FoodEntry['Photos']): number {
+  if (!raw) return 0
+  if (Array.isArray(raw)) return (raw as NocoAttachmentMeta[]).length
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed.length : 0
+    } catch {
+      return 0
+    }
+  }
+  return 0
 }
 
 function MacroChip({
@@ -479,11 +516,13 @@ function RangeView({
   totals,
   loading,
   error,
+  onOpenEntry,
 }: {
   entries: FoodEntry[]
   totals: Totals
   loading: boolean
   error: string | null
+  onOpenEntry: (e: FoodEntry) => void
 }) {
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
@@ -518,23 +557,26 @@ function RangeView({
 
         <ul className="space-y-2">
           {entries.map((e) => (
-            <li key={e.Id} className="rounded-md border border-slate-800/60 bg-slate-900/40 p-3">
-              <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-wide text-slate-500">
-                <span>
-                  {formatDateTime(e.DateTime)} · {entryMeal(e)}
-                </span>
-                <span className="font-mono tabular-nums text-slate-300">
-                  {Math.round(e.Calories ?? 0)} kcal
-                </span>
-              </div>
-              <div className="mt-1 text-sm font-medium text-slate-100">{deriveEntryTitle(e)}</div>
-              {e.Description && e.Description.trim() !== deriveEntryTitle(e) && (
-                <div className="mt-0.5 text-[12px] text-slate-400">{e.Description}</div>
-              )}
-              <div className="mt-1 text-[11px] text-slate-500">
-                P {Math.round(e.Protein_g ?? 0)}g · C {Math.round(e.Carbs_g ?? 0)}g · F{' '}
-                {Math.round(e.Fat_g ?? 0)}g
-              </div>
+            <li key={e.Id}>
+              <button
+                type="button"
+                onClick={() => onOpenEntry(e)}
+                className="block w-full rounded-md border border-slate-800/60 bg-slate-900/40 p-3 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/70"
+              >
+                <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-wide text-slate-500">
+                  <span>
+                    {formatDateTime(e.DateTime)} · {entryMeal(e)}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-300">
+                    {Math.round(e.Calories ?? 0)} kcal
+                  </span>
+                </div>
+                <div className="mt-1 text-sm font-medium text-slate-100">{deriveEntryTitle(e)}</div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  P {Math.round(e.Protein_g ?? 0)}g · C {Math.round(e.Carbs_g ?? 0)}g · F{' '}
+                  {Math.round(e.Fat_g ?? 0)}g
+                </div>
+              </button>
             </li>
           ))}
         </ul>
