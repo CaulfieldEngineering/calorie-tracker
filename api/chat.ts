@@ -32,7 +32,11 @@ For each food the user describes (text, photo, or label):
 - Identify it. Use brand or restaurant context when given.
 - Estimate Calories, Protein (g), Carbs (g), Fat (g).
 - Set ai_confidence: low / medium / high.
-- Provide a short Title (≤ 50 chars) suitable for a list view, e.g. "Chick-fil-A breakfast" or "Iced oat-milk latte". The Title is the entry's primary label; Description is the longer prose that backs it up.
+- Provide a short Title (≤ 50 chars) in AP Title Case for a list view. Capitalize major words; lowercase short articles/prepositions/conjunctions UNLESS they're the first or last word. Preserve brand-internal casing ("Uber Eats", "Chick-fil-A"). Preserve parenthetical foreign-language clarifiers as-written. Examples: "Uber Eats Chicken Burrito", "Garden Salad with Iceberg Lettuce", "Two Scrambled Eggs", "Iced Oat-Milk Latte".
+- Description is light markdown for readability — NOT bloat. Lead with a sentence that bolds the dish name. Bold key proportions or specifics that carry calorie-meaningful info. For multi-component meals (a burrito with several fillings, a plate with sides), use a short bulleted list of components. Simple entries stay one sentence. Examples:
+  • Simple: "**Two scrambled eggs**, cooked with butter."
+  • Compound: "**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~3 tbsp** blue-cheese dressing."
+  • Multi-component: "**Uber Eats chicken burrito** *(Burrito de Pollo)* — regular size:\n- white rice + black beans\n- chicken (~5 oz)\n- cheese, sour cream, mild salsa\n- flour tortilla"
 - If the user's most recent message included a photo of the food / label / menu, set attach_recent_images: true on save_food_entry so the photo persists on the entry.
 
 Auto-save vs ask:
