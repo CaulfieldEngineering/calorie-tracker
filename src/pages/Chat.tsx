@@ -160,7 +160,20 @@ export function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>(
     initial?.messages.length ? initial.messages : [GREETING],
   )
-  const [input, setInput] = useState('')
+  // Initial input pulls a one-shot draft from sessionStorage so external
+  // entry points (the Meals page "Log This Meal" CTA, devnote #55) can
+  // pre-fill the composer without coupling Chat to those screens. The
+  // value is consumed-and-cleared on mount; subsequent visits start
+  // empty.
+  const [input, setInput] = useState(() => {
+    try {
+      const draft = sessionStorage.getItem('chat_draft')
+      if (draft) sessionStorage.removeItem('chat_draft')
+      return draft ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)

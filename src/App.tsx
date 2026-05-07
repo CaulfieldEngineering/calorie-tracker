@@ -3,6 +3,7 @@ import { DesktopNav, MobileNav } from './components/Nav'
 import { NavGapDebug } from './components/NavGapDebug'
 import { ChatPage } from './pages/Chat'
 import { DiaryPage } from './pages/Diary'
+import { MealsPage } from './pages/Meals'
 import { SettingsPage } from './pages/Settings'
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<ChatPage />} />
             <Route path="/diary" element={<DiaryPage />} />
+            <Route path="/meals" element={<MealsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

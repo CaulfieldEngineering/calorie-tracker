@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { MessageSquare, BookOpen, Settings as SettingsIcon } from 'lucide-react'
+import { MessageSquare, BookOpen, UtensilsCrossed, Settings as SettingsIcon } from 'lucide-react'
 import type { ComponentType } from 'react'
 
 interface Tab {
@@ -8,9 +8,14 @@ interface Tab {
   Icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
 }
 
+// Tab order: Chat (entry point) → Diary (today) → Meals (templates) →
+// Settings (everything else). Meals sits between Diary and Settings as
+// per devnote #55. The 4-tab grid uses grid-cols-4 in MobileNav so the
+// icons stay evenly spaced.
 const TABS: Tab[] = [
   { to: '/', label: 'Chat', Icon: MessageSquare },
   { to: '/diary', label: 'Diary', Icon: BookOpen },
+  { to: '/meals', label: 'Meals', Icon: UtensilsCrossed },
   { to: '/settings', label: 'Settings', Icon: SettingsIcon },
 ]
 
@@ -66,7 +71,7 @@ export function MobileNav() {
   // edge — comfortably above the home-indicator pill.
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
-      <ul className="grid h-20 grid-cols-3">
+      <ul className="grid h-20 grid-cols-4">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
