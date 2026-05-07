@@ -202,8 +202,9 @@ export function MealsPage() {
 
       {/*
         FAB for creating a new meal — fixed-bottom-right. Lives ABOVE the
-        bottom nav (which is in-flow at the bottom of the App shell);
-        bottom-24 reserves clearance for the h-20 nav. Hidden when any
+        bottom nav (which is in-flow at the bottom of the App shell).
+        bottom-20 (80px) = nav h-16 (64px) + 16px clearance — keeps
+        proportions after #46's nav-height shrink. Hidden when any
         modal is open so it doesn't sit over the modal backdrop.
       */}
       {!detail && !editing && !creating && (
@@ -211,7 +212,7 @@ export function MealsPage() {
           type="button"
           onClick={() => setCreating(true)}
           aria-label="New saved meal"
-          className="fixed bottom-24 right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-900 shadow-lg ring-1 ring-slate-700 hover:bg-white"
+          className="fixed bottom-20 right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-900 shadow-lg ring-1 ring-slate-700 hover:bg-white"
         >
           <Plus size={20} strokeWidth={2} />
         </button>
