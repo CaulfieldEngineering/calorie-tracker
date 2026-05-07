@@ -6,7 +6,14 @@ import { listEntries } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { PageHeader } from '../components/PageHeader'
 import { EntryDetailModal } from '../components/EntryDetailModal'
-import { localDate, parseEntryDateTime } from '../lib/time'
+import {
+  entryLocalDate,
+  entryLocalHour,
+  localDate,
+  localOffsetMinutes,
+  parseEntryDateTime,
+  shiftDateString,
+} from '../lib/time'
 
 type Range = 'day' | 'week' | 'month'
 
@@ -20,12 +27,11 @@ const MEAL_ORDER: readonly MealType[] = [
 ]
 
 /**
- * Compute the inclusive [from, to] date window for a given range, in the
- * user's LOCAL timezone. Using `toISOString().slice(0,10)` here was bug #21:
- * after local midnight in negative-offset zones, the UTC date is "tomorrow"
- * and the today view wouldn't match entries logged with local timestamps.
+ * The user's intended local-date window for the active range. Day mode is
+ * a single date; week and month cover a backward window ending at the
+ * anchor.
  */
-function rangeBounds(range: Range, anchor: Date): { from: string; to: string } {
+function localBounds(range: Range, anchor: Date): { from: string; to: string } {
   if (range === 'day') {
     const d = localDate(anchor)
     return { from: d, to: d }
@@ -34,6 +40,18 @@ function rangeBounds(range: Range, anchor: Date): { from: string; to: string } {
   if (range === 'week') start.setDate(anchor.getDate() - 6)
   else start.setDate(anchor.getDate() - 29)
   return { from: localDate(start), to: localDate(anchor) }
+}
+
+/**
+ * The UTC-date window we ASK NocoDB for. Always one day wider on each side
+ * than the local window — that buffer captures entries whose UTC date sits
+ * on the previous or next calendar day relative to the user's local date.
+ * Devnote #41 explains why: NocoDB's `exactDate` filter compares the row's
+ * UTC date, not the user's local date, so a strict-equal local-day filter
+ * would miss entries whose local-evening-time crosses UTC midnight.
+ */
+function fetchBounds(localFrom: string, localTo: string): { from: string; to: string } {
+  return { from: shiftDateString(localFrom, -1), to: shiftDateString(localTo, 1) }
 }
 
 function formatTime(iso: string): string {
@@ -53,25 +71,24 @@ function formatDateTime(iso: string): string {
 }
 
 /**
- * Best-effort fallback Meal classification. The schema makes `Meal` non-null
- * and the AI almost always sets it, but this keeps a legacy entry from
- * disappearing into a "no meal" hole — we slot it into the right group based
- * on time of day, matching the heuristic the AI itself uses (see
- * api/chat.ts).
+ * Fallback Meal classification using the LOCAL hour of the entry. The
+ * schema makes Meal non-null and the AI almost always sets it, but legacy
+ * rows + the time-of-day inference need to agree with the rest of the
+ * diary on what "local hour" means — passing the offsetMinutes from the
+ * caller keeps that consistent (devnote #41). Matches api/chat.ts's
+ * heuristic so the AI and UI agree.
  */
-function inferMealFromTime(iso: string): MealType {
-  const d = parseEntryDateTime(iso)
-  if (isNaN(d.getTime())) return 'Snack'
-  const h = d.getHours() + d.getMinutes() / 60
+function inferMealFromTime(iso: string, offsetMinutes: number): MealType {
+  const h = entryLocalHour(iso, offsetMinutes)
   if (h >= 4 && h < 10.5) return 'Breakfast'
   if (h >= 10.5 && h < 14) return 'Lunch'
   if (h >= 17 && h < 21) return 'Dinner'
   return 'Snack'
 }
 
-function entryMeal(e: FoodEntry): MealType {
+function entryMeal(e: FoodEntry, offsetMinutes: number): MealType {
   if (e.Meal && MEAL_ORDER.includes(e.Meal)) return e.Meal
-  return inferMealFromTime(e.DateTime)
+  return inferMealFromTime(e.DateTime, offsetMinutes)
 }
 
 interface Totals {
@@ -134,7 +151,13 @@ export function DiaryPage() {
    *  which view (day/week/month) launched it. */
   const [detailEntry, setDetailEntry] = useState<FoodEntry | null>(null)
 
-  const bounds = useMemo(() => rangeBounds(range, anchor), [range, anchor])
+  /**
+   * Local-date bounds the user is asking about. Drives both the fetch
+   * window (widened by 1 day on each side) and the post-filter that
+   * decides which entries to actually display.
+   */
+  const local = useMemo(() => localBounds(range, anchor), [range, anchor])
+  const offsetMinutes = useMemo(() => localOffsetMinutes(), [])
 
   useEffect(() => {
     let cancelled = false
@@ -145,7 +168,7 @@ export function DiaryPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
     setError(null)
-    listEntries(bounds)
+    listEntries(fetchBounds(local.from, local.to))
       .then((rows) => {
         if (!cancelled) setEntries(rows)
       })
@@ -158,9 +181,23 @@ export function DiaryPage() {
     return () => {
       cancelled = true
     }
-  }, [bounds])
+  }, [local])
 
-  const totals = useMemo(() => sumEntries(entries), [entries])
+  /**
+   * Post-filter the fetched UTC window down to entries whose LOCAL date
+   * falls inside the user's intended range. This is the actual fix for
+   * devnote #41 — without it, entries that crossed UTC midnight (e.g. a
+   * 9pm-EDT dinner whose UTC date reads as "tomorrow") landed under the
+   * wrong day in the diary.
+   */
+  const visibleEntries = useMemo(() => {
+    return entries.filter((e) => {
+      const d = entryLocalDate(e.DateTime, offsetMinutes)
+      return d >= local.from && d <= local.to
+    })
+  }, [entries, local, offsetMinutes])
+
+  const totals = useMemo(() => sumEntries(visibleEntries), [visibleEntries])
 
   function shiftDay(delta: number) {
     setAnchor((d) => {
@@ -214,20 +251,22 @@ export function DiaryPage() {
 
       {range === 'day' ? (
         <DayView
-          entries={entries}
+          entries={visibleEntries}
           totals={totals}
           loading={loading}
           error={error}
           dailyKcalTarget={settings.dailyKcal}
           dailyProteinTarget={settings.dailyProteinG}
+          offsetMinutes={offsetMinutes}
           onOpenEntry={setDetailEntry}
         />
       ) : (
         <RangeView
-          entries={entries}
+          entries={visibleEntries}
           totals={totals}
           loading={loading}
           error={error}
+          offsetMinutes={offsetMinutes}
           onOpenEntry={setDetailEntry}
         />
       )}
@@ -308,6 +347,7 @@ function DayView({
   error,
   dailyKcalTarget,
   dailyProteinTarget,
+  offsetMinutes,
   onOpenEntry,
 }: {
   entries: FoodEntry[]
@@ -316,6 +356,7 @@ function DayView({
   error: string | null
   dailyKcalTarget: number
   dailyProteinTarget: number
+  offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
 }) {
   const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
@@ -329,9 +370,9 @@ function DayView({
     const sorted = [...entries].sort((a, b) =>
       (a.DateTime ?? '').localeCompare(b.DateTime ?? ''),
     )
-    for (const e of sorted) buckets.get(entryMeal(e))!.push(e)
+    for (const e of sorted) buckets.get(entryMeal(e, offsetMinutes))!.push(e)
     return buckets
-  }, [entries])
+  }, [entries, offsetMinutes])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 md:px-6">
@@ -516,12 +557,14 @@ function RangeView({
   totals,
   loading,
   error,
+  offsetMinutes,
   onOpenEntry,
 }: {
   entries: FoodEntry[]
   totals: Totals
   loading: boolean
   error: string | null
+  offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
 }) {
   return (
@@ -565,7 +608,7 @@ function RangeView({
               >
                 <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-wide text-slate-500">
                   <span>
-                    {formatDateTime(e.DateTime)} · {entryMeal(e)}
+                    {formatDateTime(e.DateTime)} · {entryMeal(e, offsetMinutes)}
                   </span>
                   <span className="font-mono tabular-nums text-slate-300">
                     {Math.round(e.Calories ?? 0)} kcal

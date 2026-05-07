@@ -164,7 +164,15 @@ export function ChatPage() {
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  /**
+   * Lightbox state is now a (urls, index) tuple instead of a single src.
+   * Multi-image chat bubbles (devnote #36) open the lightbox with the
+   * whole bubble's urls so the user can paginate left/right through them.
+   */
+  const [lightbox, setLightbox] = useState<{ urls: string[]; index: number } | null>(null)
+  const openImages = useCallback((urls: string[], index: number) => {
+    setLightbox({ urls, index })
+  }, [])
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
@@ -509,7 +517,7 @@ export function ChatPage() {
                 key={it.key}
                 message={it.message}
                 toolResults={toolResults}
-                onOpenImage={setLightboxSrc}
+                onOpenImages={openImages}
               />
             ),
           )}
@@ -590,8 +598,12 @@ export function ChatPage() {
         </div>
       </form>
 
-      {lightboxSrc && (
-        <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      {lightbox && (
+        <ImageLightbox
+          images={lightbox.urls}
+          startIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
       )}
     </div>
   )
@@ -600,11 +612,11 @@ export function ChatPage() {
 function ChatItem({
   message,
   toolResults,
-  onOpenImage,
+  onOpenImages,
 }: {
   message: ChatMessage
   toolResults: Map<string, ToolResult>
-  onOpenImage: (src: string) => void
+  onOpenImages: (urls: string[], index: number) => void
 }) {
   if (message.role === 'tool') return null
 
@@ -632,7 +644,7 @@ function ChatItem({
           className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100"
           title={tooltip}
         >
-          <MessageBody content={message.content} role="user" onOpenImage={onOpenImage} />
+          <MessageBody content={message.content} role="user" onOpenImages={onOpenImages} />
         </div>
       </div>
     )
@@ -646,7 +658,7 @@ function ChatItem({
           className="max-w-[85%] text-sm leading-relaxed text-slate-200"
           title={tooltip}
         >
-          <MessageBody content={message.content} role="assistant" onOpenImage={onOpenImage} />
+          <MessageBody content={message.content} role="assistant" onOpenImages={onOpenImages} />
         </div>
       )}
     </div>
@@ -704,11 +716,11 @@ function fullTimestamp(ms: number): string {
 function MessageBody({
   content,
   role,
-  onOpenImage,
+  onOpenImages,
 }: {
   content: ChatMessage['content']
   role: 'user' | 'assistant'
-  onOpenImage: (src: string) => void
+  onOpenImages: (urls: string[], index: number) => void
 }) {
   if (content == null) return null
   if (typeof content === 'string') {
@@ -718,17 +730,38 @@ function MessageBody({
       <span className="whitespace-pre-wrap">{content}</span>
     )
   }
+  // Group consecutive image_url parts into a single visual block so they
+  // render as a condensed grid (devnote #36) instead of a tall stack of
+  // full-size thumbnails. Text parts stay one-per-block.
+  type Block =
+    | { kind: 'text'; text: string }
+    | { kind: 'images'; urls: string[] }
+  const blocks: Block[] = []
+  let current: string[] = []
+  for (const p of content) {
+    if (p.type === 'image_url') {
+      current.push(p.image_url.url)
+    } else {
+      if (current.length) {
+        blocks.push({ kind: 'images', urls: current })
+        current = []
+      }
+      blocks.push({ kind: 'text', text: p.text })
+    }
+  }
+  if (current.length) blocks.push({ kind: 'images', urls: current })
+
   return (
     <div className="flex flex-col gap-2">
-      {content.map((p, i) =>
-        p.type === 'text' ? (
+      {blocks.map((b, i) =>
+        b.kind === 'text' ? (
           role === 'assistant' ? (
-            <Markdown key={i} text={p.text} />
+            <Markdown key={i} text={b.text} />
           ) : (
-            <span key={i} className="whitespace-pre-wrap">{p.text}</span>
+            <span key={i} className="whitespace-pre-wrap">{b.text}</span>
           )
         ) : (
-          <ChatImage key={i} url={p.image_url.url} onOpenImage={onOpenImage} />
+          <ChatImageGrid key={i} urls={b.urls} onOpenImages={onOpenImages} />
         ),
       )}
     </div>
@@ -736,27 +769,98 @@ function MessageBody({
 }
 
 /**
- * Single chat image. Renders a button-wrapped thumbnail that opens the
- * lightbox; falls back to a "photo" placeholder for cached/expired URLs.
+ * Condensed multi-image renderer for a chat bubble (devnote #36).
  *
- * The onError handler turns a broken image (typically an expired NocoDB
- * presigned URL — devnote bug #33) into the placeholder so the user
- * never sees a blank img frame. Without this, expired signedUrls left
- * the chat with mystery black squares.
+ * Layouts (sized so a message's images never exceed ~40vh of the viewport):
+ *  - 1 image:  single full-size thumbnail, same look the chat had before.
+ *  - 2 images: side-by-side row.
+ *  - 3 images: 3-up row, slightly smaller tiles.
+ *  - 4 images: 2x2 grid.
+ *  - 5+:       2x2 grid where the 4th tile shows a "+N" overlay summarising
+ *              the rest. Tap any tile to open the lightbox at that index;
+ *              lightbox paginates through the whole group.
+ *
+ * Each tile uses ChatImage so the broken-URL fallback (#33) and the
+ * cached-placeholder behaviour are preserved.
+ */
+function ChatImageGrid({
+  urls,
+  onOpenImages,
+}: {
+  urls: string[]
+  onOpenImages: (urls: string[], index: number) => void
+}) {
+  const count = urls.length
+  if (count === 0) return null
+  if (count === 1) {
+    return <ChatImage url={urls[0]} onClick={() => onOpenImages(urls, 0)} size="lg" />
+  }
+  if (count === 2) {
+    return (
+      <div className="flex gap-1.5">
+        {urls.map((u, i) => (
+          <ChatImage key={i} url={u} onClick={() => onOpenImages(urls, i)} size="md" />
+        ))}
+      </div>
+    )
+  }
+  if (count === 3) {
+    return (
+      <div className="flex gap-1.5">
+        {urls.map((u, i) => (
+          <ChatImage key={i} url={u} onClick={() => onOpenImages(urls, i)} size="sm" />
+        ))}
+      </div>
+    )
+  }
+  // 4+ images → 2x2 grid. The 4th tile carries a "+N" overlay when there
+  // are extras hidden behind it.
+  const visible = urls.slice(0, 4)
+  const extra = count - 4
+  return (
+    <div className="grid w-fit grid-cols-2 gap-1.5">
+      {visible.map((u, i) => (
+        <ChatImage
+          key={i}
+          url={u}
+          onClick={() => onOpenImages(urls, i)}
+          size="sm"
+          overlay={i === 3 && extra > 0 ? `+${extra}` : undefined}
+        />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Single chat-image tile.
+ *
+ *  - Falls back to the "photo" placeholder for `__cached_image__` URLs and
+ *    to "unavailable" when the <img> errors (devnote #33 — NocoDB
+ *    signedUrls expire and a stale cache renders broken).
+ *  - `overlay` paints a translucent caption (e.g. "+3") on top of the
+ *    thumbnail; used by the multi-image grid to summarise hidden images.
  */
 function ChatImage({
   url,
-  onOpenImage,
+  onClick,
+  size,
+  overlay,
 }: {
   url: string
-  onOpenImage: (src: string) => void
+  onClick: () => void
+  size: 'lg' | 'md' | 'sm'
+  overlay?: string
 }) {
   const [broken, setBroken] = useState(false)
   const isPlaceholder = url === '__cached_image__' || broken
+  // Tile sizing — picked so a 2x2 grid stays well under ~40vh on phones.
+  const sizeClass =
+    size === 'lg' ? 'h-28 w-28' : size === 'md' ? 'h-24 w-24' : 'h-20 w-20'
   if (isPlaceholder) {
     return (
       <div
-        className="flex h-20 w-20 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
+        className={`flex ${sizeClass} items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500`}
         aria-label={broken ? 'Image unavailable' : 'Photo placeholder'}
       >
         {broken ? 'unavailable' : 'photo'}
@@ -766,9 +870,9 @@ function ChatImage({
   return (
     <button
       type="button"
-      onClick={() => onOpenImage(url)}
-      aria-label="Open image"
-      className="block h-28 w-28 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
+      onClick={onClick}
+      aria-label={overlay ? `Open image (${overlay} more)` : 'Open image'}
+      className={`relative block ${sizeClass} overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90`}
     >
       <img
         src={url}
@@ -777,6 +881,11 @@ function ChatImage({
         onError={() => setBroken(true)}
         className="h-full w-full object-cover"
       />
+      {overlay && (
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-base font-semibold text-slate-100">
+          {overlay}
+        </span>
+      )}
     </button>
   )
 }
