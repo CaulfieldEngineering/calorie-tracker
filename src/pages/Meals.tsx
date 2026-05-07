@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, Image as ImageIcon } from 'lucide-react'
 import type { Meal, NocoAttachmentMeta } from '../lib/types'
-import { deleteMeal, listMeals, logMeal } from '../lib/api'
-import { localIsoNow } from '../lib/time'
+import { deleteMeal, listMeals } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { MealDetailModal } from '../components/MealDetailModal'
@@ -37,6 +36,12 @@ export function MealsPage() {
   const [detail, setDetail] = useState<Meal | null>(null)
   const [editing, setEditing] = useState<Meal | null>(null)
   const [creating, setCreating] = useState(false)
+  /**
+   * Single-row-open-at-a-time state for the iOS-style swipe gestures
+   * (devnote #60). Tracks which meal id is currently revealed and on
+   * which side; opening any other row collapses this one.
+   */
+  const [swipeOpen, setSwipeOpen] = useState<{ id: number; side: 'left' | 'right' } | null>(null)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -61,6 +66,10 @@ export function MealsPage() {
 
   async function handleDelete(meal: Meal) {
     if (!meal.Id) return
+    // Close the swipe-revealed row regardless of confirm outcome so the
+    // user isn't left with an open red Delete button after cancelling
+    // (devnote #60 spec).
+    setSwipeOpen(null)
     if (
       !confirm(
         `Delete this meal? This won't affect any food entries already logged from it.\n\n"${meal.Title}"`,
@@ -72,27 +81,6 @@ export function MealsPage() {
     try {
       await deleteMeal(meal.Id)
       setMeals((cur) => cur.filter((m) => m.Id !== meal.Id))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  /**
-   * Quick-log a saved meal from the swipe-right action (devnote #60).
-   * Mirrors `log_saved_meal({ meal_id })` no-modifier path: server
-   * copies meal data → new FoodEntry, bumps UsageCount. We optimistically
-   * bump the local UsageCount so the list re-sort under "Most Logged"
-   * reflects the new state without waiting for a refetch.
-   */
-  async function handleQuickLog(meal: Meal) {
-    if (!meal.Id) return
-    try {
-      await logMeal(meal.Id, { clientNow: localIsoNow() })
-      setMeals((cur) =>
-        cur.map((m) =>
-          m.Id === meal.Id ? { ...m, UsageCount: (m.UsageCount ?? 0) + 1 } : m,
-        ),
-      )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -110,6 +98,7 @@ export function MealsPage() {
       // ignore storage failures
     }
     setDetail(null)
+    setSwipeOpen(null)
     navigate('/')
   }
 
@@ -174,10 +163,22 @@ export function MealsPage() {
               {meals.map((m) => (
                 <SwipeableRow
                   key={m.Id}
-                  onSwipeLeft={() => void handleDelete(m)}
-                  onSwipeRight={() => void handleQuickLog(m)}
-                  leftActionLabel="Log"
-                  rightActionLabel="Delete"
+                  // Single open at a time — only THIS row's id matches
+                  // swipeOpen.id when it's the open one. Any other state
+                  // shape resolves to null here so the row stays closed.
+                  isOpen={swipeOpen != null && swipeOpen.id === m.Id ? swipeOpen.side : null}
+                  onOpenChange={(side) => {
+                    if (side && m.Id != null) {
+                      setSwipeOpen({ id: m.Id, side })
+                    } else if (swipeOpen?.id === m.Id) {
+                      setSwipeOpen(null)
+                    }
+                  }}
+                  // Tap reveals → fire same flows the detail-modal CTAs use.
+                  // Log routes to chat with a draft; Delete shows the confirm
+                  // (parent closes the row before/after either way).
+                  leftAction={{ onTap: () => handleLog(m) }}
+                  rightAction={{ onTap: () => void handleDelete(m) }}
                 >
                   <MealRow meal={m} onOpen={() => setDetail(m)} />
                 </SwipeableRow>
