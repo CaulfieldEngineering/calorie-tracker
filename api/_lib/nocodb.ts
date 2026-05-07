@@ -16,32 +16,50 @@ function headers() {
 }
 
 /**
- * fetch wrapper with a single retry for transient NocoDB failures (5xx,
- * 408/429, network drops). NocoDB Cloud occasionally cold-starts the worker
- * between bursts and the first call after a quiet period times out. Without
- * a retry, this surfaces in the chat as a confusing "Load failed" — bug #25.
+ * fetch wrapper with retry-and-backoff for transient NocoDB failures.
+ *
+ * NocoDB Cloud's free-tier ThrottlerException (429) is the dominant flake
+ * mode in normal use — bursts of dashboard navigation easily clear the
+ * per-second limit, and the previous single 200ms retry was almost
+ * useless against it (devnote #64). Cold starts and the original "Load
+ * failed" symptom (#25) are still covered.
+ *
+ * Strategy: up to MAX_ATTEMPTS, exponential backoff with jitter. Sleep
+ * grows ~500ms → ~1.0s → ~2.0s with ±25% jitter so concurrent retriers
+ * don't synchronise.
  */
 const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
-async function nocoFetch(url: string, init: RequestInit, retries = 1): Promise<Response> {
-  let attempt = 0
-  while (true) {
+const MAX_ATTEMPTS = 4
+const BASE_DELAY_MS = 500
+
+function backoffDelay(attempt: number): number {
+  // attempt is 1-based for the FIRST retry. Jitter is ±25% of the base.
+  const base = BASE_DELAY_MS * Math.pow(2, attempt - 1)
+  const jitter = base * 0.5 * (Math.random() - 0.5) * 2 // ±25%
+  return Math.max(50, Math.round(base + jitter))
+}
+
+async function nocoFetch(url: string, init: RequestInit): Promise<Response> {
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const res = await fetch(url, init)
-      if (!res.ok && NOCODB_TRANSIENT.has(res.status) && attempt < retries) {
-        attempt++
-        await new Promise((r) => setTimeout(r, 200 * attempt))
+      if (!res.ok && NOCODB_TRANSIENT.has(res.status) && attempt < MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
         continue
       }
       return res
     } catch (err) {
-      if (attempt < retries) {
-        attempt++
-        await new Promise((r) => setTimeout(r, 200 * attempt))
+      lastErr = err
+      if (attempt < MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
         continue
       }
       throw err
     }
   }
+  // Loop always returns or throws above — this is a TS-narrowing tail.
+  throw lastErr instanceof Error ? lastErr : new Error('nocoFetch: exhausted retries')
 }
 
 export interface NocoListParams {
