@@ -1,11 +1,26 @@
 import { NavLink } from 'react-router-dom'
 import { MessageSquare, BookOpen, UtensilsCrossed, Settings as SettingsIcon } from 'lucide-react'
-import type { ComponentType } from 'react'
+import { useEffect, useState, type ComponentType } from 'react'
+import { peekDeletions, subscribeDeletions } from '../lib/deletion-queue'
 
 interface Tab {
   to: string
   label: string
   Icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
+}
+
+/**
+ * How many manual diary deletions are waiting to be mentioned to the AI
+ * on the next chat send (devnote #62). Drives the muted dot badge that
+ * appears on the Chat tab so the user knows the AI will be informed.
+ */
+function useQueuedDeletionCount(): number {
+  const [count, setCount] = useState(() => peekDeletions().length)
+  useEffect(() => {
+    const update = () => setCount(peekDeletions().length)
+    return subscribeDeletions(update)
+  }, [])
+  return count
 }
 
 // Tab order: Chat (entry point) → Diary (today) → Meals (templates) →
@@ -20,6 +35,7 @@ const TABS: Tab[] = [
 ]
 
 export function DesktopNav() {
+  const queuedDeletions = useQueuedDeletionCount()
   return (
     <nav className="hidden shrink-0 border-b border-slate-800/60 bg-slate-950 md:block">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
@@ -40,7 +56,12 @@ export function DesktopNav() {
                   }`
                 }
               >
-                <Icon size={16} strokeWidth={1.75} />
+                <span className="relative inline-flex">
+                  <Icon size={16} strokeWidth={1.75} />
+                  {to === '/' && queuedDeletions > 0 && (
+                    <DeletionBadge count={queuedDeletions} />
+                  )}
+                </span>
                 <span>{label}</span>
               </NavLink>
             </li>
@@ -69,6 +90,7 @@ export function MobileNav() {
   // h-20 + py-3 gives ~22px of equal whitespace above and below the
   // icon group while keeping the icon-bottom ~22px clear of the screen
   // edge — comfortably above the home-indicator pill.
+  const queuedDeletions = useQueuedDeletionCount()
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid h-20 grid-cols-4">
@@ -83,12 +105,45 @@ export function MobileNav() {
                 }`
               }
             >
-              <Icon size={20} strokeWidth={1.75} />
+              <span className="relative inline-flex">
+                <Icon size={20} strokeWidth={1.75} />
+                {to === '/' && queuedDeletions > 0 && (
+                  <DeletionBadge count={queuedDeletions} />
+                )}
+              </span>
               <span>{label}</span>
             </NavLink>
           </li>
         ))}
       </ul>
     </nav>
+  )
+}
+
+/**
+ * Muted indicator on the Chat-tab icon when manual diary deletions are
+ * waiting to be mentioned to the AI on the next send (devnote #62).
+ *
+ * Intentionally subtle — slate-400 dot, not an alert color. The user
+ * doesn't need to "do" anything; the queue auto-flushes on next chat
+ * send. The dot is a quiet "the AI doesn't know about this yet" hint.
+ * Single-digit count surfaces as text; 9+ becomes "9+" so the dot
+ * doesn't grow.
+ */
+function DeletionBadge({ count }: { count: number }) {
+  const label =
+    count === 1
+      ? '1 deletion queued for the next chat'
+      : `${count} deletions queued for the next chat`
+  const text = count > 9 ? '9+' : String(count)
+  return (
+    <span
+      role="status"
+      aria-label={label}
+      title={label}
+      className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-slate-700 px-1 text-[8px] font-semibold leading-none text-slate-200 ring-1 ring-slate-950"
+    >
+      {text}
+    </span>
   )
 }

@@ -13,6 +13,15 @@ export interface ChatRequest {
   message: ChatRequestMessage
   model?: string
   clientNow?: string
+  /**
+   * Pre-formatted [USER ACTION CONTEXT] block describing things the user
+   * did directly in the app UI between the previous assistant message
+   * and this send (currently: manual diary deletions — devnote #62).
+   * Server injects it into the system prompt for THIS turn only and does
+   * not persist it. Client clears its local queue on success. Empty
+   * string / undefined skips injection.
+   */
+  userActionContext?: string
 }
 
 export interface ChatResponse {
