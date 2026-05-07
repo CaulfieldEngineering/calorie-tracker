@@ -7,7 +7,6 @@ import {
   type NocoAttachmentMeta,
 } from './nocodb.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
-import { callOpenRouter } from './openrouter.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
 const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
@@ -217,15 +216,31 @@ export const TOOLS = [
     function: {
       name: 'log_saved_meal',
       description:
-        'Log a saved meal as a fresh FoodEntry. The simple path copies the meal\'s title/description/macros into a new entry and increments the meal\'s UsageCount.\n\n' +
-        'Two adjustment paths:\n' +
-        '  • multiplier — scale macros proportionally. Use for PORTION-SIZE phrases: "1.5x", "50% more", "half a portion" → 0.5, "double" → 2. Description gets a "(×N)" suffix.\n' +
-        '  • modifier — free-form text describing INGREDIENT CHANGES ("without cheese", "extra avocado", "minus the dressing", "with grilled chicken instead of fried"). The server re-runs an internal LLM pass to recompute macros and the description. Slower than multiplier — only use when the change is qualitative, not just bigger/smaller.\n\n' +
-        'If both are provided, multiplier is applied AFTER the modifier-adjusted macros.',
+        "Submit a saved meal as a fresh FoodEntry. Increments the meal's UsageCount on success.\n\n" +
+        "If no modifier is given, the server copies the meal's Title / Description / macros into the new FoodEntry as-is.\n\n" +
+        "If a modifier IS given, YOU (the AI) do the math, NOT the server. The modifier is a single natural-language string covering BOTH proportional scaling ('twice as much', '50% more', 'half') AND ingredient changes ('without cheese', 'minus dressing', 'extra avocado'). Read the meal's description to know what's in it; reason about the modifier's effect on each macro; pass the adjusted values via the override params (title, description, calories, protein_g, carbs_g, fat_g). The override params are otherwise omitted.\n\n" +
+        "Examples:\n" +
+        "  • 'log my usual salad'\n" +
+        "      → log_saved_meal({ meal_id: <id> })\n" +
+        "  • 'log my usual salad but with 50% more dressing'\n" +
+        "      → reason: salad description says ~3 tbsp blue-cheese (~150 kcal, ~16g fat); 50% more = +75 kcal, +8g fat; macros become kcal+75, fat+8.\n" +
+        "      → log_saved_meal({ meal_id, modifier: 'with 50% more dressing', title: 'Garden Salad (more dressing)', description: '**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~4½ tbsp** (50% more) blue-cheese dressing.', calories: 395, protein_g: 8, carbs_g: 22, fat_g: 30 })\n" +
+        "  • 'log my usual salad without the cheese'\n" +
+        "      → reason: subtract the cheese contribution (~110 kcal, ~9g fat from blue-cheese dressing's cheese fraction).\n" +
+        "      → log_saved_meal({ meal_id, modifier: 'without cheese', title: 'Garden Salad (no cheese)', description: '**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and a light blue-cheese-style vinaigrette **(no cheese)**.', calories: 210, protein_g: 5, carbs_g: 21, fat_g: 13 })\n" +
+        "  • 'I had two of my usual breakfast burritos'\n" +
+        "      → reason: 2× across all macros.\n" +
+        "      → log_saved_meal({ meal_id, modifier: 'had two', title: 'Breakfast Burrito (×2)', description: '**Two breakfast burritos** — same as saved (×2 portion).', calories: <2×kcal>, ... })\n\n" +
+        "TRADE-OFF: when a modifier is present, accuracy depends on YOUR reasoning over the meal's description. If the user gives precise quantities ('100g extra chicken', '50% less rice'), use them. If the modifier is vague, give your best estimate and set ai_confidence='low'.",
       parameters: {
         type: 'object',
         properties: {
           meal_id: { type: 'number' },
+          modifier: {
+            type: 'string',
+            description:
+              'Optional free-form change ("with 50% more dressing", "without cheese", "had two", "double the chicken"). When set, you must also pass the adjusted-macros / title / description override params below.',
+          },
           meal_type: {
             type: 'string',
             enum: MEAL_VALUES as unknown as string[],
@@ -235,14 +250,23 @@ export const TOOLS = [
             type: 'string',
             description: 'When the meal was eaten. ISO local string. Defaults to now.',
           },
-          multiplier: {
-            type: 'number',
-            description: 'Scale macros: 0.5 (half), 1.5 (50% more), 2 (double).',
-          },
-          modifier: {
+          // Adjusted-value overrides — only set when a modifier is in play.
+          title: {
             type: 'string',
-            description:
-              'Free-form ingredient-change text. Triggers an internal LLM re-estimate.',
+            description: "Override the entry's Title — typically the saved meal's title with a parenthetical note (e.g. 'Garden Salad (no cheese)', 'Breakfast Burrito (×2)'). AP Title Case.",
+          },
+          description: {
+            type: 'string',
+            description: 'Override the FoodEntry description with markdown that reflects the modifier inline (e.g. **with 50% more dressing**, **(no cheese)**). Same markdown style as save_food_entry.description.',
+          },
+          calories: { type: 'number', description: 'Adjusted Calories.' },
+          protein_g: { type: 'number', description: 'Adjusted Protein in grams.' },
+          carbs_g: { type: 'number', description: 'Adjusted Carbs in grams.' },
+          fat_g: { type: 'number', description: 'Adjusted Fat in grams.' },
+          ai_confidence: {
+            type: 'string',
+            enum: CONFIDENCE_VALUES as unknown as string[],
+            description: "Confidence in the modifier-adjusted estimate. Use 'low' when the modifier is vague.",
           },
         },
         required: ['meal_id'],
@@ -587,52 +611,28 @@ export async function executeTool(
       const meal = mealRow.list[0]
       if (!meal) return { ok: false, error: `meal ${mealId} not found` }
 
-      const title = String(meal.Title ?? '')
-      let description = String(meal.Description ?? '')
-      let kcal = Number(meal.Calories ?? 0)
-      let p = Number(meal.Protein ?? 0)
-      let c = Number(meal.Carbs ?? 0)
-      let f = Number(meal.Fat ?? 0)
-      let confidence: 'low' | 'medium' | 'high' = 'medium'
-      const notes: string[] = []
-
-      // Modifier path — qualitative ingredient changes. Re-estimate via
-      // a quick LLM call so the FoodEntry's macros and description
-      // reflect the change. Multiplier is applied AFTER any modifier
-      // adjustment per the tool description.
       const modifier = typeof args.modifier === 'string' ? args.modifier.trim() : ''
-      if (modifier) {
-        try {
-          const adjusted = await reestimateWithModifier(
-            { title, description, kcal, p, c, f },
-            modifier,
-          )
-          if (adjusted) {
-            description = adjusted.description
-            kcal = adjusted.kcal
-            p = adjusted.p
-            c = adjusted.c
-            f = adjusted.f
-            confidence = adjusted.confidence
-            notes.push(`modifier: ${modifier}`)
-          }
-        } catch (err) {
-          // Re-estimate failed — fall back to original meal values plus a
-          // text suffix so the modifier is at least visible.
-          description = `${description}\n\n*Modifier:* ${modifier} *(macros unchanged — re-estimate failed: ${err instanceof Error ? err.message : 'unknown error'})*`
-          confidence = 'low'
-        }
-      }
+      // Override-or-fallback. When the AI passes a modifier it MUST also
+      // pass the adjusted overrides (per the tool description); the AI is
+      // the one doing the math now (devnote #55 spec change). When the
+      // modifier is absent, every override is absent too and we fall back
+      // to the saved-meal's values verbatim — pure as-is copy.
+      const title = pickString(args.title, meal.Title) ?? 'Untitled'
+      let description = pickString(args.description, meal.Description) ?? ''
+      const kcal = pickNumber(args.calories, meal.Calories) ?? 0
+      const p = pickNumber(args.protein_g, meal.Protein) ?? 0
+      const c = pickNumber(args.carbs_g, meal.Carbs) ?? 0
+      const f = pickNumber(args.fat_g, meal.Fat) ?? 0
+      const confidence: 'low' | 'medium' | 'high' =
+        args.ai_confidence === 'low' || args.ai_confidence === 'high'
+          ? args.ai_confidence
+          : 'medium'
 
-      const multiplier = Number(args.multiplier)
-      if (Number.isFinite(multiplier) && multiplier > 0 && multiplier !== 1) {
-        kcal = Math.round(kcal * multiplier)
-        p = Math.round(p * multiplier)
-        c = Math.round(c * multiplier)
-        f = Math.round(f * multiplier)
-        // Append the scale suffix once. Avoid stacking " (×N)" twice.
-        description = `${description.trimEnd()} *(×${multiplier})*`.trim()
-        notes.push(`scaled ×${multiplier}`)
+      // Defensive: if the AI passed a modifier but did NOT supply a
+      // description override (it should), append the modifier text as a
+      // breadcrumb so the change is visible somewhere in the row.
+      if (modifier && !pickString(args.description)) {
+        description = `${description.trimEnd()}\n\n*Modifier:* ${modifier}`.trim()
       }
 
       // Build the FoodEntry insert. Reuse normalizeDateTime so a naive
@@ -688,7 +688,7 @@ export async function executeTool(
         action: 'meal_logged',
         entry: entryFetched.list[0] ?? { Id: created.Id, ...fields },
         meal,
-        ...(notes.length ? { note: notes.join(' · ') } : {}),
+        ...(modifier ? { note: `modifier: ${modifier}` } : {}),
       }
     }
 
@@ -741,61 +741,6 @@ export function formatMealLine(m: Record<string, unknown>): string {
   const tags = String(m.Tags ?? '').trim()
   const tagPart = tags ? ` [${tags}]` : ''
   return `meal_id=${id} | ${title} | ${Math.round(Number(cals))} kcal · used ${usage}×${tagPart}`
-}
-
-const REESTIMATE_SYSTEM = `You adjust an existing meal's macros for a stated ingredient/preparation modifier.
-Input: a JSON object describing the original meal (title, description, kcal, p, c, f) and a modifier string.
-Output: a JSON object with the SAME fields plus a "confidence" key ("low"|"medium"|"high"), reflecting the adjusted meal. Round numbers to whole values.
-Description rules: light markdown — keep the dish name bolded, append the modifier in plain prose, do NOT inflate length. Output ONLY the JSON object, no preamble.`
-
-/**
- * Re-estimate macros for a saved meal under a free-form modifier string
- * ("without cheese", "extra avocado", "sub grilled chicken"). Used by
- * log_saved_meal when args.modifier is set. Returns null on a parse
- * failure so the caller can fall back to text-suffix-only behaviour.
- */
-async function reestimateWithModifier(
-  meal: { title: string; description: string; kcal: number; p: number; c: number; f: number },
-  modifier: string,
-): Promise<{
-  description: string
-  kcal: number
-  p: number
-  c: number
-  f: number
-  confidence: 'low' | 'medium' | 'high'
-} | null> {
-  const result = await callOpenRouter({
-    model: process.env.MEAL_MODIFIER_MODEL ?? 'anthropic/claude-haiku-4.5',
-    temperature: 0.2,
-    max_tokens: 500,
-    messages: [
-      { role: 'system', content: REESTIMATE_SYSTEM },
-      {
-        role: 'user',
-        content: JSON.stringify({ ...meal, modifier }),
-      },
-    ],
-  })
-  const text = result.choices[0]?.message.content
-  if (typeof text !== 'string' || !text.trim()) return null
-  // The model can sometimes wrap JSON in code fences; strip them.
-  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim()
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>
-    const confidence = parsed.confidence
-    return {
-      description: String(parsed.description ?? meal.description),
-      kcal: Number(parsed.kcal ?? meal.kcal),
-      p: Number(parsed.p ?? meal.p),
-      c: Number(parsed.c ?? meal.c),
-      f: Number(parsed.f ?? meal.f),
-      confidence:
-        confidence === 'high' || confidence === 'low' ? confidence : 'medium',
-    }
-  } catch {
-    return null
-  }
 }
 
 /** Compact per-line summary for injecting today's entries into the system prompt. */
