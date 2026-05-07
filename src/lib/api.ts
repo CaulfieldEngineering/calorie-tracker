@@ -279,3 +279,30 @@ export async function updateMeal(id: number, patch: MealUpdateInput): Promise<Me
 export async function deleteMeal(id: number): Promise<void> {
   await request<void>(`/api/meals/${id}`, { method: 'DELETE' }, 'deleteMeal')
 }
+
+/**
+ * Log a saved meal as a fresh FoodEntry without going through the chat
+ * / LLM path. Mirrors the AI tool `log_saved_meal({ meal_id })`
+ * no-modifier behaviour: copies the meal's title/desc/macros into a
+ * new FoodEntry and bumps the meal's UsageCount.
+ *
+ * Used by the Meals-list swipe-right shortcut (devnote #60).
+ */
+export async function logMeal(
+  id: number,
+  opts: { mealType?: string; clientNow?: string } = {},
+): Promise<{ entry: FoodEntry }> {
+  return request<{ entry: FoodEntry }>(
+    '/api/meals/log',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        meal_id: id,
+        meal_type: opts.mealType,
+        clientNow: opts.clientNow,
+      }),
+    },
+    'logMeal',
+  )
+}
