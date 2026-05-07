@@ -15,7 +15,20 @@ export function PageHeader({ title, children, desktopHideTitle = true }: Props) 
 
   return (
     <>
-      <header className="safe-top border-b border-slate-800/60 bg-slate-950">
+      {/*
+        80% opacity + a small backdrop-blur for an iOS frosted-glass
+        feel (devnote #47). bg-slate-950/80 reads as "essentially
+        slate-950" so titles + filter chrome below don't compete with
+        anything bleeding through, but the lift gives the bar an iOS
+        feel — particularly noticeable in the status-bar zone above
+        the header content (apple-mobile-web-app-status-bar-style is
+        black-translucent so the system clock + icons render over our
+        header bg). DevNoteModal is rendered as a SIBLING of the
+        header in this fragment, not a descendant, so the backdrop-
+        filter here doesn't create a containing-block constraint for
+        the modal.
+      */}
+      <header className="safe-top border-b border-slate-800/60 bg-slate-950/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 md:px-6">
           <h1
             className={`text-base font-semibold tracking-tight text-slate-100 ${
