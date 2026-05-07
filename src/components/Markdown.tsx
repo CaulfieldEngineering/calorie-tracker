@@ -1,0 +1,54 @@
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+
+/**
+ * Single shared Markdown renderer. The Diary entry detail modal and the
+ * chat assistant bubbles both render markdown with the same dark-theme
+ * styling — keeping them in one place avoids visual drift and ensures
+ * any future tweaks (heading sizes, code-block treatment) land in
+ * exactly one component.
+ */
+export function Markdown({ text }: { text: string }) {
+  return (
+    <div className="markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          p: ({ children }) => <p className="my-1 first:mt-0 last:mb-0">{children}</p>,
+          ul: ({ children }) => <ul className="my-1 ml-4 list-disc">{children}</ul>,
+          ol: ({ children }) => <ol className="my-1 ml-4 list-decimal">{children}</ol>,
+          li: ({ children }) => <li className="my-0.5">{children}</li>,
+          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+          em: ({ children }) => <em className="italic">{children}</em>,
+          h1: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
+          h2: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
+          h3: ({ children }) => <h3 className="my-1 text-sm font-semibold">{children}</h3>,
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noreferrer" className="text-sky-400 underline">
+              {children}
+            </a>
+          ),
+          code: ({ children }) => (
+            <code className="rounded bg-slate-700 px-1 py-0.5 text-[0.85em]">{children}</code>
+          ),
+          pre: ({ children }) => (
+            <pre className="my-1 overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs">{children}</pre>
+          ),
+          hr: () => <hr className="my-2 border-slate-700" />,
+          blockquote: ({ children }) => (
+            <blockquote className="my-1 border-l-2 border-slate-600 pl-2 text-slate-300">
+              {children}
+            </blockquote>
+          ),
+          table: ({ children }) => <table className="my-1 border-collapse text-xs">{children}</table>,
+          th: ({ children }) => (
+            <th className="border border-slate-700 px-2 py-1 text-left">{children}</th>
+          ),
+          td: ({ children }) => <td className="border border-slate-700 px-2 py-1">{children}</td>,
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  )
+}

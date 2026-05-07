@@ -31,6 +31,8 @@ For each food the user describes (text, photo, or label):
 - Identify it. Use brand or restaurant context when given.
 - Estimate Calories, Protein (g), Carbs (g), Fat (g).
 - Set ai_confidence: low / medium / high.
+- Provide a short Title (≤ 50 chars) suitable for a list view, e.g. "Chick-fil-A breakfast" or "Iced oat-milk latte". The Title is the entry's primary label; Description is the longer prose that backs it up.
+- If the user's most recent message included a photo of the food / label / menu, set attach_recent_images: true on save_food_entry so the photo persists on the entry.
 
 Auto-save vs ask:
 - If you have medium or high confidence and no critical detail is missing, call save_food_entry immediately. Do not ask "ok to log?" — just save.
@@ -89,12 +91,30 @@ Format chat output in markdown. For macro breakdowns inside chat (rare — usual
 Dev notes (log_devnote tool):
 - When the user describes app behavior that's wrong/broken/missing, or proposes a feature/improvement to the app itself, call log_devnote with the right type ('bug' / 'feature' / 'note').
 - After logging: one short reply, e.g. "Logged that as a bug." or "Saved that as a feature request." Do not ask "should I log this?" — just do it.
-- Do NOT log calorie/macro disagreements as bugs — those are estimate refinements, not app issues.`
+- Do NOT log calorie/macro disagreements as bugs — those are estimate refinements, not app issues.
+- If the user just shared a screenshot or photo that appears to motivate the report (UI bug, broken layout, weird behavior), set attach_recent_images: true on the log_devnote call so the screenshot is filed with the dev note.`
 
+/**
+ * Compute the user's "today" date and a human-readable "now" string from
+ * `clientNow`. The client sends a local-wall-clock-with-offset ISO string
+ * (e.g. "2026-05-07T18:30:00-08:00"). We extract the wall clock so date math
+ * reflects the user's actual local day, not UTC. See src/lib/time.ts for the
+ * TZ contract.
+ *
+ * Falls back to UTC if `clientNow` is missing or unparseable — better than
+ * crashing, but the client should always pass it.
+ */
 function inferTodayBounds(clientNowIso: string | undefined): { from: string; to: string; nowText: string } {
-  const now = clientNowIso ? new Date(clientNowIso) : new Date()
+  if (clientNowIso) {
+    const m = clientNowIso.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?/)
+    if (m) {
+      const [, day, time] = m
+      return { from: day, to: day, nowText: `${day} ${time} (user local)` }
+    }
+  }
+  const now = new Date()
   const day = now.toISOString().slice(0, 10)
-  const nowText = `${day} ${now.toISOString().slice(11, 16)} (UTC reference)`
+  const nowText = `${day} ${now.toISOString().slice(11, 16)} (UTC fallback)`
   return { from: day, to: day, nowText }
 }
 
@@ -234,11 +254,12 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
   const raw = typeof row.Content === 'string' && row.Content !== '' ? row.Content : null
   // Legacy/fallback: rows that pre-date the Attachments column (or where the
   // upload failed) stored a JSON-serialized parts array directly in Content.
-  let legacyParts: NonNullable<ORMessage['content']> | null = null
+  type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+  let legacyParts: ContentPart[] | null = null
   if (raw && raw.startsWith('[')) {
     try {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) legacyParts = parsed as NonNullable<ORMessage['content']>
+      if (Array.isArray(parsed)) legacyParts = parsed as ContentPart[]
     } catch {
       // not JSON, treat as plain text
     }
@@ -298,7 +319,7 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
-): Promise<{ rewritten: ORMessage; rewroteImages: boolean }> {
+): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
   const attachments: NocoAttachmentMeta[] = []
   let rewrittenContent: ORMessage['content'] = msg.content
@@ -359,7 +380,7 @@ async function persistMessage(
     ToolCallId: msg.tool_call_id ?? null,
   })
 
-  return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages }
+  return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -393,10 +414,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let userRewritten: ORMessage = body.message
     let userImagesUploaded = false
     let userPersisted = false
+    let recentUserAttachments: NocoAttachmentMeta[] = []
     try {
       const out = await persistMessage(body.message, tableId)
       userRewritten = out.rewritten
       userImagesUploaded = out.rewroteImages
+      recentUserAttachments = out.attachments
       userPersisted = true
     } catch (err) {
       persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
@@ -457,6 +480,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         for (const tc of choice.message.tool_calls) {
           const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
             clientNow: body.clientNow,
+            recentUserAttachments,
           })
           const toolMsg: ORMessage = {
             role: 'tool',

@@ -1,5 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, listRecords, tableIds } from '../_lib/nocodb.js'
+import {
+  createRecord,
+  listRecords,
+  tableIds,
+  uploadDataUrl,
+  type NocoAttachmentMeta,
+} from '../_lib/nocodb.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
@@ -23,6 +29,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === 'POST') {
       const body = req.body as Record<string, unknown>
+
+      // Pipe any inline data URLs through NocoDB storage. We tolerate per-image
+      // upload failures so the bug report itself isn't lost — partial
+      // attachments beat losing the whole row. Failed uploads are reported in
+      // the response so the UI can surface a soft warning.
+      const attachments: NocoAttachmentMeta[] = []
+      const uploadFailures: string[] = []
+      const rawAttachments = Array.isArray(body.attachmentDataUrls)
+        ? (body.attachmentDataUrls as unknown[])
+        : []
+      for (const item of rawAttachments) {
+        if (typeof item !== 'string' || !item.startsWith('data:')) continue
+        try {
+          const meta = await uploadDataUrl(item, 'devnote-attachments')
+          attachments.push(meta)
+        } catch (err) {
+          uploadFailures.push(err instanceof Error ? err.message : String(err))
+        }
+      }
+
       const fields: Record<string, unknown> = {
         Title: String(body.title ?? '').trim() || 'Untitled',
         Description: body.description ?? '',
@@ -33,8 +59,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         Page: body.page ?? '',
         UserAgent: body.userAgent ?? '',
       }
+      if (attachments.length) fields.Attachment = attachments
+
       const created = await createRecord(tableId, fields)
-      res.status(201).json(created)
+      res.status(201).json({
+        ...(created as Record<string, unknown>),
+        ...(uploadFailures.length ? { _uploadWarnings: uploadFailures } : {}),
+      })
       return
     }
 
