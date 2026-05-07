@@ -1,6 +1,8 @@
 import { useState, type ComponentType } from 'react'
 import { Bug, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Lightbulb, Pencil, Trash2 } from 'lucide-react'
 import type { Citation, DevNote, FoodEntry, ToolResult } from '../lib/types'
+import { deriveEntryTitle } from '../lib/types'
+import { Markdown } from './Markdown'
 
 interface ActionStyle {
   label: string
@@ -98,13 +100,11 @@ export function EventCard({ toolName, result }: Props) {
           )}
         </span>
       </div>
-      <div
-        className={`mt-1 text-sm ${
-          action === 'deleted' ? 'text-slate-500 line-through' : 'text-slate-100'
-        }`}
-      >
-        {entry.Description}
-      </div>
+      {/* Title prominent (devnote #49); Description rendered as markdown
+          below when it carries info beyond the Title. Same pattern the
+          Diary day-row + EntryDetailModal use, so the chat card stays
+          visually consistent with the rest of the app. */}
+      <EntryTitleAndDescription entry={entry} action={action} />
       <div className="mt-0.5 text-[11px] text-slate-500">
         P {Math.round(entry.Protein_g ?? 0)}g · C {Math.round(entry.Carbs_g ?? 0)}g · F{' '}
         {Math.round(entry.Fat_g ?? 0)}g
@@ -112,6 +112,47 @@ export function EventCard({ toolName, result }: Props) {
       </div>
       {citations.length > 0 && action !== 'deleted' && <CitationsDisclosure citations={citations} />}
     </div>
+  )
+}
+
+/**
+ * Render the entry's Title prominently and Description as markdown
+ * below it (only when Description carries additional info beyond the
+ * Title). Keeps the chat-bubble card visually parallel with Diary's
+ * day-row + EntryDetailModal — devnote #49.
+ */
+function EntryTitleAndDescription({
+  entry,
+  action,
+}: {
+  entry: FoodEntry
+  // Listed/devnote actions don't render through this helper — the only
+  // food-entry actions that reach it are these three.
+  action: ToolResult['action']
+}) {
+  const title = deriveEntryTitle(entry)
+  const desc = (entry.Description ?? '').trim()
+  const showDesc = desc.length > 0 && desc !== title.trim()
+  const struck = action === 'deleted'
+  return (
+    <>
+      <div
+        className={`mt-1 text-sm font-medium ${
+          struck ? 'text-slate-500 line-through' : 'text-slate-100'
+        }`}
+      >
+        {title}
+      </div>
+      {showDesc && (
+        <div
+          className={`mt-1 text-[12px] ${
+            struck ? 'text-slate-600 line-through' : 'text-slate-300'
+          }`}
+        >
+          <Markdown text={desc} />
+        </div>
+      )}
+    </>
   )
 }
 

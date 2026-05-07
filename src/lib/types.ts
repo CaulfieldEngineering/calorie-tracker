@@ -76,17 +76,83 @@ export interface FoodEntry {
 }
 
 /** Derive a short list-view label from Description when Title is empty.
- *  Behaviour: prefer the first sentence; cap at 60 chars on a word boundary. */
+ *  Behaviour: prefer the first sentence; cap at 60 chars on a word boundary,
+ *  then run through Title Case so the fallback matches the casing rule
+ *  applied to AI-generated titles (devnote #48). */
 export function deriveEntryTitle(entry: { Title?: string | null; Description?: string }): string {
   const t = (entry.Title ?? '').trim()
   if (t) return t
   const desc = (entry.Description ?? '').trim()
   if (!desc) return 'Untitled'
   const firstSentence = desc.split(/(?<=[.!?])\s/)[0] ?? desc
-  if (firstSentence.length <= 60) return firstSentence
-  const trimmed = firstSentence.slice(0, 60)
-  const lastSpace = trimmed.lastIndexOf(' ')
-  return (lastSpace > 24 ? trimmed.slice(0, lastSpace) : trimmed) + '…'
+  let candidate: string
+  if (firstSentence.length <= 60) {
+    candidate = firstSentence
+  } else {
+    const trimmed = firstSentence.slice(0, 60)
+    const lastSpace = trimmed.lastIndexOf(' ')
+    candidate = (lastSpace > 24 ? trimmed.slice(0, lastSpace) : trimmed) + '…'
+  }
+  return toTitleCase(candidate)
+}
+
+/** Words that stay lowercase in AP-style title case unless they're the
+ *  first or last word. */
+const TITLE_CASE_LOWERCASE_WORDS = new Set([
+  'a', 'an', 'the',
+  'and', 'as', 'but', 'or', 'nor', 'so', 'yet',
+  'at', 'by', 'for', 'in', 'of', 'on', 'per', 'to', 'up', 'via', 'with',
+  'from', 'into', 'onto', 'over', 'than',
+])
+
+/**
+ * AP-style title case for food-entry titles (devnote #48).
+ *
+ * Rules:
+ *  - Capitalize the first letter of the first and last word.
+ *  - Capitalize every other word EXCEPT short articles / prepositions /
+ *    conjunctions (the lowercase set above).
+ *  - Preserve internal casing of multi-cap brand names ("Uber Eats",
+ *    "iPhone", "McDonald's") — if a word already has uppercase letters
+ *    past index 0 we leave it alone.
+ *  - Preserve content inside parentheses verbatim — that's where foreign-
+ *    language clarifiers live ("(Burrito de pollo)") and we shouldn't
+ *    Title-Case those.
+ */
+export function toTitleCase(input: string): string {
+  if (!input) return input
+  const tokens: string[] = []
+  // Tokenize so we can handle parenthetical groups as opaque blocks.
+  const re = /(\([^)]*\))|(\s+)|([^\s()]+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(input)) !== null) tokens.push(m[0])
+  // Identify first/last "word" token (not whitespace, not paren group).
+  const wordIdx = tokens
+    .map((t, i) => (/^\s+$|^\(/.test(t) ? -1 : i))
+    .filter((i) => i >= 0)
+  const first = wordIdx[0]
+  const last = wordIdx[wordIdx.length - 1]
+  return tokens
+    .map((tok, i) => {
+      if (/^\s+$/.test(tok)) return tok
+      if (/^\(/.test(tok)) return tok
+      const lower = tok.toLowerCase()
+      const hasInternalUpper = /[A-Z]/.test(tok.slice(1))
+      // Don't touch tokens with internal uppercase (brand-cased names).
+      if (hasInternalUpper) return tok
+      const isFirstOrLast = i === first || i === last
+      if (!isFirstOrLast && TITLE_CASE_LOWERCASE_WORDS.has(lower)) return lower
+      // Find first letter and capitalize it (handles a leading apostrophe
+      // or quote — not common for food but cheap to support).
+      const firstLetter = tok.search(/[a-zA-Z]/)
+      if (firstLetter < 0) return tok
+      return (
+        tok.slice(0, firstLetter) +
+        tok[firstLetter].toUpperCase() +
+        tok.slice(firstLetter + 1).toLowerCase()
+      )
+    })
+    .join('')
 }
 
 export interface NocoAttachment {
