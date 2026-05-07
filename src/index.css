@@ -1,15 +1,19 @@
 @import "tailwindcss";
 
 /*
- * 100dvh tracks the dynamic viewport so iOS Safari's collapsing/expanding
- * URL bar doesn't leave the layout floating mid-screen. We pin all three
- * elements to the same height AND lock body overflow so the only scrollers
- * are explicit `overflow-y-auto` regions inside the app — nothing else can
- * accidentally open up gaps below the fold (regression of bug #18).
+ * Layout height is JS-driven via --app-h (set from window.innerHeight in
+ * src/lib/viewport.ts). 100dvh on iOS PWA standalone is unreliable — it
+ * can return the full physical screen height while the actually-visible
+ * viewport is smaller, leaving an empty band below the bottom nav (the
+ * second-occurrence regression of bug #18). innerHeight matches the
+ * visible viewport consistently. The 100dvh fallback covers the brief
+ * window before the JS sync runs and any non-browser environments
+ * (SSR-like, tests).
  */
 html, body, #root {
-  height: 100%;            /* legacy fallback */
-  height: 100dvh;          /* dynamic viewport */
+  height: 100%;                     /* legacy fallback */
+  height: 100dvh;                   /* dynamic viewport fallback */
+  height: var(--app-h, 100dvh);     /* JS-pinned actual viewport */
   background-color: #0f172a;
   color: #f8fafc;
   -webkit-font-smoothing: antialiased;

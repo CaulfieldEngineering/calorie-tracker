@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type {
   ChatContentPart,
   ChatHistoryRow,
@@ -15,6 +13,8 @@ import { localIsoNow } from '../lib/time'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
+import { ImageLightbox } from '../components/ImageLightbox'
+import { Markdown } from '../components/Markdown'
 import { PageHeader } from '../components/PageHeader'
 
 function uid() {
@@ -34,13 +34,24 @@ interface ChatCache {
   messages: ChatMessage[]
 }
 
+/**
+ * Replace ALL image URLs with a placeholder before caching to localStorage.
+ *
+ * data: URLs were already swapped here (otherwise the cache balloons), but
+ * hosted signedUrls also need to go: NocoDB Cloud bakes a presigned S3 URL
+ * into the row at upload time and our test confirmed it does NOT regenerate
+ * on read for our chat-history rows. The presign expires after ~2h, so a
+ * cached signedUrl is guaranteed to render as a broken image on a
+ * later visit (devnote bug #33). Server fetch on chat mount re-supplies
+ * the URL fresh.
+ */
 function stripImagesForCache(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => {
     if (!Array.isArray(m.content)) return m
     return {
       ...m,
       content: m.content.map((p) => {
-        if (p.type === 'image_url' && p.image_url.url.startsWith('data:')) {
+        if (p.type === 'image_url') {
           return { type: 'image_url' as const, image_url: { url: '__cached_image__' } }
         }
         return p
@@ -153,9 +164,11 @@ export function ChatPage() {
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
+  const scrollContentRef = useRef<HTMLDivElement>(null)
   /**
    * Tracks whether the user is "pinned" to the bottom of the conversation.
    * iMessage-style behavior: if you're already at (or near) the bottom, new
@@ -264,6 +277,31 @@ export function ChatPage() {
       scrollToBottom('auto')
     }
   }, [messages, pending, scrollToBottom])
+
+  /**
+   * Follow late-arriving content height growth (devnote bug #31).
+   *
+   * Two distinct cases the layout effect above doesn't catch:
+   *   1. Server fetch lands AFTER the cache-driven first render. The new
+   *      messages re-render through the layout effect, but if any have
+   *      images, the <img> elements register a layout slot before the
+   *      bytes finish decoding — scrollHeight grows AGAIN once they do.
+   *   2. The Markdown renderer can shift line wrapping mid-paint as fonts
+   *      finish loading.
+   *
+   * A ResizeObserver on the inner content node catches both: any time the
+   * inner height changes, we re-pin to the bottom if the user hasn't
+   * scrolled away.
+   */
+  useEffect(() => {
+    const inner = scrollContentRef.current
+    if (!inner || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current) scrollToBottom('auto')
+    })
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [scrollToBottom])
 
   /**
    * Track the iOS soft-keyboard via visualViewport so the message list and
@@ -457,7 +495,7 @@ export function ChatPage() {
         aria-relevant="additions"
         aria-label="Conversation"
       >
-        <div className="mx-auto flex max-w-3xl flex-col gap-4">
+        <div ref={scrollContentRef} className="mx-auto flex max-w-3xl flex-col gap-4">
           {items.map((it) =>
             it.kind === 'divider' ? (
               <div
@@ -467,7 +505,12 @@ export function ChatPage() {
                 {it.label}
               </div>
             ) : (
-              <ChatItem key={it.key} message={it.message} toolResults={toolResults} />
+              <ChatItem
+                key={it.key}
+                message={it.message}
+                toolResults={toolResults}
+                onOpenImage={setLightboxSrc}
+              />
             ),
           )}
           {pending && (
@@ -546,6 +589,10 @@ export function ChatPage() {
           </div>
         </div>
       </form>
+
+      {lightboxSrc && (
+        <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      )}
     </div>
   )
 }
@@ -553,9 +600,11 @@ export function ChatPage() {
 function ChatItem({
   message,
   toolResults,
+  onOpenImage,
 }: {
   message: ChatMessage
   toolResults: Map<string, ToolResult>
+  onOpenImage: (src: string) => void
 }) {
   if (message.role === 'tool') return null
 
@@ -583,7 +632,7 @@ function ChatItem({
           className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100"
           title={tooltip}
         >
-          <MessageBody content={message.content} role="user" />
+          <MessageBody content={message.content} role="user" onOpenImage={onOpenImage} />
         </div>
       </div>
     )
@@ -597,7 +646,7 @@ function ChatItem({
           className="max-w-[85%] text-sm leading-relaxed text-slate-200"
           title={tooltip}
         >
-          <MessageBody content={message.content} role="assistant" />
+          <MessageBody content={message.content} role="assistant" onOpenImage={onOpenImage} />
         </div>
       )}
     </div>
@@ -655,9 +704,11 @@ function fullTimestamp(ms: number): string {
 function MessageBody({
   content,
   role,
+  onOpenImage,
 }: {
   content: ChatMessage['content']
   role: 'user' | 'assistant'
+  onOpenImage: (src: string) => void
 }) {
   if (content == null) return null
   if (typeof content === 'string') {
@@ -676,76 +727,57 @@ function MessageBody({
           ) : (
             <span key={i} className="whitespace-pre-wrap">{p.text}</span>
           )
-        ) : p.image_url.url === '__cached_image__' ? (
-          <div
-            key={i}
-            className="flex h-20 w-20 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
-          >
-            photo
-          </div>
         ) : (
-          <a
-            key={i}
-            href={p.image_url.url}
-            target="_blank"
-            rel="noreferrer"
-            className="block h-28 w-28 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
-            title="Open full size"
-          >
-            <img
-              src={p.image_url.url}
-              alt=""
-              loading="lazy"
-              className="h-full w-full object-cover"
-            />
-          </a>
+          <ChatImage key={i} url={p.image_url.url} onOpenImage={onOpenImage} />
         ),
       )}
     </div>
   )
 }
 
-function Markdown({ text }: { text: string }) {
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          p: ({ children }) => <p className="my-1 first:mt-0 last:mb-0">{children}</p>,
-          ul: ({ children }) => <ul className="my-1 ml-4 list-disc">{children}</ul>,
-          ol: ({ children }) => <ol className="my-1 ml-4 list-decimal">{children}</ol>,
-          li: ({ children }) => <li className="my-0.5">{children}</li>,
-          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-          em: ({ children }) => <em className="italic">{children}</em>,
-          h1: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
-          h2: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
-          h3: ({ children }) => <h3 className="my-1 text-sm font-semibold">{children}</h3>,
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noreferrer" className="text-sky-400 underline">
-              {children}
-            </a>
-          ),
-          code: ({ children }) => (
-            <code className="rounded bg-slate-700 px-1 py-0.5 text-[0.85em]">{children}</code>
-          ),
-          pre: ({ children }) => (
-            <pre className="my-1 overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs">{children}</pre>
-          ),
-          hr: () => <hr className="my-2 border-slate-700" />,
-          blockquote: ({ children }) => (
-            <blockquote className="my-1 border-l-2 border-slate-600 pl-2 text-slate-300">
-              {children}
-            </blockquote>
-          ),
-          table: ({ children }) => <table className="my-1 border-collapse text-xs">{children}</table>,
-          th: ({ children }) => (
-            <th className="border border-slate-700 px-2 py-1 text-left">{children}</th>
-          ),
-          td: ({ children }) => <td className="border border-slate-700 px-2 py-1">{children}</td>,
-        }}
+/**
+ * Single chat image. Renders a button-wrapped thumbnail that opens the
+ * lightbox; falls back to a "photo" placeholder for cached/expired URLs.
+ *
+ * The onError handler turns a broken image (typically an expired NocoDB
+ * presigned URL — devnote bug #33) into the placeholder so the user
+ * never sees a blank img frame. Without this, expired signedUrls left
+ * the chat with mystery black squares.
+ */
+function ChatImage({
+  url,
+  onOpenImage,
+}: {
+  url: string
+  onOpenImage: (src: string) => void
+}) {
+  const [broken, setBroken] = useState(false)
+  const isPlaceholder = url === '__cached_image__' || broken
+  if (isPlaceholder) {
+    return (
+      <div
+        className="flex h-20 w-20 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
+        aria-label={broken ? 'Image unavailable' : 'Photo placeholder'}
       >
-        {text}
-      </ReactMarkdown>
-    </div>
+        {broken ? 'unavailable' : 'photo'}
+      </div>
+    )
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenImage(url)}
+      aria-label="Open image"
+      className="block h-28 w-28 overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
+    >
+      <img
+        src={url}
+        alt=""
+        loading="lazy"
+        onError={() => setBroken(true)}
+        className="h-full w-full object-cover"
+      />
+    </button>
   )
 }
+
