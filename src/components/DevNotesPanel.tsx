@@ -17,7 +17,15 @@ const SEV_COLOR: Record<string, string> = {
   low: 'text-slate-500',
 }
 
-export function DevNotesPanel() {
+/**
+ * Dev-notes list with filter + copy-as-markdown + per-row actions.
+ *
+ * `bare` drops the outer card wrapper and section heading, for use
+ * inside another container that already provides chrome (devnote #53 —
+ * the panel now lives inside a modal in Settings, so the modal's
+ * header takes over labeling and the section/card framing is dropped).
+ */
+export function DevNotesPanel({ bare = false }: { bare?: boolean } = {}) {
   const [filter, setFilter] = useState<'open' | 'all'>('open')
   const [notes, setNotes] = useState<DevNote[]>([])
   const [loading, setLoading] = useState(false)
@@ -85,11 +93,20 @@ export function DevNotesPanel() {
     setTimeout(() => setCopyHint(null), 3000)
   }
 
+  // When `bare`, drop the outer card and the in-section heading — the
+  // surrounding container (DevNotesModal) provides those.
+  const Wrapper: 'section' | 'div' = bare ? 'div' : 'section'
+  const wrapperClass = bare
+    ? ''
+    : 'rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5'
+
   return (
-    <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-5">
+    <Wrapper className={wrapperClass}>
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold tracking-tight text-slate-100">Dev notes</h2>
-        <div className="flex items-center gap-1">
+        {!bare && (
+          <h2 className="text-sm font-semibold tracking-tight text-slate-100">Dev Notes</h2>
+        )}
+        <div className={`flex items-center gap-1 ${bare ? '' : ''}`}>
           {(['open', 'all'] as const).map((v) => (
             <button
               key={v}
@@ -222,7 +239,7 @@ export function DevNotesPanel() {
           )
         })}
       </ul>
-    </section>
+    </Wrapper>
   )
 }
 
