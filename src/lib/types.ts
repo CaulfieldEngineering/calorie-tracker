@@ -78,10 +78,13 @@ export interface FoodEntry {
 /** Derive a short list-view label from Description when Title is empty.
  *  Behaviour: prefer the first sentence; cap at 60 chars on a word boundary,
  *  then run through Title Case so the fallback matches the casing rule
- *  applied to AI-generated titles (devnote #48). */
+ *  applied to AI-generated titles (devnote #48).
+ *  Stored Titles also get run through toTitleCase at render time
+ *  (devnote #59) so legacy sentence-case rows displayed via cached
+ *  chat-tool snapshots benefit from the new style without re-saving. */
 export function deriveEntryTitle(entry: { Title?: string | null; Description?: string }): string {
   const t = (entry.Title ?? '').trim()
-  if (t) return t
+  if (t) return toTitleCase(t)
   const desc = (entry.Description ?? '').trim()
   if (!desc) return 'Untitled'
   const firstSentence = desc.split(/(?<=[.!?])\s/)[0] ?? desc
