@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
-import { deleteEntry, listEntries } from '../lib/api'
+import { deleteEntry, listEntries, recordManualDeletionEvent } from '../lib/api'
 import { loadSettings } from '../lib/settings'
 import { queueDeletion } from '../lib/deletion-queue'
 import { PageHeader } from '../components/PageHeader'
@@ -252,6 +252,15 @@ export function DiaryPage() {
       setEntries((cur) => cur.filter((e) => e.Id !== entry.Id))
       // If the detail modal is open on this entry, close it.
       setDetailEntry((cur) => (cur && cur.Id === entry.Id ? null : cur))
+      // Persist a synthetic chat event so the same EventCard the AI
+      // produces renders for this manual delete next time the user
+      // opens Chat (devnote #66). Best-effort: a failure here doesn't
+      // roll the delete back. The deletion-queue [USER ACTION CONTEXT]
+      // (#62) is still the channel that informs the AI about manual
+      // deletes; this endpoint is purely a UI-mirror artifact.
+      void recordManualDeletionEvent(entry).catch((err) => {
+        console.warn('manual-delete chat event failed:', err)
+      })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }

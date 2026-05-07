@@ -191,6 +191,25 @@ export async function deleteEntry(id: number): Promise<void> {
   await request<void>(`/api/nocodb/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
 }
 
+/**
+ * Persist a synthetic chat event for a UI-driven action so it renders
+ * as an EventCard alongside AI-driven actions (devnote #66). Currently
+ * supports `manual_delete`. The endpoint writes assistant + tool rows
+ * to ChatHistory but does NOT trigger the LLM — it's a pure database
+ * write. The next chat fetch surfaces the new card.
+ */
+export async function recordManualDeletionEvent(entry: FoodEntry): Promise<void> {
+  await request<{ ok: boolean }>(
+    '/api/chat-event',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'manual_delete', entry }),
+    },
+    'recordManualDeletionEvent',
+  )
+}
+
 export async function listDevNotes(params: {
   status?: DevNote['Status']
   type?: DevNote['Type']
