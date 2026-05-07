@@ -142,9 +142,15 @@ export function DevNotesPanel() {
                 n.Status !== 'open' ? 'opacity-50' : ''
               }`}
             >
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start justify-between gap-2 sm:gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+                  {/*
+                    Meta line (devnote #39): flex-wrap + smaller gap so the
+                    Type · Severity · Source · Status pills fall onto a
+                    second line on narrow phones instead of crashing into
+                    the right-side action buttons.
+                  */}
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] uppercase tracking-wide text-slate-500">
                     <Icon size={12} strokeWidth={1.75} className="shrink-0" />
                     <span>{n.Type}</span>
                     <span className="text-slate-700">·</span>
@@ -158,7 +164,10 @@ export function DevNotesPanel() {
                       </>
                     )}
                   </div>
-                  <div className="mt-1 text-sm text-slate-100">{n.Title}</div>
+                  {/* break-words handles long title strings so they wrap
+                      cleanly inside the (flex-1) cell instead of being
+                      truncated by an upstream overflow:hidden. */}
+                  <div className="mt-1 break-words text-sm text-slate-100">{n.Title}</div>
                   {n.Description && (
                     <div className="mt-1.5 whitespace-pre-wrap text-xs text-slate-400">
                       {n.Description}

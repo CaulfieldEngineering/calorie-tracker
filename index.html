@@ -7,7 +7,11 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Calories" />
-    <meta name="theme-color" content="#0f172a" />
+    <!-- Match the body / nav / app bg color (slate-950). iOS PWA paints the
+         status bar and home-indicator safe-area with this color. Any drift
+         between this and the in-app bg shows up as a visible band — see
+         devnote #18. Keep in sync with --app-bg in src/index.css. -->
+    <meta name="theme-color" content="#020617" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Calorie Tracker</title>
   </head>
