@@ -47,29 +47,33 @@ export function DesktopNav() {
 }
 
 export function MobileNav() {
-  // Bottom nav, flush variant (devnote #18, fifth pass — per Joe's
-  // explicit instruction).
+  // Bottom nav, fixed-to-viewport variant (devnote #18, sixth pass).
   //
-  // We DELIBERATELY do not honour env(safe-area-inset-bottom) here. The
-  // button row sits at the very bottom of the visible viewport; the iOS
-  // home-indicator pill floats over the nav's bg (iOS handles tap-through
-  // so the gesture isn't impaired). This matches the visual density Joe
-  // wanted after iterating through three previous safe-area variants.
-  // Inner ul keeps a small fixed bottom pad for breathing room — no
-  // env() math.
+  // Earlier passes treated the nav as a flex child of the App shell; that
+  // shell is bound by `height: 100dvh`, which on iOS PWA standalone
+  // EXCLUDES safe-area-inset-bottom — leaving ~34px of unreachable space
+  // between the nav and the actual screen bottom. No amount of internal
+  // padding tweaking on the nav can reach past that boundary.
+  //
+  // Position-fixed against the layout viewport DOES reach the full screen
+  // (with viewport-fit=cover), so the nav now floats anchored to
+  // bottom: 0 of the layout viewport — actually flush with the screen
+  // edge. Ancestor `<main>` reserves the corresponding height (`pb-14
+  // md:pb-0` in App.tsx) so page content stays above the nav.
+  //
+  // NavLinks use justify-end + pb-2 so the icons sit ~8px above the
+  // screen bottom — Joe wanted the buttons as flush as possible without
+  // crossing into the home-indicator pill.
   return (
-    <nav
-      className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden"
-      style={{ paddingBottom: 0 }}
-    >
-      <ul className="grid h-14 grid-cols-3 pb-1">
+    <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/60 bg-slate-950 md:hidden">
+      <ul className="grid h-14 grid-cols-3">
         {TABS.map(({ to, label, Icon }) => (
           <li key={to}>
             <NavLink
               to={to}
               end={to === '/'}
               className={({ isActive }) =>
-                `flex h-full flex-col items-center justify-center gap-0.5 text-[11px] ${
+                `flex h-full flex-col items-center justify-end gap-0.5 pb-2 text-[11px] ${
                   isActive ? 'text-slate-100' : 'text-slate-500'
                 }`
               }
