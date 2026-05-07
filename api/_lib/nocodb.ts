@@ -112,6 +112,7 @@ export const tableIds = {
   foodEntries: () => env('NOCODB_TABLEID_FOODENTRIES'),
   chatHistory: () => env('NOCODB_TABLEID_CHATHISTORY'),
   devNotes: () => env('NOCODB_TABLEID_DEVNOTES'),
+  meals: () => env('NOCODB_TABLEID_MEALS'),
 }
 
 /** NocoDB attachment metadata — exactly what comes back from the upload endpoint
