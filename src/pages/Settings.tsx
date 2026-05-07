@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
+import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
-import { DevNotesPanel } from '../components/DevNotesPanel'
+import { DevNotesModal } from '../components/DevNotesModal'
 
 const REASONING_PRESETS = [
   'anthropic/claude-sonnet-4.6',
@@ -20,10 +21,29 @@ const VISION_PRESETS = [
 
 export function SettingsPage() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings())
+  const [devNotesOpen, setDevNotesOpen] = useState(false)
+  const [openNoteCount, setOpenNoteCount] = useState<number | null>(null)
 
   useEffect(() => {
     saveSettings(settings)
   }, [settings])
+
+  // Pre-fetch the open-notes count for the button badge (devnote #53).
+  // Refetched after the modal closes so the badge stays accurate after
+  // the user closes / reopens / fixes notes inside the modal.
+  useEffect(() => {
+    let cancelled = false
+    listDevNotes({ status: 'open' })
+      .then((rows) => {
+        if (!cancelled) setOpenNoteCount(rows.length)
+      })
+      .catch(() => {
+        // Soft fail — no badge shown if the count call fails.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [devNotesOpen])
 
   function update<K extends keyof UserSettings>(key: K, value: UserSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
@@ -38,27 +58,29 @@ export function SettingsPage() {
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <h2 className="text-sm font-semibold tracking-tight text-slate-100">AI</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Leave blank for the server default. Paste any{' '}
+              Pick a model from the list, or leave on Server default. Custom OpenRouter
+              models (anything not in the list) can be set via developer tooling. Browse
+              available models at{' '}
               <a
                 href="https://openrouter.ai/models"
                 target="_blank"
                 rel="noreferrer"
                 className="text-slate-300 underline decoration-slate-700 hover:decoration-slate-500"
               >
-                OpenRouter model id
+                openrouter.ai/models
               </a>
               .
             </p>
 
-            <div className="mt-4 grid gap-5 text-sm">
+            <div className="mt-4 grid gap-4 text-sm">
               <ModelField
-                label="Reasoning model"
+                label="Reasoning Model"
                 value={settings.reasoningModel}
                 presets={REASONING_PRESETS}
                 onChange={(v) => update('reasoningModel', v)}
               />
               <ModelField
-                label="Vision model"
+                label="Vision Model"
                 value={settings.visionModel}
                 presets={VISION_PRESETS}
                 onChange={(v) => update('visionModel', v)}
@@ -67,7 +89,7 @@ export function SettingsPage() {
           </section>
 
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Daily targets</h2>
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Daily Targets</h2>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
               <NumberField
                 label="Calories"
@@ -82,13 +104,38 @@ export function SettingsPage() {
             </div>
           </section>
 
-          <DevNotesPanel />
+          {/*
+            Dev Notes was an inline section with a filter, copy-as-md
+            button, and the full list of notes — too much chrome on a
+            settings page. It's now behind this row trigger; tap to open
+            the centered DevNotesModal (devnote #53). Optional badge
+            shows the open-note count once it's loaded.
+          */}
+          <button
+            type="button"
+            onClick={() => setDevNotesOpen(true)}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/60 sm:p-5"
+          >
+            <span className="flex items-center gap-2">
+              <span className="text-sm font-semibold tracking-tight text-slate-100">
+                Dev Notes
+              </span>
+              {openNoteCount != null && openNoteCount > 0 && (
+                <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-300">
+                  {openNoteCount}
+                </span>
+              )}
+            </span>
+            <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
+          </button>
 
           <p className="text-center text-[11px] text-slate-600">Saved automatically on this device.</p>
 
           <BuildInfo />
         </div>
       </div>
+
+      {devNotesOpen && <DevNotesModal onClose={() => setDevNotesOpen(false)} />}
     </div>
   )
 }
@@ -277,6 +324,14 @@ function getNyOffsetMinutes(d: Date): number {
   }
 }
 
+/**
+ * Model selector — native <select> dropdown (devnote #52, replaces the
+ * earlier chip-cluster picker that bloated Settings). Empty string =
+ * Server default. If the saved value isn't in the preset list (e.g. a
+ * custom OpenRouter id set via dev tooling), it's still rendered as a
+ * preserved option at the top of the list so the user doesn't lose
+ * their setting just by visiting Settings.
+ */
 function ModelField({
   label,
   value,
@@ -288,35 +343,41 @@ function ModelField({
   presets: string[]
   onChange: (v: string) => void
 }) {
+  const id = `model-${label.replace(/\s+/g, '-').toLowerCase()}`
+  const isCustom = value !== '' && !presets.includes(value)
   return (
-    <div className="grid min-w-0 gap-2">
-      <label className="grid min-w-0 gap-1.5">
-        <span className="text-[11px] uppercase tracking-wide text-slate-500">{label}</span>
-        <input
+    <div className="grid min-w-0 gap-1.5">
+      <label
+        htmlFor={id}
+        className="text-[11px] uppercase tracking-wide text-slate-500"
+      >
+        {label}
+      </label>
+      <div className="relative">
+        <select
+          id={id}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="server default"
-          // w-full + min-w-0 keeps the input from blowing past the grid
-          // cell on narrow viewports (devnote #39). Without these, native
-          // input default-width wins.
-          className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
+          // Custom dark-theme styling — `appearance: none` strips the
+          // native chevron so we render our own (the ChevronRight rotated
+          // 90° via the absolute child below). pr-9 reserves room for it.
+          className="w-full appearance-none rounded-md border border-slate-700 bg-slate-900 px-3 py-2 pr-9 text-sm text-slate-100 focus:border-slate-500 focus:outline-none"
+        >
+          <option value="">Server default</option>
+          {isCustom && <option value={value}>{value} (custom)</option>}
+          {presets.map((p) => (
+            <option key={p} value={p}>
+              {p.split('/')[1] ?? p}
+            </option>
+          ))}
+        </select>
+        {/* Custom chevron — pointer-events-none so clicks pass through. */}
+        <ChevronRight
+          size={14}
+          strokeWidth={1.75}
+          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rotate-90 text-slate-500"
+          aria-hidden="true"
         />
-      </label>
-      <div className="flex flex-wrap gap-1.5">
-        {presets.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => onChange(p)}
-            className={`rounded-md border px-2.5 py-1 text-[11px] transition-colors ${
-              value === p
-                ? 'border-slate-600 bg-slate-800 text-slate-100'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-            }`}
-          >
-            {p.split('/')[1] ?? p}
-          </button>
-        ))}
       </div>
     </div>
   )
