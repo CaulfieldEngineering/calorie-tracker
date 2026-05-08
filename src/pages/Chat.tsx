@@ -16,7 +16,7 @@ import {
   formatDeletionsForPrompt,
   peekDeletions,
 } from '../lib/deletion-queue'
-import { setComposerFocused } from '../lib/composer-focus'
+import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '../lib/composer-focus'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -347,27 +347,38 @@ export function ChatPage() {
   }, [scrollToBottom])
 
   /**
-   * Track the iOS soft-keyboard via visualViewport so the composer stays
-   * above it (bug #19, refined in #61).
+   * Track the iOS soft-keyboard via visualViewport so the composer
+   * stays above it (#19, #61), and reliably reset to 0 when the
+   * keyboard goes away (#73).
    *
-   * Formula: `--kb-h = window.innerHeight - visualViewport.height`.
+   * Formula: `--kb-h = window.innerHeight - visualViewport.height` —
+   * captures the keyboard plus the iOS accessory bar (the prediction
+   * strip), which shrinks vv.height but doesn't change offsetTop.
    *
-   * The previous version subtracted `vv.offsetTop`, which was wrong for
-   * iOS PWAs in standalone mode under the new `position: fixed; inset: 0`
-   * shell — vv.offsetTop is normally 0 there, but iOS Safari's keyboard
-   * accessory bar (the prediction strip with autocorrect chips) is part
-   * of the chrome that shrinks `vv.height` without changing offsetTop.
-   * The accessory bar then ate the bottom ~45px of the composer (#61).
+   * Why focus-gated (#73): iOS sometimes settles vv.height a few dozen
+   * pixels short of innerHeight after the keyboard closes, leaving a
+   * residual that pads the composer with empty space above the nav.
+   * When the textarea isn't focused there's no keyboard for us to
+   * lift above — force kb-h=0. We also subscribe to focus changes so
+   * the reset happens immediately on blur, before the next vv event
+   * (some iOS versions don't fire a final vv.resize/scroll after blur).
    *
    * Listening to BOTH visualViewport.resize/scroll AND window.resize is
-   * required: iOS Safari fires `scroll` (not `resize`) on vv when the
-   * keyboard opens, while desktop browsers only fire window.resize.
+   * still required for the keyboard-up case: iOS Safari fires `scroll`
+   * (not `resize`) on vv when the keyboard opens; desktop browsers
+   * only fire window.resize.
    */
   useEffect(() => {
     const vv = window.visualViewport
     if (!vv) return
     const root = document.documentElement
     const update = () => {
+      // Composer not focused → no keyboard belongs to us. Force 0
+      // regardless of any vv residual (#73).
+      if (!getComposerFocused()) {
+        root.style.setProperty('--kb-h', '0px')
+        return
+      }
       const overlap = Math.max(0, window.innerHeight - vv.height)
       root.style.setProperty('--kb-h', `${Math.round(overlap)}px`)
       // Keep us pinned at the bottom while the keyboard animates in.
@@ -377,10 +388,14 @@ export function ChatPage() {
     vv.addEventListener('resize', update)
     vv.addEventListener('scroll', update)
     window.addEventListener('resize', update)
+    // Re-run on focus changes so a blur immediately resets kb-h
+    // even if iOS doesn't fire a closing vv event.
+    const unsubscribe = subscribeComposerFocus(update)
     return () => {
       vv.removeEventListener('resize', update)
       vv.removeEventListener('scroll', update)
       window.removeEventListener('resize', update)
+      unsubscribe()
       root.style.removeProperty('--kb-h')
     }
   }, [scrollToBottom])
