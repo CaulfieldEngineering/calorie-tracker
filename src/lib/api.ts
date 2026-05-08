@@ -1,4 +1,11 @@
-import type { ChatHistoryRow, ChatMessage, DevNote, FoodEntry, Meal } from './types'
+import type {
+  ChatHistoryRow,
+  ChatMessage,
+  DevNote,
+  FoodEntry,
+  Meal,
+  NocoAttachmentMeta,
+} from './types'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -22,6 +29,18 @@ export interface ChatRequest {
    * string / undefined skips injection.
    */
   userActionContext?: string
+  /**
+   * NocoDB attachment metadata for images that were uploaded SEPARATELY
+   * via /api/upload-images before this chat call (devnote #67). When
+   * present, the server uses these to populate the ChatHistory row's
+   * Attachments column directly — `message.content` carries hosted URLs
+   * (no `data:` URLs) so the chat-call payload stays small. Order
+   * matches the order images appear in the user message's content
+   * parts. Empty / undefined → server falls back to its legacy
+   * data-URL-upload path inside persistMessage (still works, just
+   * subject to Vercel's ~4.5 MB function-payload limit).
+   */
+  userMessageAttachments?: NocoAttachmentMeta[]
 }
 
 export interface ChatResponse {
@@ -189,6 +208,30 @@ export async function updateEntry(id: number, patch: Partial<FoodEntry>): Promis
 
 export async function deleteEntry(id: number): Promise<void> {
   await request<void>(`/api/nocodb/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
+}
+
+/**
+ * Upload a single image data URL to NocoDB storage, returning the
+ * resulting attachment metadata (devnote #67). Used by the chat compose
+ * flow to pre-upload images BEFORE calling /api/chat so the chat-call
+ * body never contains inline image bytes.
+ *
+ * Each call sends one image (~250 KB after compression), well under
+ * Vercel's ~4.5 MB function-payload limit. The endpoint deliberately
+ * accepts a single image per request — batching would put us right
+ * back at the limit we're trying to avoid.
+ */
+export async function uploadImage(dataUrl: string): Promise<NocoAttachmentMeta> {
+  const json = await request<{ attachment: NocoAttachmentMeta }>(
+    '/api/upload-images',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ image: dataUrl }),
+    },
+    'uploadImage',
+  )
+  return json.attachment
 }
 
 /**
