@@ -491,32 +491,62 @@ export function ChatPage() {
     setError(null)
 
     try {
-      // Pre-upload step (devnote #67). Each staged image goes through
-      // /api/upload-images one at a time so each request is small (~250
-      // KB) and clears Vercel's ~4.5 MB function-payload limit no
-      // matter how many photos the user attached. We then build the
-      // chat-call body with hosted URLs — the chat endpoint never
-      // sees inline image bytes. Sequential rather than parallel so
-      // we don't fan out a 11-photo upload across NocoDB's rate
-      // limiter all at once.
+      // Pre-upload step (devnotes #67, #72). Each staged image goes
+      // through /api/upload-images so each request stays well under
+      // Vercel's ~4.5 MB function-payload limit. We fan all uploads
+      // out in PARALLEL via Promise.allSettled so that:
+      //   1. A single failed upload doesn't abort the whole send —
+      //      we still ship the chat message with whatever DID upload
+      //      and surface a non-fatal warning ("X photos failed").
+      //   2. Multi-photo sends complete in roughly one upload's
+      //      latency instead of N — on iOS LTE the previous
+      //      sequential await chain took ~10s for 11 photos.
+      // Server's nocoFetch has retry-with-backoff for 429s so
+      // parallel bursts don't actually fail the rate limiter; they
+      // just add a few hundred ms to the slowest request.
+      const settled = await Promise.allSettled(
+        stagedNow.map((a) => uploadImage(a.dataUrl)),
+      )
       const userMessageAttachments: NocoAttachmentMeta[] = []
       const uploadedParts: ChatContentPart[] = []
       if (input.trim()) uploadedParts.push({ type: 'text', text: input.trim() })
-      for (const a of stagedNow) {
-        const meta = await uploadImage(a.dataUrl)
-        userMessageAttachments.push(meta)
-        const hostedUrl = meta.signedUrl ?? meta.url
-        if (hostedUrl) {
-          uploadedParts.push({ type: 'image_url', image_url: { url: hostedUrl } })
+      let uploadFailures = 0
+      for (const result of settled) {
+        if (result.status === 'fulfilled') {
+          const meta = result.value
+          userMessageAttachments.push(meta)
+          const hostedUrl = meta.signedUrl ?? meta.url
+          if (hostedUrl) {
+            uploadedParts.push({ type: 'image_url', image_url: { url: hostedUrl } })
+          }
+        } else {
+          uploadFailures += 1
+          console.warn('image upload failed:', result.reason)
         }
       }
+
+      // All-failed-and-no-text guard: nothing to send. Restore the
+      // staged set so the user can retry without re-attaching, drop
+      // the optimistic bubble, and surface a clear error.
+      if (uploadedParts.length === 0) {
+        setMessages((cur) => cur.filter((m) => m.id !== userMsg.id))
+        setStaged(stagedNow)
+        setError(
+          `${uploadFailures} photo${uploadFailures === 1 ? '' : 's'} failed to upload — try again.`,
+        )
+        setPending(false)
+        return
+      }
+
       const sentContent: ChatMessage['content'] =
         uploadedParts.length === 1 && uploadedParts[0].type === 'text'
           ? uploadedParts[0].text
           : uploadedParts
       // Swap the optimistic user message to hosted-URL form before the
       // chat call, so the on-screen bubble matches the wire payload
-      // and the data URLs can be GC'd.
+      // and the data URLs can be GC'd. Failed uploads disappear from
+      // the bubble at this point — the warning below tells the user
+      // the message went without them.
       setMessages((cur) =>
         cur.map((m) => (m.id === userMsg.id ? { ...m, content: sentContent } : m)),
       )
@@ -575,6 +605,13 @@ export function ChatPage() {
         setError(`AI failed: ${res.modelError} (your message was saved)`)
       } else if (res.persistError) {
         setError(`Some messages did not save: ${res.persistError}`)
+      } else if (uploadFailures > 0) {
+        // Non-fatal: chat call succeeded, message is in the log, just
+        // some photos didn't make it (#72). Worded so the user knows
+        // they don't need to retry the whole message.
+        setError(
+          `Sent without ${uploadFailures} photo${uploadFailures === 1 ? '' : 's'} that failed to upload.`,
+        )
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
