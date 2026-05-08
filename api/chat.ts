@@ -246,6 +246,30 @@ function buildSystemPrompt(
   return blocks.join('\n')
 }
 
+/**
+ * Extract just the TEXT portion of a user message, ignoring any
+ * `image_url` parts. Used to dedupe a freshly-persisted user row
+ * against `body.message` (devnote #69) — image URLs are not stable
+ * across the persist/read round-trip because NocoDB regenerates
+ * signedUrls on every fetch, so a stringify-equality check would
+ * always disagree for messages that contain photos. Text content
+ * is what the user actually typed and round-trips losslessly.
+ */
+function userTextContent(m: ORMessage): string {
+  if (m.role !== 'user' || m.content == null) return ''
+  if (typeof m.content === 'string') return m.content
+  if (Array.isArray(m.content)) {
+    return m.content
+      .filter(
+        (p): p is { type: 'text'; text: string } =>
+          p.type === 'text' && typeof p.text === 'string',
+      )
+      .map((p) => p.text)
+      .join('\n\n')
+  }
+  return ''
+}
+
 function lastAssistantText(messages: ORMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -526,6 +550,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return
     }
 
+    // Observability log for the image-payload pipeline (devnote #70).
+    // Post-#67 the client uploads images via /api/upload-images first
+    // and sends only hosted URLs in the chat body; dataUrlParts SHOULD
+    // always be 0. If it's non-zero in production, an old client
+    // bundle is still in use (SW didn't update) — the legacy data-URL
+    // fallback in persistMessage still handles it, but the request is
+    // subject to Vercel's ~4.5 MB body limit and may 413.
+    const userMsg = body.message
+    const imageParts = Array.isArray(userMsg.content)
+      ? userMsg.content.filter((p) => p.type === 'image_url').length
+      : 0
+    const dataUrlParts = Array.isArray(userMsg.content)
+      ? userMsg.content.filter(
+          (p) => p.type === 'image_url' && p.image_url.url.startsWith('data:'),
+        ).length
+      : 0
+    const preUploaded = body.userMessageAttachments?.length ?? 0
+    if (dataUrlParts > 0) {
+      console.warn(
+        `[chat] received ${dataUrlParts} inline data: URL(s) on user message — client should be using /api/upload-images first (#67). Falling back to server-side upload; subject to ~4.5 MB body cap.`,
+      )
+    }
+    console.log(
+      `[chat] images=${imageParts} preUploaded=${preUploaded} dataUrls=${dataUrlParts}`,
+    )
+
     const model =
       (typeof body.model === 'string' && body.model.trim()) ||
       'anthropic/claude-sonnet-4.6'
@@ -539,21 +589,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // call happens in step 3 below.
     let userRewritten: ORMessage = body.message
     let userImagesUploaded = false
-    let userPersisted = false
     let recentUserAttachments: NocoAttachmentMeta[] = []
     try {
       const out = await persistMessage(body.message, tableId, body.userMessageAttachments)
       userRewritten = out.rewritten
       userImagesUploaded = out.rewroteImages
       recentUserAttachments = out.attachments
-      userPersisted = true
     } catch (err) {
       persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
     }
 
-    // STEP 2: Pull the conversation from the DB. If the user save just
-    // succeeded, the message is already at the tail; if it failed, append it
-    // manually so the model still sees what was just typed.
+    // STEP 2: Pull the conversation from the DB.
+    //
+    // We then ensure body.message is the conversation's tail EXACTLY
+    // ONCE — independent of whether NocoDB's read-after-write
+    // consistency surfaced our just-persisted row in this list query
+    // (devnote #69). If the row IS in the tail (consistent read), trim
+    // it before re-appending. If it ISN'T (stale read), the previous
+    // assistant turn would otherwise sit at the tail — Bedrock-hosted
+    // Claude treats that as an "assistant message prefill" request and
+    // 400s. Always ending with body.message avoids both problems.
+    //
+    // Comparison uses TEXT content only because image URLs are unstable
+    // across the round-trip (NocoDB regenerates signedUrls on every
+    // read, so a JSON-stringify match would always fail for messages
+    // with photos).
     const historyResult = await listRecords<Record<string, unknown>>(tableId, {
       sort: 'Id',
       limit: 1000,
@@ -561,7 +621,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const fromDb = historyResult.list
       .map(rowToMessage)
       .filter((m): m is ORMessage => m !== null)
-    const fullMessages = userPersisted ? fromDb : [...fromDb, body.message]
+
+    const tail = fromDb[fromDb.length - 1]
+    const tailIsOurMessage =
+      tail?.role === 'user' &&
+      body.message.role === 'user' &&
+      userTextContent(tail) === userTextContent(body.message)
+    const baseHistory = tailIsOurMessage ? fromDb.slice(0, -1) : fromDb
+    const fullMessages: ORMessage[] = [...baseHistory, body.message]
 
     const [todayContext, savedMealsContext] = await Promise.all([
       fetchTodayContext(body.clientNow),

@@ -674,6 +674,9 @@ export function ChatPage() {
                   <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-md object-cover" />
                   <button
                     type="button"
+                    // Keep textarea focus when removing a thumbnail so
+                    // the keyboard doesn't flap closed mid-edit (#71).
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => removeStaged(a.id)}
                     aria-label="Remove attachment"
                     className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
@@ -725,6 +728,16 @@ export function ChatPage() {
             <button
               type="submit"
               disabled={pending || (!input.trim() && staged.length === 0)}
+              // preventDefault on mousedown stops the textarea from
+              // blurring when the user taps Send (#71). On iOS that
+              // first tap previously did "blur textarea + close
+              // keyboard + show MobileNav" — the layout shift moved
+              // the button mid-tap so the click missed and only the
+              // SECOND tap actually fired send. Keeping focus on the
+              // textarea preserves the current layout long enough for
+              // the click to land. The button still receives the click
+              // event normally.
+              onMouseDown={(e) => e.preventDefault()}
               className="rounded-md bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
             >
               Send

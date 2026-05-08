@@ -12,6 +12,10 @@ export function AttachButton({ onFiles }: Props) {
     <>
       <button
         type="button"
+        // preventDefault on mousedown so a tap while the chat textarea
+        // is focused doesn't blur it + close the keyboard before the
+        // click fires (devnote #71 — same issue the Send button had).
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => ref.current?.click()}
         aria-label="Attach photo"
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
