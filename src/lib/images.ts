@@ -1,5 +1,12 @@
-const MAX_DIM = 1568
-const JPEG_QUALITY = 0.85
+// Tightened from 1568 / 0.85 (devnote #67) to keep individual images
+// well under ~250 KB even before separate-upload kicks in. Vision LLMs
+// don't gain meaningful detail past ~1280px on the long edge — both
+// Anthropic and OpenAI internally downscale uploads in that range — so
+// this is loss-free from the model's POV. The compression is applied
+// in fileToAttachment, which every chat / devnote / meal image attach
+// path goes through, so the limit covers all four surfaces.
+const MAX_DIM = 1280
+const JPEG_QUALITY = 0.8
 
 export interface ImageAttachment {
   id: string

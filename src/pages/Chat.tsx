@@ -7,7 +7,8 @@ import type {
   ToolCall,
   ToolResult,
 } from '../lib/types'
-import { listChatMessages, postChat } from '../lib/api'
+import { listChatMessages, postChat, uploadImage } from '../lib/api'
+import type { NocoAttachmentMeta } from '../lib/types'
 import { loadSettings } from '../lib/settings'
 import { localIsoNow } from '../lib/time'
 import {
@@ -451,16 +452,26 @@ export function ChatPage() {
     if (pending) return
     if (!input.trim() && staged.length === 0) return
 
-    const parts: ChatContentPart[] = []
-    if (input.trim()) parts.push({ type: 'text', text: input.trim() })
-    for (const a of staged) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } })
-
-    const userContent: ChatMessage['content'] =
-      parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts
+    // Capture the staged set before clearing so the upload step below
+    // operates on a stable snapshot — any new image staged mid-send
+    // ships on the next message, not this one.
+    const stagedNow = staged
+    // Optimistic user message: render with the in-memory data URLs so
+    // the user sees their photos immediately. After the upload
+    // completes we swap to hosted URLs for memory efficiency.
+    const optimisticParts: ChatContentPart[] = []
+    if (input.trim()) optimisticParts.push({ type: 'text', text: input.trim() })
+    for (const a of stagedNow) {
+      optimisticParts.push({ type: 'image_url', image_url: { url: a.dataUrl } })
+    }
+    const optimisticContent: ChatMessage['content'] =
+      optimisticParts.length === 1 && optimisticParts[0].type === 'text'
+        ? optimisticParts[0].text
+        : optimisticParts
     const userMsg: ChatMessage = {
       id: uid(),
       role: 'user',
-      content: userContent,
+      content: optimisticContent,
       createdAt: Date.now(),
     }
     // Sending always re-pins to the bottom — the user just acted.
@@ -472,8 +483,38 @@ export function ChatPage() {
     setError(null)
 
     try {
+      // Pre-upload step (devnote #67). Each staged image goes through
+      // /api/upload-images one at a time so each request is small (~250
+      // KB) and clears Vercel's ~4.5 MB function-payload limit no
+      // matter how many photos the user attached. We then build the
+      // chat-call body with hosted URLs — the chat endpoint never
+      // sees inline image bytes. Sequential rather than parallel so
+      // we don't fan out a 11-photo upload across NocoDB's rate
+      // limiter all at once.
+      const userMessageAttachments: NocoAttachmentMeta[] = []
+      const uploadedParts: ChatContentPart[] = []
+      if (input.trim()) uploadedParts.push({ type: 'text', text: input.trim() })
+      for (const a of stagedNow) {
+        const meta = await uploadImage(a.dataUrl)
+        userMessageAttachments.push(meta)
+        const hostedUrl = meta.signedUrl ?? meta.url
+        if (hostedUrl) {
+          uploadedParts.push({ type: 'image_url', image_url: { url: hostedUrl } })
+        }
+      }
+      const sentContent: ChatMessage['content'] =
+        uploadedParts.length === 1 && uploadedParts[0].type === 'text'
+          ? uploadedParts[0].text
+          : uploadedParts
+      // Swap the optimistic user message to hosted-URL form before the
+      // chat call, so the on-screen bubble matches the wire payload
+      // and the data URLs can be GC'd.
+      setMessages((cur) =>
+        cur.map((m) => (m.id === userMsg.id ? { ...m, content: sentContent } : m)),
+      )
+
       const settings = loadSettings()
-      const conversationHasImages = hasImages(userContent) || messages.some((m) => hasImages(m.content))
+      const conversationHasImages = hasImages(sentContent) || messages.some((m) => hasImages(m.content))
       const model =
         (conversationHasImages && settings.visionModel) ||
         settings.reasoningModel ||
@@ -489,12 +530,13 @@ export function ChatPage() {
       const userActionContext = formatDeletionsForPrompt(queuedDeletions)
 
       const res = await postChat({
-        message: { role: 'user', content: userContent },
+        message: { role: 'user', content: sentContent },
         model,
         // Local wall-clock + offset, so server-side date math reflects the
         // user's actual day (see src/lib/time.ts for the TZ contract).
         clientNow: localIsoNow(),
         ...(userActionContext ? { userActionContext } : {}),
+        ...(userMessageAttachments.length ? { userMessageAttachments } : {}),
       })
 
       if (queuedDeletions.length > 0) {
