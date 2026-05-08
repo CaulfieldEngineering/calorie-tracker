@@ -401,24 +401,38 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
 /**
  * Persist a single message as a row in ChatHistory.
  *
- * For messages with inline base64 image data URLs, this uploads each image
- * to NocoDB storage and stores the resulting metadata in the Attachments
- * column. The Content cell only ever holds the text portion of the message,
- * so the row stays tiny and the table stays browseable.
+ * Two modes:
+ *  1. **Pre-uploaded** (devnote #67, the new fast path): caller passes a
+ *     `preUploadedAttachments` array — the client already uploaded each
+ *     image via /api/upload-images and message content carries hosted
+ *     URLs only. We use the pre-supplied metadata directly for the
+ *     Attachments column and skip the upload loop entirely.
+ *  2. **Legacy** (no pre-uploaded list): walk the content array; for
+ *     each `data:` image URL, upload to NocoDB and replace the part
+ *     with the hosted URL. This branch still exists as a safety net
+ *     for any code path that hasn't migrated, plus a small-payload
+ *     fast path when there's only one tiny image.
  *
- * Returns the rewritten message (with image URLs swapped in for data URLs)
- * so the caller can echo it back to the client to free in-memory data URLs.
- * On upload failure we fall back to keeping the data URL in Content so the
- * message isn't lost — lossy but safe.
+ * Either way: Content cell holds the text portion only (so the table
+ * stays browseable), Attachments column holds the metadata array.
+ *
+ * Returns the (possibly rewritten) message so the caller can echo it
+ * back to the client. `rewroteImages=true` only when mode 2 actually
+ * uploaded something — mode 1 never rewrites because the URLs were
+ * hosted to start with.
  */
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
+  preUploadedAttachments?: NocoAttachmentMeta[],
 ): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
-  const attachments: NocoAttachmentMeta[] = []
+  const uploadedAttachments: NocoAttachmentMeta[] = []
   let rewrittenContent: ORMessage['content'] = msg.content
   let rewroteImages = false
+  // Mode 1 short-circuits the data-URL upload loop. We still walk the
+  // content to extract the text portion for the Content column.
+  const skipUpload = (preUploadedAttachments?.length ?? 0) > 0
 
   if (msg.content == null) {
     textContent = null
@@ -434,10 +448,10 @@ async function persistMessage(
         continue
       }
       if (p.type === 'image_url') {
-        if (p.image_url.url.startsWith('data:')) {
+        if (!skipUpload && p.image_url.url.startsWith('data:')) {
           try {
             const meta = await uploadDataUrl(p.image_url.url)
-            attachments.push(meta)
+            uploadedAttachments.push(meta)
             rewroteImages = true
             const url = meta.signedUrl ?? meta.url
             if (url) newParts.push({ type: 'image_url', image_url: { url } })
@@ -467,15 +481,23 @@ async function persistMessage(
     contentField = JSON.stringify(rewrittenContent)
   }
 
+  // Mode 1 wins when the client pre-uploaded — those metas are
+  // authoritative and may include images whose URLs we never see in
+  // content (defensive depth). Mode 2 falls through to whatever the
+  // upload loop populated.
+  const finalAttachments = preUploadedAttachments?.length
+    ? preUploadedAttachments
+    : uploadedAttachments
+
   await createRecord(tableId, {
     Role: msg.role,
     Content: contentField,
-    Attachments: attachments.length ? attachments : null,
+    Attachments: finalAttachments.length ? finalAttachments : null,
     ToolCalls: msg.tool_calls?.length ? JSON.stringify(msg.tool_calls) : null,
     ToolCallId: msg.tool_call_id ?? null,
   })
 
-  return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments }
+  return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments: finalAttachments }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -490,6 +512,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       model?: string
       clientNow?: string
       userActionContext?: string
+      /**
+       * Pre-uploaded attachment metadata for the user's images (devnote
+       * #67). When present, persistMessage uses these directly for the
+       * ChatHistory row's Attachments column and skips the data-URL
+       * upload loop. Order matches the order images appear in
+       * `message.content` parts.
+       */
+      userMessageAttachments?: NocoAttachmentMeta[]
     }
     if (!body?.message?.role) {
       res.status(400).json({ error: 'message required' })
@@ -512,7 +542,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let userPersisted = false
     let recentUserAttachments: NocoAttachmentMeta[] = []
     try {
-      const out = await persistMessage(body.message, tableId)
+      const out = await persistMessage(body.message, tableId, body.userMessageAttachments)
       userRewritten = out.rewritten
       userImagesUploaded = out.rewroteImages
       recentUserAttachments = out.attachments
