@@ -654,6 +654,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       { role: 'system', content: systemPrompt },
       ...recent,
     ]
+
+    // Belt-and-suspenders for #69: ensure the conversation tail is
+    // user / tool before the FIRST OpenRouter call. The trim-and-
+    // append above already guarantees this in the happy path, but a
+    // defensive strip here pays for itself the first time something
+    // upstream regresses (compaction edge case, history with an
+    // orphan-trailing assistant from a glitched prior turn, etc.).
+    // Bedrock-hosted Claude rejects any conversation ending with an
+    // assistant message as an unsupported "prefill" — so we strip
+    // until the tail is user or tool.
+    while (
+      conversation.length > 1 &&
+      conversation[conversation.length - 1].role === 'assistant'
+    ) {
+      const dropped = conversation.pop()
+      console.warn(
+        `[chat] stripped trailing assistant before LLM call (#69 invariant violated): role=${dropped?.role} hadToolCalls=${Boolean(dropped?.tool_calls?.length)}`,
+      )
+    }
+
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
 
