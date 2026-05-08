@@ -246,30 +246,6 @@ function buildSystemPrompt(
   return blocks.join('\n')
 }
 
-/**
- * Extract just the TEXT portion of a user message, ignoring any
- * `image_url` parts. Used to dedupe a freshly-persisted user row
- * against `body.message` (devnote #69) — image URLs are not stable
- * across the persist/read round-trip because NocoDB regenerates
- * signedUrls on every fetch, so a stringify-equality check would
- * always disagree for messages that contain photos. Text content
- * is what the user actually typed and round-trips losslessly.
- */
-function userTextContent(m: ORMessage): string {
-  if (m.role !== 'user' || m.content == null) return ''
-  if (typeof m.content === 'string') return m.content
-  if (Array.isArray(m.content)) {
-    return m.content
-      .filter(
-        (p): p is { type: 'text'; text: string } =>
-          p.type === 'text' && typeof p.text === 'string',
-      )
-      .map((p) => p.text)
-      .join('\n\n')
-  }
-  return ''
-}
-
 function lastAssistantText(messages: ORMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -602,18 +578,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // STEP 2: Pull the conversation from the DB.
     //
     // We then ensure body.message is the conversation's tail EXACTLY
-    // ONCE — independent of whether NocoDB's read-after-write
-    // consistency surfaced our just-persisted row in this list query
-    // (devnote #69). If the row IS in the tail (consistent read), trim
-    // it before re-appending. If it ISN'T (stale read), the previous
-    // assistant turn would otherwise sit at the tail — Bedrock-hosted
-    // Claude treats that as an "assistant message prefill" request and
-    // 400s. Always ending with body.message avoids both problems.
+    // ONCE, independent of NocoDB's read-after-write consistency
+    // (devnotes #69, #74). The earlier text-comparison dedupe was
+    // fragile for image-only messages — userTextContent returned ''
+    // for both our just-persisted row AND any earlier image-only
+    // user, and the comparison logic depended on subtle role/content
+    // shapes that didn't always survive the round-trip.
     //
-    // Comparison uses TEXT content only because image URLs are unstable
-    // across the round-trip (NocoDB regenerates signedUrls on every
-    // read, so a JSON-stringify match would always fail for messages
-    // with photos).
+    // Belt-and-bracelets replacement: STRIP every trailing user row
+    // from fromDb, then ALWAYS append body.message. The just-persisted
+    // user is always at the tail when the read is consistent; on a
+    // stale read no user is at the tail and the strip is a no-op.
+    // Either way, body.message is the only user at the tail of
+    // fullMessages — so the conversation we eventually pass to
+    // OpenRouter is guaranteed to end with `user`, regardless of
+    // content shape.
+    //
+    // Edge case: an orphan-user from a previous turn that never got an
+    // assistant response would also be stripped. That's acceptable —
+    // it means we lose context for the prior failed turn but the
+    // current send still goes through cleanly. Far better than the
+    // alternative of Bedrock 400-ing because of a trailing assistant.
     const historyResult = await listRecords<Record<string, unknown>>(tableId, {
       sort: 'Id',
       limit: 1000,
@@ -622,12 +607,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .map(rowToMessage)
       .filter((m): m is ORMessage => m !== null)
 
-    const tail = fromDb[fromDb.length - 1]
-    const tailIsOurMessage =
-      tail?.role === 'user' &&
-      body.message.role === 'user' &&
-      userTextContent(tail) === userTextContent(body.message)
-    const baseHistory = tailIsOurMessage ? fromDb.slice(0, -1) : fromDb
+    const baseHistory = [...fromDb]
+    let strippedTrailingUsers = 0
+    while (
+      baseHistory.length > 0 &&
+      baseHistory[baseHistory.length - 1].role === 'user'
+    ) {
+      baseHistory.pop()
+      strippedTrailingUsers++
+    }
     const fullMessages: ORMessage[] = [...baseHistory, body.message]
 
     const [todayContext, savedMealsContext] = await Promise.all([
@@ -655,24 +643,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...recent,
     ]
 
-    // Belt-and-suspenders for #69: ensure the conversation tail is
-    // user / tool before the FIRST OpenRouter call. The trim-and-
-    // append above already guarantees this in the happy path, but a
-    // defensive strip here pays for itself the first time something
-    // upstream regresses (compaction edge case, history with an
-    // orphan-trailing assistant from a glitched prior turn, etc.).
+    // Belt-and-suspenders for #69 / #74: ensure the conversation tail
+    // is `user` before the FIRST OpenRouter call. The strip-and-append
+    // in step 2 should already guarantee this, but a defensive check
+    // here is the last line of defence against any upstream regression
+    // (compaction edge case, history with an orphan-trailing assistant
+    // from a glitched prior turn, etc.).
+    //
     // Bedrock-hosted Claude rejects any conversation ending with an
-    // assistant message as an unsupported "prefill" — so we strip
-    // until the tail is user or tool.
-    while (
-      conversation.length > 1 &&
-      conversation[conversation.length - 1].role === 'assistant'
-    ) {
-      const dropped = conversation.pop()
-      console.warn(
-        `[chat] stripped trailing assistant before LLM call (#69 invariant violated): role=${dropped?.role} hadToolCalls=${Boolean(dropped?.tool_calls?.length)}`,
-      )
+    // assistant message as an unsupported "prefill" — strip those.
+    // Orphan trailing tool messages (tool with no following user)
+    // also get dropped; otherwise the next round-0 call would have a
+    // tool at the tail without a user message after it, which is
+    // similarly malformed.
+    while (conversation.length > 1) {
+      const tailRole = conversation[conversation.length - 1].role
+      if (tailRole === 'assistant' || tailRole === 'tool') {
+        const dropped = conversation.pop()
+        console.warn(
+          `[chat] stripped trailing ${dropped?.role} before LLM call (#74 invariant violated): hadToolCalls=${Boolean(dropped?.tool_calls?.length)}`,
+        )
+      } else {
+        break
+      }
     }
+
+    // Debug log per #74: confirm the conversation ends with `user`
+    // before we hand it to OpenRouter. If this ever logs anything
+    // other than "user" in production, the strip-and-append in step 2
+    // failed and we want to know.
+    const finalTail = conversation[conversation.length - 1]
+    console.log(
+      `[chat] OpenRouter round 0 — conversation length=${conversation.length}, tail role=${finalTail?.role ?? 'none'}, strippedTrailingUsers=${strippedTrailingUsers}`,
+    )
 
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
