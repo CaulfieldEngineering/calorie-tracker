@@ -219,12 +219,20 @@ export function ChatPage() {
     return () => setComposerFocused(false)
   }, [])
 
-  // Auto-grow the textarea up to ~6 lines as the user types.
+  // Auto-grow the textarea as the user types. The visible height is
+  // capped by the textarea's CSS `max-h-[30vh]`; this effect just
+  // measures the natural content height and applies it as inline
+  // style so short messages don't reserve extra blank space. When
+  // content exceeds 30vh, the CSS clip + textarea's own
+  // `overflow-y-auto` engage and content scrolls inside the textarea
+  // rather than inflating the composer (devnote #68 — previously the
+  // ~168px JS cap collided with multi-paragraph messages and clipped
+  // the start of the text from view).
   useEffect(() => {
     const el = inputRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+    el.style.height = `${el.scrollHeight}px`
   }, [input])
 
   // Refresh from server. Cache gives us instant paint; this keeps state in sync
@@ -648,9 +656,21 @@ export function ChatPage() {
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-2">
           {staged.length > 0 && (
-            <ul className="flex flex-wrap gap-2">
+            // Single horizontal scroll-row instead of flex-wrap (#68).
+            // With 10+ photos the wrapping grid was eating two or three
+            // rows of vertical space, pushing the textarea down and
+            // making it look clipped. Horizontal-scroll keeps the
+            // composer's vertical footprint tiny regardless of how
+            // many images are attached.
+            //
+            // pb-1 + pt-1 keep the close-button × from getting clipped
+            // by the scroll container's overflow-hidden axis. -mx-1
+            // nudges the strip back into alignment with the composer
+            // padding so the leftmost thumbnail still lines up with
+            // the AttachButton below.
+            <ul className="-mx-1 flex gap-2 overflow-x-auto px-1 py-1">
               {staged.map((a) => (
-                <li key={a.id} className="relative">
+                <li key={a.id} className="relative shrink-0">
                   <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-md object-cover" />
                   <button
                     type="button"
@@ -693,7 +713,14 @@ export function ChatPage() {
                 setComposerFocused(false)
               }}
               placeholder="What did you eat?"
-              className="flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
+              // max-h-[30vh] caps the textarea at 30% of the viewport
+              // (#68). Past that height, content scrolls inside the
+              // textarea (overflow-y-auto) rather than inflating the
+              // composer and clipping the start of the message from
+              // view. Combined with the single-row thumbnail strip,
+              // the composer never eats more than ~40% of the screen
+              // even with extreme content + 11+ attached photos.
+              className="max-h-[30vh] flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
             />
             <button
               type="submit"
