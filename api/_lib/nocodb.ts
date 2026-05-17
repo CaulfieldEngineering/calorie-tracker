@@ -92,6 +92,80 @@ export async function listRecords<T = unknown>(
   return res.json() as ReturnType<typeof listRecords<T>>
 }
 
+/**
+ * Paginated full read (devnote #90). NocoDB Cloud silently caps
+ * single-request responses at pageSize=100 regardless of the
+ * `limit` query param. listRecords with limit:2000 returns just
+ * the first 100 with `isLastPage:false` — callers that need EVERY
+ * row (chat history, conversation context for the LLM) silently
+ * truncate.
+ *
+ * listAllRecords loops `offset += pageSize` until `isLastPage` is
+ * true, concatenating each page. Safety cap at MAX_PAGES so a
+ * runaway table can't tie up the function indefinitely.
+ *
+ * Returns the same shape as listRecords but with `list` containing
+ * all rows and `pageInfo` from the final page.
+ */
+const MAX_PAGES = 50 // 50 × 100 = 5,000 rows hard cap — plenty for our tables
+
+export async function listAllRecords<T = unknown>(
+  tableId: string,
+  params: Omit<NocoListParams, 'offset'> = {},
+): Promise<{
+  list: T[]
+  pageInfo: { totalRows: number; page: number; pageSize: number; isFirstPage: boolean; isLastPage: boolean }
+  pagesFetched: number
+}> {
+  const aggregated: T[] = []
+  let offset = 0
+  let lastPageInfo:
+    | { totalRows: number; page: number; pageSize: number; isFirstPage: boolean; isLastPage: boolean }
+    | undefined
+  let pagesFetched = 0
+
+  // Always request the max single-page size NocoDB will give. If
+  // the caller passed a tighter limit they probably wanted a single
+  // page — they should use listRecords. listAllRecords is for
+  // get-everything.
+  const perPageLimit = 100
+
+  while (pagesFetched < MAX_PAGES) {
+    const page = await listRecords<T>(tableId, {
+      ...params,
+      limit: perPageLimit,
+      offset,
+    })
+    aggregated.push(...page.list)
+    lastPageInfo = page.pageInfo
+    pagesFetched++
+    if (page.pageInfo.isLastPage) break
+    offset += page.list.length || perPageLimit
+    // Defensive — if NocoDB returned an empty page without
+    // isLastPage=true, break to avoid an infinite loop.
+    if (page.list.length === 0) break
+  }
+
+  if (pagesFetched >= MAX_PAGES && lastPageInfo && !lastPageInfo.isLastPage) {
+    console.warn(
+      `[listAllRecords] hit MAX_PAGES=${MAX_PAGES} for table ${tableId} (totalRows=${lastPageInfo.totalRows}); truncating.`,
+    )
+  }
+
+  return {
+    list: aggregated,
+    pageInfo:
+      lastPageInfo ?? {
+        totalRows: 0,
+        page: 0,
+        pageSize: 0,
+        isFirstPage: true,
+        isLastPage: true,
+      },
+    pagesFetched,
+  }
+}
+
 export async function createRecord<T = unknown>(
   tableId: string,
   record: Record<string, unknown>,
