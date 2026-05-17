@@ -29,7 +29,12 @@ function headers() {
  * don't synchronise.
  */
 const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
-const MAX_ATTEMPTS = 4
+// Bumped from 4 → 6 attempts (devnote #77) to absorb 429 bursts from
+// AI multi-write turns (e.g. four save_food_entry calls in one round).
+// Worst-case sleep ladder: 500ms → 1s → 2s → 4s → 8s (with ±25%
+// jitter), so a slow upstream costs ~15s of latency before surfacing
+// the error. Acceptable trade for not bouncing 50% of bulk writes.
+const MAX_ATTEMPTS = 6
 const BASE_DELAY_MS = 500
 
 function backoffDelay(attempt: number): number {

@@ -865,7 +865,12 @@ function ChatItem({
   )
 }
 
-const SAME_BUCKET_MS = 15 * 60 * 1000 // 15 minutes
+// Gap threshold for same-day dividers (#75). Bumped from 15 min →
+// 1 hour because the previous threshold rendered dividers between
+// every short pause in a chat session, which the user read as visual
+// noise. An hour matches iMessage / Instagram DM behavior — only
+// surface a divider when there's a meaningful break.
+const SAME_BUCKET_MS = 60 * 60 * 1000
 
 function shouldShowDivider(prev: number | null, curr: number): boolean {
   if (prev == null) return true
@@ -877,14 +882,36 @@ function shouldShowDivider(prev: number | null, curr: number): boolean {
   return curr - prev > SAME_BUCKET_MS
 }
 
+/**
+ * Render a date/time divider label (#75).
+ *
+ *  - First divider of the session (prev == null) → ALWAYS absolute
+ *    "May 10, 2026 · 3:47 PM" so the user has a hard time anchor when
+ *    loading a stale chat.
+ *  - New day (prev exists, different date): relative for the last
+ *    week (Today / Yesterday / weekday), absolute beyond ("May 10,
+ *    2026" — includes year so a six-month-old chat doesn't read as
+ *    ambiguous).
+ *  - Same day, gap above threshold → time only ("3:47 PM").
+ */
 function formatDivider(curr: number, prev: number | null): string {
   const d = new Date(curr)
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
   const today = new Date()
   const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
 
-  // First message OR new day → include the date prefix
-  const isNewDay = prev == null || !sameDay(new Date(prev), d)
+  // First-ever divider in this render pass → always absolute, no
+  // relative shortcuts. The user is anchoring time, not skimming.
+  if (prev == null) {
+    const ds = d.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
+    return `${ds} · ${time}`
+  }
+
+  const isNewDay = !sameDay(new Date(prev), d)
   if (isNewDay) {
     if (sameDay(d, today)) return `Today ${time}`
     const yesterday = new Date(today)
@@ -895,7 +922,13 @@ function formatDivider(curr: number, prev: number | null): string {
       const wd = d.toLocaleDateString(undefined, { weekday: 'long' })
       return `${wd} ${time}`
     }
-    const ds = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    // Beyond a week → include the year. "May 10" alone reads as the
+    // current year, which is misleading for an older chat.
+    const ds = d.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
     return `${ds} ${time}`
   }
   // Same day, just a gap → show time only
