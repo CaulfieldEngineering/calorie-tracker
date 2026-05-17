@@ -172,6 +172,7 @@ export interface ToolResult {
     | 'logged'
     | 'logged_many'
     | 'updated'
+    | 'updated_many'
     | 'deleted'
     | 'deleted_many'
     | 'listed'
@@ -179,10 +180,13 @@ export interface ToolResult {
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]
-  /** save_food_entries (devnote #77): how many rows actually got logged. */
+  /** save_food_entries (#77) / update_food_entries (#80): write counts and per-index failures. */
   logged_count?: number
-  /** save_food_entries: per-index failure detail (1-based positions). */
   failed_indices?: number[]
+  /** update_food_entries (#80): pre-update snapshots, parallel to `entries` after-state. */
+  before_entries?: FoodEntry[]
+  /** update_food_entries: how many rows actually got updated. */
+  updated_count?: number
   /** delete_food_entries (devnote #65): snapshots of every removed row. */
   before_many?: FoodEntry[]
   /** delete_food_entries: how many rows actually got deleted. */

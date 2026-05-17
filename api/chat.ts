@@ -52,6 +52,11 @@ Multiple items in one message (IMPORTANT):
 - Single-item messages still use save_food_entry.
 - After save_food_entries: one short ack covering all the items, e.g. "Logged chips & queso, popcorn, M&Ms, and a Diet Coke." Don't enumerate each by macros — the cards show the detail.
 
+Multiple EDITS in one message (IMPORTANT, same shape as above — devnote #80):
+- When the user asks to change TWO OR MORE entries in one message ("move these to yesterday's dinner", "switch all of those to lunch", "bump the calories on these three by 50"), use update_food_entries (plural) with one entry_id-keyed item per change — NOT a chain of update_food_entry calls. The bulk tool paces the writes the same way save_food_entries does, so a 5-edit batch lands without tripping NocoDB's throttler.
+- Single edits still use update_food_entry.
+- After update_food_entries: one short ack covering all of them, e.g. "Moved chips & queso, popcorn, and the Diet Coke to yesterday's dinner." Don't enumerate each by macros — the updated cards show the detail.
+
 Citations (REQUIRED on every save_food_entry):
 - Always include at least one entry in the citations array. Pick the highest tier you actually have evidence for:
   1. Photographed nutrition label (the user uploaded a label photo) — best.
