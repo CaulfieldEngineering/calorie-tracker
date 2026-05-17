@@ -26,8 +26,16 @@ const MAX_TOOL_ROUNDS = 8
  *    recent assistant turn is a pending question — that signals an in-progress
  *    food entry where context shouldn't be lossily compressed.
  */
-const COMPACT_AFTER = 30
-const KEEP_RECENT = 20
+// Compaction strategy was rewritten for devnote #88 — see maybeCompact
+// for the new "last N user turns" cap. Earlier versions kept 20
+// messages and bypassed compaction on a pending question, but Joe's
+// hallucination kept being fed by yesterday's chat sitting in the
+// context window. The user-turn cap is more aggressive and doesn't
+// have an escape hatch.
+const MAX_USER_TURNS = 6
+// Fallback raw-message cap so a single mega-turn (many tool rounds)
+// doesn't grow unbounded.
+const MAX_TOTAL_MESSAGES = 40
 
 const BASE_SYSTEM = `### MOST IMPORTANT RULE (devnotes #84 / #85) — READ BEFORE EVERY TURN ###
 
@@ -381,20 +389,29 @@ function formatElapsed(ms: number): string {
   return `${weeks} week${weeks === 1 ? '' : 's'}`
 }
 
-function lastAssistantText(messages: ORMessage[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m.role === 'assistant' && typeof m.content === 'string') return m.content
+/**
+ * Pull the plain-text portion and image-presence from a user message
+ * (devnote #88). Used to feed the server-side save/update guardrail
+ * which token-matches proposed tool-call entries against the user's
+ * actual words.
+ */
+function extractUserMessageContext(msg: ORMessage): { text: string; hasImages: boolean } {
+  if (msg.role !== 'user') return { text: '', hasImages: false }
+  if (typeof msg.content === 'string') return { text: msg.content, hasImages: false }
+  if (Array.isArray(msg.content)) {
+    const textParts = msg.content
+      .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && typeof p.text === 'string')
+      .map((p) => p.text)
+    const hasImages = msg.content.some((p) => p.type === 'image_url')
+    return { text: textParts.join(' '), hasImages }
   }
-  return ''
+  return { text: '', hasImages: false }
 }
 
-function pendingQuestion(messages: ORMessage[]): boolean {
-  // Looking back at the last assistant message before the current user turn —
-  // if it ends with "?", a follow-up is open.
-  const trimmed = lastAssistantText(messages.slice(0, -1)).trim()
-  return trimmed.endsWith('?')
-}
+// pendingQuestion was removed in devnote #88 — it was a compaction
+// bypass that let yesterday's chat sit in context indefinitely when
+// the AI happened to end a turn with a question. Truncation now runs
+// unconditionally past the MAX_USER_TURNS cap.
 
 function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
   let split = Math.max(0, desiredSplit)
@@ -414,19 +431,65 @@ function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
   return split
 }
 
+/**
+ * Find the safe split point preserving the last N user turns
+ * (devnote #88). Walks backwards from the end counting user
+ * messages; once we've passed N, that's our cut. Then nudges
+ * forward to a safe boundary so we never orphan an
+ * assistant(tool_calls) / tool(result) pair.
+ *
+ * Returns 0 if there are <= N user turns (keep everything).
+ */
+function findSplitByUserTurnCount(messages: ORMessage[], maxUserTurns: number): number {
+  let userTurns = 0
+  let split = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      userTurns++
+      if (userTurns > maxUserTurns) {
+        split = i + 1
+        break
+      }
+    }
+  }
+  return findSafeSplit(messages, split)
+}
+
+/**
+ * Truncate the conversation history to (a) the last N user turns AND
+ * (b) at most MAX_TOTAL_MESSAGES messages — whichever is more
+ * aggressive. Optionally summarises the dropped older portion so the
+ * model retains a thread of continuity.
+ *
+ * Rewritten for devnote #88: Joe was hitting a regression where the
+ * model bundled prior-turn items into save_food_entries calls. With
+ * yesterday's chat sitting in context, the model treated every
+ * food name it saw as a pending log request. Hard truncation is the
+ * antidote — the model can't bundle what it can't see. The previous
+ * pending-question bypass (which kept everything when the AI was
+ * mid-clarification) is gone; it was a major source of context
+ * retention.
+ */
 async function maybeCompact(
   messages: ORMessage[],
   model: string,
 ): Promise<{ summary: string | null; recent: ORMessage[] }> {
-  if (messages.length <= COMPACT_AFTER) {
-    return { summary: null, recent: messages }
-  }
-  if (pendingQuestion(messages)) {
+  // Cheap escape: small conversation, nothing to do.
+  if (messages.length <= 8) {
     return { summary: null, recent: messages }
   }
 
-  const split = findSafeSplit(messages, messages.length - KEEP_RECENT)
-  if (split <= 1) return { summary: null, recent: messages }
+  // Pick the more aggressive of the two caps.
+  const userTurnSplit = findSplitByUserTurnCount(messages, MAX_USER_TURNS)
+  const totalCapSplit =
+    messages.length > MAX_TOTAL_MESSAGES
+      ? findSafeSplit(messages, messages.length - MAX_TOTAL_MESSAGES)
+      : 0
+  const split = Math.max(userTurnSplit, totalCapSplit)
+
+  if (split <= 1) {
+    return { summary: null, recent: messages }
+  }
 
   const older = messages.slice(0, split)
   const recent = messages.slice(split)
@@ -438,7 +501,7 @@ async function maybeCompact(
         {
           role: 'system',
           content:
-            'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant can stay coherent without holding the full history in context. Focus on: what foods were logged or modified, the user\'s preferences/habits revealed, and any context that might come up again. Plain text. 5–8 sentences max. No preamble, no "the user said", just the facts.',
+            'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant has continuity context without the full history. Focus on: what foods were logged or modified (with rough times if relevant), the user\'s preferences or habits, and any open threads. 5-8 sentences max. Plain text. No preamble.',
         },
         ...older,
         { role: 'user', content: 'Summarize the conversation above.' },
@@ -451,7 +514,10 @@ async function maybeCompact(
     return { summary: summary || null, recent }
   } catch (err) {
     console.error('compaction summary failed:', err)
-    return { summary: null, recent: messages }
+    // Even if the summary call fails, return the truncated recent —
+    // we'd rather lose the summary than feed the model the full
+    // history that was triggering the bug.
+    return { summary: null, recent }
   }
 }
 
@@ -710,6 +776,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
     }
 
+    // Extract the user's most-recent text + image presence for the
+    // server-side save/update guardrail (devnote #88). The guardrail
+    // runs in executeTool and rejects any tool call whose proposed
+    // items aren't grounded in this text.
+    const currentUserMessage = extractUserMessageContext(body.message)
+
     // STEP 2: Pull the conversation from the DB.
     //
     // We then ensure body.message is the conversation's tail EXACTLY
@@ -831,6 +903,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     console.log(
       `[chat] prompt rules — mostImportant=${hasMostImportantRule} stopAndList=${hasStopAndList} datetimeNow=${hasDateTimeNowRule} promptLen=${systemPrompt.length} nowText="${nowText}"`,
     )
+    // Model identity log (#88). After three prompt iterations failed
+    // to fix the hallucination, we want to know if a smaller model is
+    // the root cause. If `model` here is anything other than a top-tier
+    // chat model (sonnet-4.6, gpt-4o, etc.), consider upgrading.
+    console.log(`[chat] model=${model}`)
     if (!hasMostImportantRule || !hasStopAndList || !hasDateTimeNowRule) {
       console.warn(
         `[chat] CRITICAL: BASE_SYSTEM is missing a #85 anti-hallucination rule. Phantom-log regressions likely.`,
@@ -870,6 +947,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
             clientNow: body.clientNow,
             recentUserAttachments,
+            currentUserMessage,
           })
           const toolMsg: ORMessage = {
             role: 'tool',

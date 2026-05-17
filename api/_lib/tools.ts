@@ -17,7 +17,7 @@ export const TOOLS = [
     function: {
       name: 'save_food_entry',
       description:
-        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this. ALWAYS include at least one citation backing the estimate.',
+        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this. ALWAYS include at least one citation backing the estimate. SERVER GUARDRAIL (devnote #88): the server REJECTS this call if the title does not have meaningful token overlap with the user\'s MOST RECENT message text. Only log items the user explicitly named in their current message. Items from earlier turns are NOT allowed unless the user said "log all those" or similar.',
       parameters: {
         type: 'object',
         properties: {
@@ -79,7 +79,7 @@ export const TOOLS = [
     function: {
       name: 'save_food_entries',
       description:
-        'Log MULTIPLE food/drink entries in a single tool call. Use this whenever the user describes several distinct items in one message ("chips and queso, a Diet Coke, and an M&M") — fewer tool rounds, and avoids piling consecutive POSTs into NocoDB\'s rate limiter. Server writes the entries serially with a short delay between each so a batch of 4-5 lands cleanly. Each item in `entries` follows the same shape as save_food_entry\'s parameters.',
+        'Log MULTIPLE food/drink entries in a single tool call. ONLY use when the user\'s MOST RECENT message names 2+ items co-mentioned in that one message (e.g., "I had a burger and fries"). NEVER use to bundle items from earlier conversation turns — that is the failure mode that produced phantom entries (devnotes #84/#88). SERVER GUARDRAIL: if MORE than 1 of the proposed entries doesn\'t have token overlap with the user\'s current message text, the WHOLE batch is REJECTED. Server writes the (valid) entries serially with a short delay between each so a batch of 4-5 lands cleanly. Each item in `entries` follows the same shape as save_food_entry\'s parameters.',
       parameters: {
         type: 'object',
         properties: {
@@ -132,7 +132,7 @@ export const TOOLS = [
     function: {
       name: 'update_food_entry',
       description:
-        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change. For TWO OR MORE updates in one user message (e.g. "move these to yesterday", "change all of these to lunch"), prefer update_food_entries — fewer tool rounds and avoids piling consecutive PATCHes into NocoDB\'s rate limiter.',
+        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change. SERVER GUARDRAIL (devnote #88): if the user is RENAMING the title, the new title must have token overlap with their current message — the same scope rule as save_food_entry applies. For TWO OR MORE updates in one user message ("move these to yesterday", "change all of these to lunch"), prefer update_food_entries.',
       parameters: {
         type: 'object',
         properties: {
@@ -156,7 +156,7 @@ export const TOOLS = [
     function: {
       name: 'update_food_entries',
       description:
-        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change. Server writes them sequentially with a short pacing delay so NocoDB\'s rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied.',
+        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change. Server writes them sequentially with a short pacing delay so NocoDB\'s rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied. SERVER GUARDRAIL (devnote #88): if you\'re renaming titles, the same current-message-only rule applies as save_food_entries — invented titles from prior turns will be REJECTED.',
       parameters: {
         type: 'object',
         properties: {
@@ -553,7 +553,168 @@ export interface ToolContext {
    * user message is persisted.
    */
   recentUserAttachments?: NocoAttachmentMeta[]
+  /**
+   * The user's MOST RECENT message — passed to the save/update
+   * validators (devnote #88) so the server can reject tool calls that
+   * try to log items the user didn't name in their current turn.
+   * After three rounds of prompt-only rules failing to stop the
+   * hallucination, this is the hard guardrail.
+   */
+  currentUserMessage?: {
+    text: string
+    hasImages: boolean
+  }
 }
+
+// ─── HARD GUARDRAIL VALIDATOR (devnote #88) ────────────────────────────
+//
+// Three prompt-rule iterations (#76, #84, #85) failed to stop the model
+// from bundling prior-turn items into save_food_entries. This validator
+// runs BEFORE any NocoDB write and rejects calls whose proposed entries
+// don't have meaningful token overlap with the user's most-recent
+// message text.
+//
+// Rules:
+//   - "log all those" / "log everything" / "yes log them" / "do it"
+//     (catch-all phrases) → skip validation. User is authorizing
+//     prior-turn discussion.
+//   - Image-only message + short text → cap at 2 entries (can't
+//     verify what's in a photo; trust the model but limit blast).
+//   - Otherwise → for each proposed entry, tokenize title and require
+//     ≥50% of those tokens appear in the user-message tokens.
+//   - Singular tool: any failure → reject whole call.
+//   - Bulk tool: MORE THAN 1 failure → reject whole batch (per Joe's
+//     spec — one stray entry might be a model judgement call, but two+
+//     is bundling history).
+
+const CATCH_ALL_RE =
+  /\b(log|save|delete|update|move)\s+(all|every|those|them|these)\b|\blog\s+it\b|\bsave\s+it\b|\bdo\s+it\b|\bdo\s+that\b|\b(yes|yeah|yup|sure|okay?|correct|right|sounds\s+good)\b/i
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
+  'is', 'was', 'are', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do',
+  'does', 'did', 'will', 'would', 'should', 'could', 'may', 'might', 'must', 'shall',
+  'my', 'your', 'his', 'her', 'its', 'our', 'their', 'me', 'you', 'him', 'them',
+  'this', 'that', 'these', 'those', 'i', 'we', 'they', 'it', 'just', 'also', 'too',
+  'from', 'as', 'by', 'so', 'if', 'about', 'into', 'over', 'than', 'then', 'now',
+  'snack', 'lunch', 'dinner', 'breakfast', 'drink', 'meal', // meal-type words are noise
+  'log', 'logged', 'save', 'saved', 'add', 'added', 'had', 'have', // logging verbs
+])
+
+function tokenize(s: string): Set<string> {
+  return new Set(
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2 && !STOP_WORDS.has(w)),
+  )
+}
+
+function titleMatchesText(
+  title: string,
+  description: string,
+  userTokens: Set<string>,
+): boolean {
+  const titleTokens = tokenize(title)
+  const descTokens = tokenize(description)
+  // Prefer title tokens for the threshold; fall back to description
+  // when the title is empty / generic.
+  const candidate = titleTokens.size > 0 ? titleTokens : descTokens
+  if (candidate.size === 0) return false
+  let hits = 0
+  for (const t of candidate) {
+    if (userTokens.has(t)) hits++
+  }
+  return hits / candidate.size >= 0.5
+}
+
+interface ValidationResult {
+  ok: boolean
+  rejection?: string
+}
+
+export function validateSaveAgainstUserMessage(
+  toolName: string,
+  args: Record<string, unknown>,
+  current: ToolContext['currentUserMessage'],
+): ValidationResult {
+  // No current-message context (shouldn't happen in production but be
+  // defensive — never block the call due to missing infra).
+  if (!current) return { ok: true }
+
+  const userText = (current.text ?? '').trim()
+  const hasImages = current.hasImages
+
+  // Catch-all override — the user explicitly authorized acting on
+  // prior-turn discussion. Skip validation entirely.
+  if (userText && CATCH_ALL_RE.test(userText)) {
+    return { ok: true }
+  }
+
+  const isBulk = toolName === 'save_food_entries' || toolName === 'update_food_entries'
+  const entries: Record<string, unknown>[] = isBulk
+    ? Array.isArray(args.entries)
+      ? (args.entries as Record<string, unknown>[])
+      : []
+    : [args]
+
+  // Image-only message → cap at 2 entries; can't token-match the photo.
+  if (hasImages && userText.length < 30) {
+    if (entries.length > 2) {
+      return {
+        ok: false,
+        rejection: `REJECTED (server guardrail #88): image-only message can log at most 2 items, got ${entries.length}. The model may be bundling prior-turn items. Ask the user to clarify which items they want logged from the photo.`,
+      }
+    }
+    return { ok: true }
+  }
+
+  // No text and no images — can't validate, refuse rather than guess.
+  const userTokens = tokenize(userText)
+  if (userTokens.size === 0 && !hasImages) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88): user's current message has no food-item text and no images. Ask the user what to log.`,
+    }
+  }
+
+  const failedTitles: string[] = []
+  for (const e of entries) {
+    const title = typeof e.title === 'string' ? e.title : ''
+    const desc = typeof e.description === 'string' ? e.description : ''
+    if (!titleMatchesText(title, desc, userTokens)) {
+      failedTitles.push(title || desc.slice(0, 40) || '(unnamed)')
+    }
+  }
+
+  if (failedTitles.length === 0) return { ok: true }
+
+  // Singular tool: any failure → reject.
+  if (!isBulk) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88): "${failedTitles[0]}" was not mentioned in the user's most recent message ("${userText.slice(0, 100)}..."). Only log items the user explicitly named in their current message. If the user wants to log something from earlier discussion, they must say "log all of those" or similar.`,
+    }
+  }
+
+  // Bulk tool: MORE than 1 failure → reject entire batch.
+  if (failedTitles.length > 1) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88): ${failedTitles.length} of ${entries.length} items not mentioned in the user's most recent message: ${failedTitles.map((t) => `"${t}"`).join(', ')}. This looks like prior-turn bundling — the user mentioned a different set. Retry with only the items the user named in their current message, or ask the user explicitly which items to log.`,
+    }
+  }
+
+  // Exactly 1 failure in a bulk call — model judgement call (item
+  // user named in a clarifier the model interpreted slightly off).
+  // Allow but log for visibility.
+  console.warn(
+    `[guardrail #88] bulk ${toolName} allowed with 1 unmatched item "${failedTitles[0]}" — within tolerance.`,
+  )
+  return { ok: true }
+}
+// ───────────────────────────────────────────────────────────────────────
 
 export async function executeTool(
   name: string,
@@ -568,6 +729,25 @@ export async function executeTool(
   }
 
   const tableId = tableIds.foodEntries()
+
+  // Hard guardrail (devnote #88): for any save/update of food entries,
+  // reject calls whose proposed items aren't grounded in the user's
+  // CURRENT message. Bypassed for catch-all phrases and image-only
+  // messages (capped to 2 items). Returns a tool-result error that
+  // the AI sees on its next loop iteration so it can apologize and
+  // ask for clarification instead of looping.
+  if (
+    name === 'save_food_entry' ||
+    name === 'save_food_entries' ||
+    name === 'update_food_entry' ||
+    name === 'update_food_entries'
+  ) {
+    const v = validateSaveAgainstUserMessage(name, args, ctx.currentUserMessage)
+    if (!v.ok) {
+      console.warn(`[guardrail #88] ${name} REJECTED — ${v.rejection}`)
+      return { ok: false, error: v.rejection ?? 'rejected by server guardrail' }
+    }
+  }
 
   try {
     if (name === 'save_food_entry') {
