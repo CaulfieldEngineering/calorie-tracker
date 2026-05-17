@@ -168,10 +168,21 @@ export interface NocoAttachment {
 /** Result payload returned from a save/update/delete/list tool, parsed from the tool message. */
 export interface ToolResult {
   ok: boolean
-  action?: 'logged' | 'updated' | 'deleted' | 'deleted_many' | 'listed' | 'devnote'
+  action?:
+    | 'logged'
+    | 'logged_many'
+    | 'updated'
+    | 'deleted'
+    | 'deleted_many'
+    | 'listed'
+    | 'devnote'
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]
+  /** save_food_entries (devnote #77): how many rows actually got logged. */
+  logged_count?: number
+  /** save_food_entries: per-index failure detail (1-based positions). */
+  failed_indices?: number[]
   /** delete_food_entries (devnote #65): snapshots of every removed row. */
   before_many?: FoodEntry[]
   /** delete_food_entries: how many rows actually got deleted. */

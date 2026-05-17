@@ -77,6 +77,59 @@ export const TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'save_food_entries',
+      description:
+        'Log MULTIPLE food/drink entries in a single tool call. Use this whenever the user describes several distinct items in one message ("chips and queso, a Diet Coke, and an M&M") — fewer tool rounds, and avoids piling consecutive POSTs into NocoDB\'s rate limiter. Server writes the entries serially with a short delay between each so a batch of 4-5 lands cleanly. Each item in `entries` follows the same shape as save_food_entry\'s parameters.',
+      parameters: {
+        type: 'object',
+        properties: {
+          entries: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: 'Same as save_food_entry.title.' },
+                description: { type: 'string', description: 'Same as save_food_entry.description.' },
+                datetime: { type: 'string', description: 'ISO datetime "YYYY-MM-DD HH:mm:ss". Defaults to the current local time if omitted.' },
+                meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
+                calories: { type: 'number' },
+                protein_g: { type: 'number' },
+                carbs_g: { type: 'number' },
+                fat_g: { type: 'number' },
+                ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+                citations: {
+                  type: 'array',
+                  description: 'Same as save_food_entry.citations — required per-entry.',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      tier: { type: 'integer' },
+                      title: { type: 'string' },
+                      url: { type: 'string' },
+                      source_type: { type: 'string' },
+                      snippet: { type: 'string' },
+                    },
+                    required: ['tier', 'title'],
+                  },
+                },
+              },
+              required: ['description', 'meal', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'ai_confidence', 'citations'],
+            },
+          },
+          attach_recent_images: {
+            type: 'boolean',
+            description:
+              'When true, images from the most recent user turn are attached to ALL entries in this batch. Use when the user shared a single photo covering several items (e.g. a tray with multiple snacks).',
+          },
+        },
+        required: ['entries'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'update_food_entry',
       description:
         'Modify an existing entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change.',
@@ -298,6 +351,7 @@ export interface ToolResult {
   ok: boolean
   action?:
     | 'logged'
+    | 'logged_many'
     | 'updated'
     | 'deleted'
     | 'deleted_many'
@@ -309,6 +363,10 @@ export interface ToolResult {
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
+  /** save_food_entries: how many rows actually got logged. */
+  logged_count?: number
+  /** save_food_entries: per-index failure detail (1-based positions). */
+  failed_indices?: number[]
   /** delete_food_entries: snapshots of every row that was removed. */
   before_many?: Record<string, unknown>[]
   /** delete_food_entries: how many rows actually got deleted. */
@@ -480,6 +538,64 @@ export async function executeTool(
         limit: 1,
       })
       return { ok: true, action: 'logged', entry: fetched.list[0] ?? { Id: created.Id, ...fields } }
+    }
+
+    if (name === 'save_food_entries') {
+      // Bulk variant of save_food_entry (devnote #77). Writes each
+      // entry sequentially with a small pacing delay between calls —
+      // NocoDB Cloud's free-tier throttler permits roughly 1-2
+      // writes/second per IP, so consecutive POSTs in the same
+      // tool-rounds turn were 429-ing intermittently. The pacing here
+      // plus the bumped nocoFetch retry budget (#77) keeps a 4-5
+      // item batch reliable.
+      const rawEntries = Array.isArray(args.entries) ? args.entries : []
+      if (rawEntries.length === 0) {
+        return { ok: false, error: 'entries array required' }
+      }
+      const attachImages = args.attach_recent_images === true
+      const carried = attachImages && ctx.recentUserAttachments?.length
+        ? ctx.recentUserAttachments
+        : null
+      const entriesOut: Record<string, unknown>[] = []
+      const failedIndices: number[] = []
+      const PACING_MS = 350
+      for (let i = 0; i < rawEntries.length; i++) {
+        const e = rawEntries[i] as Record<string, unknown>
+        try {
+          const fields = normalizeArgs(e, ctx.clientNow, /* defaultDateTime */ true)
+          if (carried) fields.Photos = carried
+          const created = (await createRecord(tableId, fields)) as { Id: number }
+          const fetched = await listRecords<Record<string, unknown>>(tableId, {
+            where: `(Id,eq,${created.Id})`,
+            limit: 1,
+          })
+          entriesOut.push(fetched.list[0] ?? { Id: created.Id, ...fields })
+        } catch (err) {
+          failedIndices.push(i + 1)
+          console.warn(
+            `save_food_entries: entry ${i + 1}/${rawEntries.length} failed:`,
+            err instanceof Error ? err.message : err,
+          )
+        }
+        // Pace between writes so the rate limiter has breathing room.
+        // Skip the trailing pause — nothing to wait for after the last
+        // write.
+        if (i < rawEntries.length - 1) {
+          await new Promise((r) => setTimeout(r, PACING_MS))
+        }
+      }
+      return {
+        ok: failedIndices.length === 0,
+        action: 'logged_many',
+        entries: entriesOut,
+        logged_count: entriesOut.length,
+        ...(failedIndices.length ? { failed_indices: failedIndices } : {}),
+        ...(failedIndices.length
+          ? {
+              error: `${failedIndices.length} of ${rawEntries.length} entries failed to save (positions: ${failedIndices.join(', ')})`,
+            }
+          : {}),
+      }
     }
 
     if (name === 'update_food_entry') {

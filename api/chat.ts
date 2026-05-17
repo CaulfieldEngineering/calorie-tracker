@@ -46,6 +46,12 @@ Auto-save vs ask:
 - If you have medium or high confidence and no critical detail is missing, call save_food_entry immediately. Do not ask "ok to log?" — just save.
 - If confidence is low OR a critical detail is missing (portion size, sauce, prep, drink size), ask exactly one focused follow-up question. Do not call save_food_entry yet.
 
+Multiple items in one message (IMPORTANT):
+- When the user describes TWO OR MORE distinct items in a single message ("chips and queso, a Diet Coke, and an M&M" / "had eggs, toast, and coffee for breakfast"), use save_food_entries (plural) with one item per entry — NOT a chain of save_food_entry calls. The bulk tool paces the writes server-side so NocoDB's rate limiter doesn't drop entries (devnote #77).
+- One item per save_food_entries entry: don't lump distinct foods into a single entry's description. "Chips & queso, popcorn, M&Ms, Diet Coke" → entries=[chips&queso, popcorn, M&Ms, Diet Coke].
+- Single-item messages still use save_food_entry.
+- After save_food_entries: one short ack covering all the items, e.g. "Logged chips & queso, popcorn, M&Ms, and a Diet Coke." Don't enumerate each by macros — the cards show the detail.
+
 Citations (REQUIRED on every save_food_entry):
 - Always include at least one entry in the citations array. Pick the highest tier you actually have evidence for:
   1. Photographed nutrition label (the user uploaded a label photo) — best.
@@ -226,6 +232,7 @@ function buildSystemPrompt(
   nowText: string,
   summary: string | null,
   userActionContext: string | null,
+  staleSinceText: string | null,
 ): string {
   const blocks = [BASE_SYSTEM]
   if (summary) {
@@ -234,6 +241,13 @@ function buildSystemPrompt(
     )
   }
   blocks.push(`\nCurrent local time for the user: ${nowText}`)
+  // Stale-history hint (#76). When the gap between the previous user
+  // message and now is meaningful (>1 hour), tell the model so it
+  // doesn't proactively reference week-old chat events as if they
+  // were still under discussion.
+  if (staleSinceText) {
+    blocks.push(`\n${staleSinceText}`)
+  }
   blocks.push(`\n${todayContext}`)
   blocks.push(`\n${savedMealsContext}`)
   // [USER ACTION CONTEXT] when present (devnote #62). Goes AFTER
@@ -244,6 +258,62 @@ function buildSystemPrompt(
     blocks.push(`\n${userActionContext}`)
   }
   return blocks.join('\n')
+}
+
+/**
+ * Build the stale-history hint sentence (#76). Returns null when the
+ * gap is short enough that no hint is needed.
+ *
+ * Computes elapsed time between the most-recent user-role row in
+ * `priorHistory` (excluding `body.message`) and clientNow. Uses
+ * NocoDB row CreatedAt timestamps; falls back to null when the data
+ * isn't available.
+ */
+function buildStaleSinceText(
+  historyRows: Record<string, unknown>[],
+  clientNowIso: string | undefined,
+): string | null {
+  const now = clientNowIso ? Date.parse(clientNowIso) : Date.now()
+  if (!Number.isFinite(now)) return null
+  let lastUserMs: number | null = null
+  // Walk backwards; the LAST row is the just-persisted user message —
+  // skip it and find the one before.
+  let skippedOurOwn = false
+  for (let i = historyRows.length - 1; i >= 0; i--) {
+    const row = historyRows[i]
+    if (row.Role !== 'user') continue
+    if (!skippedOurOwn) {
+      skippedOurOwn = true
+      continue
+    }
+    const created = typeof row.CreatedAt === 'string' ? row.CreatedAt : null
+    if (!created) continue
+    const parsed = Date.parse(created.replace(' ', 'T'))
+    if (Number.isFinite(parsed)) {
+      lastUserMs = parsed
+      break
+    }
+  }
+  if (lastUserMs == null) return null
+  const gapMs = now - lastUserMs
+  // < 1 hour → no hint; conversation is active.
+  if (gapMs < 60 * 60 * 1000) return null
+  const human = formatElapsed(gapMs)
+  return [
+    `Time since the user's previous message: ${human}.`,
+    `Treat any chat history older than that as background context, not active topics. Don't proactively reference specific past entries from earlier in the conversation unless the user re-raises them.`,
+  ].join(' ')
+}
+
+function formatElapsed(ms: number): string {
+  const min = Math.floor(ms / 60000)
+  if (min < 60) return `${min} minute${min === 1 ? '' : 's'}`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `${hr} hour${hr === 1 ? '' : 's'}`
+  const days = Math.floor(hr / 24)
+  if (days < 14) return `${days} day${days === 1 ? '' : 's'}`
+  const weeks = Math.floor(days / 7)
+  return `${weeks} week${weeks === 1 ? '' : 's'}`
 }
 
 function lastAssistantText(messages: ORMessage[]): string {
@@ -628,12 +698,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       typeof body.userActionContext === 'string' && body.userActionContext.trim()
         ? body.userActionContext.trim()
         : null
+    // Stale-history line (#76). Uses raw NocoDB rows for CreatedAt
+    // since the rowToMessage projection drops it. Returns null when
+    // the gap is short and no hint is needed.
+    const staleSinceText = buildStaleSinceText(historyResult.list, body.clientNow)
     const systemPrompt = buildSystemPrompt(
       todayContext,
       savedMealsContext,
       nowText,
       summary,
       userActionContext,
+      staleSinceText,
     )
 
     // STEP 3: Run the model loop. If this throws, we still return 200 — the
