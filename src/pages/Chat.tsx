@@ -287,6 +287,35 @@ export function ChatPage() {
   }, [])
 
   /**
+   * Cross-device sync (devnote #89). The Chat tab fetches on mount
+   * and after every send, but if Joe sends from desktop while
+   * mobile sits in the background, mobile never sees those messages
+   * until it's next remounted. Refetch when the tab/window comes
+   * back to the foreground OR when route navigation puts Chat in
+   * view again.
+   *
+   * `visibilitychange` covers PWA backgrounding (iOS / desktop tab
+   * switch). `focus` covers desktop window-focus changes that don't
+   * always fire visibilitychange (e.g., alt-tab between two windows
+   * of the same browser). Both fire refetchHistorySilent which has
+   * its own no-op-on-noop semantics.
+   */
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refetchHistorySilent()
+      }
+    }
+    const onFocus = () => void refetchHistorySilent()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [refetchHistorySilent])
+
+  /**
    * Placeholder-leak guard (devnote #87). The `__cached_image__`
    * sentinel only legitimately appears in state right after initial
    * mount-from-cache, before the server fetch replaces it. If state
