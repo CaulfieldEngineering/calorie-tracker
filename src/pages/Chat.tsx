@@ -625,8 +625,39 @@ export function ChatPage() {
     } finally {
       setPending(false)
       requestAnimationFrame(() => scrollToBottom('smooth'))
+      // Refresh chat history silently so any image attachments in
+      // earlier messages get fresh NocoDB signedUrls (#86). Joe was
+      // seeing PHOTO placeholders because signed URLs expire ~2h
+      // after the last list-records read; on a long session the
+      // earliest messages' URLs would 403 on render. This refetch
+      // keeps everything current and the cost is one cheap NocoDB
+      // call per chat send.
+      void refetchHistorySilent()
     }
   }
+
+  /**
+   * Pull the full ChatHistory from the server and reconcile into
+   * local state. Used both by the mount effect (initial load) and
+   * the post-send refresh (#86). Silent on failure — the user's
+   * current send already succeeded; a stale-URL refresh failing is
+   * not worth surfacing.
+   */
+  const refetchHistorySilent = useCallback(async () => {
+    try {
+      const rows = await listChatMessages()
+      const restored = rows.map(rowToMessage)
+      setMessages((cur) => {
+        // Same guard as the mount effect — don't clobber a longer
+        // local cache with a shorter server result.
+        const localReal = cur.filter((m) => m.id !== 'greeting').length
+        if (restored.length >= localReal) return restored
+        return cur
+      })
+    } catch {
+      // ignore — see jsdoc
+    }
+  }, [])
 
   /**
    * Send entry point. Routes to immediate fire OR queue based on
@@ -1255,7 +1286,16 @@ function ChatImage({
         src={url}
         alt=""
         loading="lazy"
-        onError={() => setBroken(true)}
+        onError={() => {
+          // Diagnostic for #86 — phantom placeholders. NocoDB signed
+          // URLs expire after ~2h; expired URLs 403 here and we fall
+          // back to the "unavailable" placeholder. Logging the URL
+          // (truncated so the query-string doesn't dominate devtools)
+          // makes the cause obvious next time Joe screenshots.
+          const trimmed = url.length > 120 ? url.slice(0, 120) + '…' : url
+          console.warn(`[ChatImage] img failed to load (#86):`, trimmed)
+          setBroken(true)
+        }}
         className="h-full w-full object-cover"
       />
       {overlay && (
