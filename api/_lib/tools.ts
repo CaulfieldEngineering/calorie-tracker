@@ -454,6 +454,16 @@ function normalizeDateTime(v: unknown, clientNowIso?: string): string {
   } else if (clientNowIso) {
     raw = clientNowIso
   } else {
+    // Last-resort fallback — server UTC. The client ALWAYS sends
+    // clientNow on chat requests (src/lib/api.ts postChat), so
+    // reaching this branch means either: (a) a non-chat code path
+    // forgot to thread clientNow through, or (b) the client bundle
+    // is stale. Loud log so the next regression is visible in
+    // Vercel logs immediately (devnote #84 — wrong-time was one
+    // of the hallucination symptoms).
+    console.warn(
+      '[normalizeDateTime] no datetime arg and no clientNowIso — falling back to server UTC. This is a bug; the chat client should always send clientNow.',
+    )
     raw = new Date().toISOString()
   }
   // Accept either separator. Date-only → midnight local.
