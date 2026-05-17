@@ -898,7 +898,12 @@ export function ChatPage() {
         aria-relevant="additions"
         aria-label="Conversation"
       >
-        <div ref={scrollContentRef} className="mx-auto flex max-w-3xl flex-col gap-4">
+        {/* max-w-3xl on mobile preserves the existing rhythm; lg:max-w-4xl
+            gives desktop a slightly wider but still-readable column
+            (devnote #92). lg:gap-5 adds breathing room between
+            messages on big screens. The composer below is allowed to
+            grow wider — these caps only apply to the bubble column. */}
+        <div ref={scrollContentRef} className="mx-auto flex max-w-3xl flex-col gap-4 lg:max-w-4xl lg:gap-5">
           {items.map((it) =>
             it.kind === 'divider' ? (
               <div
@@ -982,7 +987,11 @@ export function ChatPage() {
         style={{ paddingBottom: 'calc(0.75rem + var(--kb-h, 0px))' }}
         className="shrink-0 border-t border-slate-800/60 bg-slate-950/80 px-4 pt-3 backdrop-blur md:px-6"
       >
-        <div className="mx-auto flex max-w-3xl flex-col gap-2">
+        {/* Composer column is allowed to grow wider than the message
+            column on desktop — Joe wanted the textarea to feel
+            substantial rather than thin (devnote #92). lg:max-w-[1100px]
+            caps it at a comfortable reading width on ultrawides. */}
+        <div className="mx-auto flex max-w-3xl flex-col gap-2 lg:max-w-[1100px]">
           {queue.length > 0 && (
             // Queue chip (#78). Lists each queued message with a
             // truncated preview and a × cancel. Sits above the
@@ -1164,8 +1173,20 @@ function ChatItem({
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
+        {/* Bubble polish (devnote #92):
+            - rounded-2xl + rounded-br-md gives an iMessage-style
+              "tail" on the bottom-right corner — visually anchors
+              the bubble to the right (sender) side.
+            - Slightly larger padding (px-4 py-2.5) for breathing room,
+              especially on desktop where bubbles look thin.
+            - Tone: bg-slate-800 with a hairline ring for separation
+              against the dark page; reads more refined than the
+              flat-slate look.
+            - Desktop lg:text-[15px] bumps from 14px → 15px so the
+              user's text doesn't feel cramped at 1080p+. Mobile
+              stays at the comfortable 14px. */}
         <div
-          className="max-w-[85%] rounded-lg bg-slate-800 px-3.5 py-2 text-sm leading-relaxed text-slate-100"
+          className="max-w-[85%] rounded-2xl rounded-br-md bg-slate-800 px-4 py-2.5 text-sm leading-relaxed text-slate-100 ring-1 ring-slate-700/40 lg:text-[15px]"
           title={tooltip}
         >
           <MessageBody content={message.content} role="user" onOpenImages={onOpenImages} />
@@ -1179,7 +1200,7 @@ function ChatItem({
       {cards}
       {hasContent && (
         <div
-          className="max-w-[85%] text-sm leading-relaxed text-slate-200"
+          className="max-w-[85%] text-sm leading-relaxed text-slate-200 lg:text-[17px] lg:leading-[1.6]"
           title={tooltip}
         >
           <MessageBody content={message.content} role="assistant" onOpenImages={onOpenImages} />
