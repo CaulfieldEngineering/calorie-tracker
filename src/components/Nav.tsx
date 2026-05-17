@@ -6,6 +6,7 @@ import {
   getComposerFocused,
   subscribeComposerFocus,
 } from '../lib/composer-focus'
+import { BugReportButton } from './BugReportButton'
 
 interface Tab {
   to: string
@@ -59,31 +60,39 @@ export function DesktopNav() {
         <div className="text-sm font-semibold tracking-tight text-slate-200">
           Calorie Tracker
         </div>
-        <ul className="flex items-center gap-1">
-          {TABS.map(({ to, label, Icon }) => (
-            <li key={to}>
-              <NavLink
-                to={to}
-                end={to === '/'}
-                className={({ isActive }) =>
-                  `flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors ${
-                    isActive
-                      ? 'bg-slate-800 text-slate-100'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`
-                }
-              >
-                <span className="relative inline-flex">
-                  <Icon size={16} strokeWidth={1.75} />
-                  {to === '/' && queuedDeletions > 0 && (
-                    <DeletionBadge count={queuedDeletions} />
-                  )}
-                </span>
-                <span>{label}</span>
-              </NavLink>
-            </li>
-          ))}
-        </ul>
+        <div className="flex items-center gap-3">
+          <ul className="flex items-center gap-1">
+            {TABS.map(({ to, label, Icon }) => (
+              <li key={to}>
+                <NavLink
+                  to={to}
+                  end={to === '/'}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors ${
+                      isActive
+                        ? 'bg-slate-800 text-slate-100'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`
+                  }
+                >
+                  <span className="relative inline-flex">
+                    <Icon size={16} strokeWidth={1.75} />
+                    {to === '/' && queuedDeletions > 0 && (
+                      <DeletionBadge count={queuedDeletions} />
+                    )}
+                  </span>
+                  <span>{label}</span>
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+          {/* Bug-report button lives in the top nav row on desktop
+              (devnote #91) so the otherwise near-empty PageHeader
+              sub-bar can collapse. PageHeader hides its own bug
+              button on md+ via md:hidden — only one rendered per
+              breakpoint. */}
+          <BugReportButton />
+        </div>
       </div>
     </nav>
   )
