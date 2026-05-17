@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { DevNotesPanel } from './DevNotesPanel'
+import { useFocusTrap } from '../lib/useFocusTrap'
 
 interface Props {
   onClose: () => void
@@ -30,9 +31,8 @@ export function DevNotesModal({ onClose }: Props) {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
-  useEffect(() => {
-    dialogRef.current?.focus()
-  }, [])
+  // Trap Tab inside the modal (devnote #83 batch 3).
+  useFocusTrap(dialogRef, true)
 
   function onTouchStart(e: React.TouchEvent) {
     touchStartY.current = e.touches[0].clientY
