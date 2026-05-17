@@ -44,6 +44,31 @@ export function EventCard({ toolName, result }: Props) {
     return <DeletedManyCard result={result} />
   }
 
+  if (action === 'logged_many') {
+    // Stack one single-entry card per logged item so the chat surface
+    // stays familiar (#77). Each card uses the same emerald-rimmed
+    // "Logged" style as a single save_food_entry. A trailing warning
+    // strip surfaces any failed entries.
+    const items = (result.entries ?? []) as FoodEntry[]
+    if (items.length === 0 && !result.error) return null
+    return (
+      <div className="flex flex-col gap-2">
+        {items.map((e, i) => (
+          <EventCard
+            key={e.Id ?? `bulk-${i}`}
+            toolName="save_food_entry"
+            result={{ ok: true, action: 'logged', entry: e }}
+          />
+        ))}
+        {result.failed_indices && result.failed_indices.length > 0 && (
+          <div className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-300">
+            {result.failed_indices.length} of {items.length + result.failed_indices.length} entries failed to save — re-ask the assistant to retry just those.
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (action === 'devnote' && result.devnote) {
     const n = result.devnote as DevNote
     const Icon = DEVNOTE_ICON[n.Type] ?? FileText
