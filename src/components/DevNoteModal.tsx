@@ -4,6 +4,7 @@ import { Bug, Lightbulb, FileText, X } from 'lucide-react'
 import { createDevNote } from '../lib/api'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from './AttachButton'
+import { useFocusTrap } from '../lib/useFocusTrap'
 import type { DevNoteSeverity, DevNoteType } from '../lib/types'
 
 interface Props {
@@ -43,11 +44,14 @@ export function DevNoteModal({ onClose }: Props) {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onClose, submitting])
 
-  // Focus the first interactive control on open — without this, screen
-  // readers and keyboard users land outside the dialog.
-  useEffect(() => {
-    titleInputRef.current?.focus()
-  }, [])
+  // Trap Tab inside the dialog (devnote #83 batch 3); initial focus
+  // lands on the title input so the user can start typing
+  // immediately.
+  useFocusTrap(
+    dialogRef as React.RefObject<HTMLElement | null>,
+    true,
+    titleInputRef as React.RefObject<HTMLElement | null>,
+  )
 
   async function addFiles(files: FileList | File[]) {
     setError(null)

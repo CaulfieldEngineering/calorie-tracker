@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pencil, Trash2, X } from 'lucide-react'
 import type { Meal, NocoAttachmentMeta } from '../lib/types'
+import { useFocusTrap } from '../lib/useFocusTrap'
 import { Markdown } from './Markdown'
 import { ImageLightbox } from './ImageLightbox'
 
@@ -38,9 +39,8 @@ export function MealDetailModal({ meal, onClose, onEdit, onDelete, onLog }: Prop
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onClose, lightboxSrc])
 
-  useEffect(() => {
-    dialogRef.current?.focus()
-  }, [])
+  // Trap Tab inside the modal (devnote #83 batch 3).
+  useFocusTrap(dialogRef, true)
 
   function onTouchStart(e: React.TouchEvent) {
     touchStartY.current = e.touches[0].clientY
