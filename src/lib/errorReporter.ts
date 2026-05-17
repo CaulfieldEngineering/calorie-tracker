@@ -108,8 +108,88 @@ function buildSha(): string {
 interface ReportContext {
   /** Which UI surface raised the error — "chat", "meals", "diary", etc. */
   component?: string
-  /** Free-form structured detail; shown verbatim in the description. */
+  /** Free-form structured detail; sanitized before persistence. See
+   *  `sanitizeDetail` for the rules — image URLs are stripped and text
+   *  values clipped so the auto-bug doesn't leak user content. */
   detail?: Record<string, unknown>
+}
+
+/**
+ * Sanitize a context detail map before it lands in a NocoDB row
+ * (devnote #83 batch 3 — security item).
+ *
+ * Auto-reports run on every red banner, and call sites pass things
+ * like `flow`, `stage`, `model`, `attachmentCount`, etc. Most are
+ * structured + safe. But a future caller could accidentally pass
+ * raw user message content or photo data URLs into the detail —
+ * those would persist verbatim into a DevNote, which is internal
+ * but still capturing potentially sensitive food/health text.
+ *
+ * Rules:
+ *  - Any string value: strip http(s):// URLs and data:image/...
+ *    payloads, then trim to 200 chars. Replacements keep a `[url
+ *    redacted]` / `[image redacted]` marker so triage knows
+ *    something was there.
+ *  - Numbers / booleans / null: passed through unchanged.
+ *  - Nested objects / arrays: stringified, sanitized as text, then
+ *    re-stringified to 200 chars. Loses structural detail but
+ *    guarantees no recursive leakage.
+ *  - Reserved keys we always allow at full length (because they're
+ *    by definition non-sensitive): `flow`, `stage`, `model`,
+ *    `attachmentCount`, `fileCount`, `failureCount`, `entryId`,
+ *    `mealId`, `sort`, `from`, `to`, `query`.
+ */
+const SAFE_KEYS = new Set([
+  'flow',
+  'stage',
+  'model',
+  'attachmentCount',
+  'fileCount',
+  'failureCount',
+  'entryId',
+  'mealId',
+  'sort',
+  'from',
+  'to',
+  'query',
+])
+const MAX_DETAIL_VALUE_CHARS = 200
+const URL_PATTERN = /\bhttps?:\/\/\S+/gi
+const DATA_URL_PATTERN = /\bdata:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/gi
+
+function sanitizeStringValue(s: string): string {
+  let cleaned = s.replace(DATA_URL_PATTERN, '[image redacted]').replace(URL_PATTERN, '[url redacted]')
+  if (cleaned.length > MAX_DETAIL_VALUE_CHARS) {
+    cleaned = cleaned.slice(0, MAX_DETAIL_VALUE_CHARS - 1) + '…'
+  }
+  return cleaned
+}
+
+function sanitizeDetail(detail: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(detail)) {
+    if (v == null || typeof v === 'number' || typeof v === 'boolean') {
+      out[k] = v
+      continue
+    }
+    if (typeof v === 'string') {
+      out[k] = SAFE_KEYS.has(k) && v.length <= 500 ? v : sanitizeStringValue(v)
+      continue
+    }
+    // Nested object / array — stringify, sanitize, re-trim. We do
+    // NOT recursively walk because the sanitization is a security
+    // backstop, not a tool for deeply-nested data preservation. If
+    // a call site really needs to attach structured data, flatten
+    // it before passing.
+    let s: string
+    try {
+      s = JSON.stringify(v)
+    } catch {
+      s = '[unserializable]'
+    }
+    out[k] = sanitizeStringValue(s)
+  }
+  return out
 }
 
 /**
@@ -136,18 +216,23 @@ export async function reportError(
   const key = `auto|${stem}|${route}|${sha}`
   if (!shouldReport(key)) return null
 
-  const title = `Auto: ${context.component ? `${context.component} — ` : ''}${message}`.slice(0, 200)
+  // Sanitize the user-facing message too — most are clean
+  // (HTTP status + provider text) but a stack trace or a wrapped
+  // upload error could carry a data URL.
+  const safeMessage = sanitizeStringValue(message)
+  const title = `Auto: ${context.component ? `${context.component} — ` : ''}${safeMessage}`.slice(0, 200)
   const detailLines: string[] = [
     `Auto-reported from setError in the UI.`,
     ``,
-    `Message: ${message}`,
+    `Message: ${safeMessage}`,
     route ? `Route: ${route}` : '',
     context.component ? `Component: ${context.component}` : '',
     sha ? `Build: ${sha}` : '',
   ]
   if (context.detail) {
+    const sanitized = sanitizeDetail(context.detail)
     detailLines.push('', 'Context:')
-    for (const [k, v] of Object.entries(context.detail)) {
+    for (const [k, v] of Object.entries(sanitized)) {
       detailLines.push(`  ${k}: ${formatDetail(v)}`)
     }
   }

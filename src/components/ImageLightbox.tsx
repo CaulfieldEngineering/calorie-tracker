@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useFocusTrap } from '../lib/useFocusTrap'
 
 type Props =
   | {
@@ -52,6 +53,9 @@ export function ImageLightbox(props: Props) {
   const [index, setIndex] = useState(initialIndex)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
   const [translateY, setTranslateY] = useState(0)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  // Trap Tab inside the lightbox (devnote #83 batch 3).
+  useFocusTrap(dialogRef, true)
   const total = images.length
   const showNav = total > 1
 
@@ -122,6 +126,7 @@ export function ImageLightbox(props: Props) {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={('alt' in props && props.alt) || 'Image preview'}
