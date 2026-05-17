@@ -965,7 +965,13 @@ export function ChatPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                // Plain Enter ALWAYS inserts a newline — never submits.
+                // iOS soft keyboards fire keydown Enter for the return
+                // key, and Joe wanted to add a line break mid-message
+                // without the chat submitting. Cmd/Ctrl+Enter remains
+                // a desktop submit shortcut. The Send button is the
+                // canonical submit affordance on mobile (#78 iteration).
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
                   void send()
                 }
@@ -997,24 +1003,31 @@ export function ChatPage() {
             />
             <button
               type="submit"
-              // disabled is gated on isQueuing (uploads in flight) and
+              // disabled gates on isQueuing (uploads in flight) and
               // composer-empty only — NOT on `pending` (#78). When a
-              // chat call is in flight the button stays enabled and
-              // switches to "Queue +" so the user can stack follow-ups.
+              // chat call is in flight the button stays enabled so the
+              // user can queue follow-ups. Joe's spec verbatim:
+              // disabled = isQueuing || (empty text AND empty staged).
               disabled={isQueuing || (!input.trim() && staged.length === 0)}
               // preventDefault on mousedown stops the textarea from
               // blurring when the user taps Send (#71). On iOS that
               // first tap previously did "blur textarea + close
               // keyboard + show MobileNav" — the layout shift moved
               // the button mid-tap so the click missed and only the
-              // SECOND tap actually fired send. Keeping focus on the
-              // textarea preserves the current layout long enough for
-              // the click to land. The button still receives the click
-              // event normally.
+              // SECOND tap actually fired send.
               onMouseDown={(e) => e.preventDefault()}
-              className="rounded-md bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
+              // Label stays "Send" in all states — the chip above the
+              // composer is the queue indicator. Color shifts amber
+              // when a chat call is in flight so the user sees that
+              // tapping right now queues rather than fires (#78
+              // iteration — Joe asked for color over relabel).
+              className={`rounded-md px-4 py-2.5 text-sm font-medium transition-colors disabled:bg-slate-800 disabled:text-slate-500 ${
+                pending
+                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                  : 'bg-slate-100 text-slate-900 hover:bg-white'
+              }`}
             >
-              {pending ? 'Queue +' : 'Send'}
+              Send
             </button>
           </div>
         </div>
