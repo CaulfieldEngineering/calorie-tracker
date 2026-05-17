@@ -745,6 +745,18 @@ export function ChatPage() {
    * without further upload latency at drain time.
    */
   async function send() {
+    // Diagnostic log (devnote #93). Joe was seeing a permanently
+    // greyed-out Send button after the first message of a session.
+    // Capture the state values at submit time so any future regression
+    // surfaces in the console with the exact gate inputs.
+    console.log(
+      '[send] enter — pending=', pending,
+      'isQueuing=', isQueuing,
+      'drainingRef=', drainingRef.current,
+      'inputTrim=', input.trim().length,
+      'staged=', staged.length,
+      'queue=', queue.length,
+    )
     if (isQueuing) return
     if (!input.trim() && staged.length === 0) return
 
@@ -757,15 +769,17 @@ export function ChatPage() {
     setStaged([])
     setIsQueuing(true)
 
+    let content: ChatMessage['content']
+    let attachments: NocoAttachmentMeta[]
+    let failures = 0
     try {
       const settled = await Promise.allSettled(
         stagedSnap.map((a) => uploadImage(a.dataUrl)),
       )
-      const attachments: NocoAttachmentMeta[] = []
+      attachments = []
       const parts: ChatContentPart[] = []
       const text = inputSnap.trim()
       if (text) parts.push({ type: 'text', text })
-      let failures = 0
       for (const result of settled) {
         if (result.status === 'fulfilled') {
           const meta = result.value
@@ -791,45 +805,55 @@ export function ChatPage() {
         return
       }
 
-      const content: ChatMessage['content'] =
+      content =
         parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts
-
-      if (pending || drainingRef.current) {
-        // Queue mode — push onto the queue for the drain effect to
-        // pick up after the in-flight call completes.
-        setQueue((q) => [
-          ...q,
-          {
-            id: uid(),
-            content,
-            attachments,
-            preview: previewText(content),
-            queuedAt: Date.now(),
-          },
-        ])
-        if (failures > 0) {
-          setUiError(
-            `Queued without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
-            { flow: 'image-upload', stage: 'partial-queue', failureCount: failures },
-          )
-        }
-        return
-      }
-
-      // Fire-now mode.
-      try {
-        await fireMessage(content, attachments)
-        if (failures > 0 && !error) {
-          setUiError(
-            `Sent without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
-            { flow: 'image-upload', stage: 'partial-send', failureCount: failures },
-          )
-        }
-      } catch {
-        // fireMessage already set error.
-      }
     } finally {
+      // Release the upload gate as soon as the upload phase resolves
+      // — NOT after the chat call (#93). Previously the finally lived
+      // around the whole function including the fire-now `await
+      // fireMessage(...)`, so isQueuing stayed true for the entire AI
+      // reply (often 10–30s). The Send button's disabled gate is
+      // (isQueuing || empty), so the user saw a permanently greyed
+      // button and couldn't queue follow-ups. The gate's only real
+      // job is "uploads in flight" — once attachments are uploaded,
+      // composing the next message is fine regardless of pending.
       setIsQueuing(false)
+    }
+
+    if (pending || drainingRef.current) {
+      // Queue mode — push onto the queue for the drain effect to
+      // pick up after the in-flight call completes.
+      setQueue((q) => [
+        ...q,
+        {
+          id: uid(),
+          content,
+          attachments,
+          preview: previewText(content),
+          queuedAt: Date.now(),
+        },
+      ])
+      if (failures > 0) {
+        setUiError(
+          `Queued without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+          { flow: 'image-upload', stage: 'partial-queue', failureCount: failures },
+        )
+      }
+      return
+    }
+
+    // Fire-now mode. Intentionally NOT wrapped in isQueuing — see the
+    // #93 comment above.
+    try {
+      await fireMessage(content, attachments)
+      if (failures > 0 && !error) {
+        setUiError(
+          `Sent without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+          { flow: 'image-upload', stage: 'partial-send', failureCount: failures },
+        )
+      }
+    } catch {
+      // fireMessage already set error.
     }
   }
 
@@ -1101,10 +1125,13 @@ export function ChatPage() {
             />
             <button
               type="submit"
-              // disabled gates on isQueuing (uploads in flight) and
-              // composer-empty only — NOT on `pending` (#78). When a
-              // chat call is in flight the button stays enabled so the
-              // user can queue follow-ups. Joe's spec verbatim:
+              // disabled gates on isQueuing (uploads in flight ONLY —
+              // see #93 fix in send(); previously isQueuing wrapped
+              // the entire fire-now call so the button stayed grey
+              // for the whole AI reply window) and composer-empty —
+              // NOT on `pending` (#78). When a chat call is in flight
+              // the button stays enabled so the user can queue
+              // follow-ups. Joe's spec verbatim:
               // disabled = isQueuing || (empty text AND empty staged).
               disabled={isQueuing || (!input.trim() && staged.length === 0)}
               // preventDefault on mousedown stops the textarea from
