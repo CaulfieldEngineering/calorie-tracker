@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { deleteEntry, listEntries, recordManualDeletionEvent } from '../lib/api'
+import { reportError } from '../lib/errorReporter'
 import { loadSettings } from '../lib/settings'
 import { queueDeletion } from '../lib/deletion-queue'
 import { PageHeader } from '../components/PageHeader'
@@ -183,7 +184,13 @@ export function DiaryPage() {
         if (!cancelled) setEntries(rows)
       })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+        if (cancelled) return
+        const msg = e instanceof Error ? e.message : String(e)
+        setError(msg)
+        void reportError(msg, {
+          component: 'diary',
+          detail: { flow: 'list-entries', from: local.from, to: local.to },
+        })
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -262,7 +269,12 @@ export function DiaryPage() {
         console.warn('manual-delete chat event failed:', err)
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      void reportError(msg, {
+        component: 'diary',
+        detail: { flow: 'delete-entry', entryId: entry.Id },
+      })
     }
   }, [])
 

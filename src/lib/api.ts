@@ -275,7 +275,7 @@ export async function createDevNote(note: {
   severity?: DevNote['Severity']
   page?: string
   userAgent?: string
-  source?: 'manual' | 'ai'
+  source?: 'manual' | 'ai' | 'auto'
   /**
    * Inline base64 data URLs to upload as NocoDB attachments. The server
    * pipes each through the storage upload endpoint and stores the resulting

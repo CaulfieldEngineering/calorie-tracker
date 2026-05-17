@@ -17,6 +17,7 @@ import {
   peekDeletions,
 } from '../lib/deletion-queue'
 import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '../lib/composer-focus'
+import { reportError } from '../lib/errorReporter'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -206,6 +207,26 @@ export function ChatPage() {
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * NocoDB devnote ID for the most-recently auto-reported error
+   * (#79). Surfaced as a muted "(reported automatically · bug #N)"
+   * line under the red banner. Cleared whenever `error` clears.
+   */
+  const [reportedBugId, setReportedBugId] = useState<number | null>(null)
+  /**
+   * setError wrapper that ALSO files an auto-bug to NocoDB so Joe
+   * doesn't have to screenshot + manually report (#79). Passing null
+   * just clears the banner without reporting. Component context is
+   * baked in so reportError's dedupe key is stable across renders.
+   */
+  const setUiError = useCallback((message: string | null, detail?: Record<string, unknown>) => {
+    setError(message)
+    setReportedBugId(null)
+    if (!message) return
+    void reportError(message, { component: 'chat', detail }).then((id) => {
+      if (id != null) setReportedBugId(id)
+    })
+  }, [])
   /**
    * Message queue (devnote #78). While a chat call is in flight the
    * Send button switches to "Queue+" and any further sends land here
@@ -492,12 +513,15 @@ export function ChatPage() {
   }, [messages])
 
   async function addFiles(files: FileList | File[]) {
-    setError(null)
+    setUiError(null)
     try {
       const next = await filesToAttachments(files)
       if (next.length) setStaged((s) => [...s, ...next])
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setUiError(e instanceof Error ? e.message : String(e), {
+        flow: 'attach-files',
+        fileCount: Array.from(files).length,
+      })
     }
   }
 
@@ -509,12 +533,15 @@ export function ChatPage() {
       .filter((f): f is File => !!f)
     if (!files.length) return
     e.preventDefault()
-    setError(null)
+    setUiError(null)
     try {
       const atts = await Promise.all(files.map(fileToAttachment))
       setStaged((s) => [...s, ...atts])
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setUiError(err instanceof Error ? err.message : String(err), {
+        flow: 'paste-image',
+        fileCount: files.length,
+      })
     }
   }
 
@@ -542,7 +569,7 @@ export function ChatPage() {
     pinnedToBottomRef.current = true
     setMessages((cur) => [...cur, userMsg])
     setPending(true)
-    setError(null)
+    setUiError(null)
     try {
       const settings = loadSettings()
       const conversationHasImages =
@@ -591,15 +618,30 @@ export function ChatPage() {
       })
       if (res.modelError) {
         const msg = `AI failed: ${res.modelError} (your message was saved)`
-        setError(msg)
+        setUiError(msg, {
+          flow: 'chat-call',
+          stage: 'modelError',
+          model,
+          attachmentCount: attachments.length,
+        })
         throw new Error(msg)
       }
       if (res.persistError) {
-        setError(`Some messages did not save: ${res.persistError}`)
+        setUiError(`Some messages did not save: ${res.persistError}`, {
+          flow: 'chat-call',
+          stage: 'persistError',
+          model,
+        })
         // Non-fatal — don't throw; the chat went through.
       }
     } catch (e) {
-      if (!error) setError(e instanceof Error ? e.message : String(e))
+      if (!error) {
+        setUiError(e instanceof Error ? e.message : String(e), {
+          flow: 'chat-call',
+          stage: 'thrown',
+          attachmentCount: attachments.length,
+        })
+      }
       throw e
     } finally {
       setPending(false)
@@ -653,8 +695,9 @@ export function ChatPage() {
         // All-failed-and-no-text: restore composer for retry.
         setStaged(stagedSnap)
         setInput(inputSnap)
-        setError(
+        setUiError(
           `${failures} photo${failures === 1 ? '' : 's'} failed to upload — try again.`,
+          { flow: 'image-upload', stage: 'all-failed', failureCount: failures },
         )
         return
       }
@@ -676,8 +719,9 @@ export function ChatPage() {
           },
         ])
         if (failures > 0) {
-          setError(
+          setUiError(
             `Queued without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+            { flow: 'image-upload', stage: 'partial-queue', failureCount: failures },
           )
         }
         return
@@ -687,8 +731,9 @@ export function ChatPage() {
       try {
         await fireMessage(content, attachments)
         if (failures > 0 && !error) {
-          setError(
+          setUiError(
             `Sent without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+            { flow: 'image-upload', stage: 'partial-send', failureCount: failures },
           )
         }
       } catch {
@@ -739,12 +784,12 @@ export function ChatPage() {
   function clearQueueAndResume() {
     setQueue([])
     setPaused(false)
-    setError(null)
+    setUiError(null)
   }
 
   function resumeQueue() {
     setPaused(false)
-    setError(null)
+    setUiError(null)
   }
 
   return (
@@ -795,6 +840,14 @@ export function ChatPage() {
               className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
             >
               <div>{error}</div>
+              {reportedBugId != null && (
+                // Passive log-entry indicator (#79). Muted italics so it
+                // doesn't compete with the error itself — the goal is
+                // "you don't need to screenshot this", not a celebration.
+                <div className="mt-1 text-[10px] italic text-rose-400/70">
+                  reported automatically · bug #{reportedBugId}
+                </div>
+              )}
               {paused && queue.length > 0 && (
                 // Queue-paused recovery (#78): last drained message
                 // failed; AI context may be inconsistent. Let the user
