@@ -204,7 +204,7 @@ export interface DevNote {
   Type: DevNoteType
   Severity: DevNoteSeverity
   Status: DevNoteStatus
-  Source: 'manual' | 'ai'
+  Source: 'manual' | 'ai' | 'auto'
   Page?: string
   UserAgent?: string
   CreatedAt?: string

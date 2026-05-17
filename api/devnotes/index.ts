@@ -55,7 +55,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         Type: body.type ?? 'note',
         Severity: body.severity ?? 'medium',
         Status: 'open',
-        Source: body.source === 'ai' ? 'ai' : 'manual',
+        // Source: 'ai' / 'manual' / 'auto'. 'auto' lands here from the
+        // client-side errorReporter when a red banner in chat fires
+        // (devnote #79). NocoDB's Source column must accept 'auto' as
+        // a select value; if it doesn't, the create fails and the
+        // reporter swallows silently per its no-recurse contract.
+        Source:
+          body.source === 'ai' || body.source === 'auto'
+            ? body.source
+            : 'manual',
         Page: body.page ?? '',
         UserAgent: body.userAgent ?? '',
       }
