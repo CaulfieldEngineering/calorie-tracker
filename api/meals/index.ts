@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
-  listRecords,
+  listAllRecords,
   tableIds,
   uploadDataUrl,
   type NocoAttachmentMeta,
@@ -31,8 +31,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const where = q
         ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`
         : undefined
-      const result = await listRecords(tableId, { where, sort, limit: 200 })
-      res.status(200).json(result)
+      // Paginate (devnote #90) — Meals can grow past NocoDBs 100-row
+      // single-page cap. listAllRecords loops; the limit param above
+      // was effectively 100 in practice and a power user could lose
+      // saved meals from the picker.
+      const result = await listAllRecords(tableId, { where, sort })
+      res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
       return
     }
 

@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
-  listRecords,
+  listAllRecords,
   tableIds,
   uploadDataUrl,
   type NocoAttachmentMeta,
@@ -18,12 +18,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         status ? `(Status,eq,${status})` : null,
         type ? `(Type,eq,${type})` : null,
       ].filter(Boolean).join('~and')
-      const result = await listRecords(tableId, {
+      // Paginate (devnote #90) — the devnotes table is at 90+ rows
+      // and growing; NocoDB caps single-page at 100. listAllRecords
+      // loops until isLastPage. limit param is no longer relevant.
+      const result = await listAllRecords(tableId, {
         where: where || undefined,
         sort: '-CreatedAt',
-        limit: 200,
       })
-      res.status(200).json(result)
+      res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
       return
     }
 
