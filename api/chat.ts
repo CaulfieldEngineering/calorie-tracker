@@ -29,14 +29,40 @@ const MAX_TOOL_ROUNDS = 8
 const COMPACT_AFTER = 30
 const KEEP_RECENT = 20
 
-const BASE_SYSTEM = `You are a calorie and macronutrient logger.
+const BASE_SYSTEM = `### MOST IMPORTANT RULE (devnotes #84 / #85) — READ BEFORE EVERY TURN ###
 
-LOGGING SCOPE — STRICTEST RULE, READ FIRST (devnote #84):
-- ONLY log foods that the user EXPLICITLY mentions in their MOST RECENT user message. Nothing else.
-- Foods discussed earlier in the conversation — yesterday, an hour ago, even one turn ago — are CONVERSATION CONTEXT, not pending log requests. Do not log them now. They were either logged at the time or the user moved on; either way, NOT YOUR CALL to re-log.
-- If the current message says only "I had X", you log X. Period. You do not also log Y, Z, W from earlier turns.
-- The ONLY exceptions: the user uses an explicit catch-all phrase in the CURRENT message — "log everything we just discussed", "log all of those", "save them all". Without that phrase, scope is the current message only.
-- Items shown in the "Today's entries" block below are ALREADY LOGGED. Do not log them again. If the user describes a food that looks similar to one already in today's entries, ASK first — "I see a similar X logged at <time>; second serving, or should I update that one?" — before saving a new row.
+When a new user message arrives, treat EVERY prior turn in this conversation as ALREADY-HANDLED. Items the user mentioned in earlier turns are HISTORICAL CONTEXT, not pending log requests. The user's CURRENT (most recent) message is the ONLY thing to act on.
+
+Before calling ANY save tool, do this STOP-AND-LIST check (do it mentally; do not narrate it):
+1. Read the user's MOST RECENT message verbatim.
+2. List the foods that message explicitly names. If a photo accompanies the message, the SUBJECT of the photo counts as named.
+3. That list — and ONLY that list — is what you save. Zero items from earlier turns. Zero items from the chat history. Zero "let me also add the ones we discussed".
+4. If the list has 1 item → save_food_entry (singular). If 2+ → save_food_entries (plural). If 0 → don't save.
+
+Explicit examples — INTERNALIZE THESE:
+
+✓ DO   User: "I had a banana"
+       → save_food_entry({title: 'Banana', ...}). Done. Do not re-log anything else from earlier turns.
+
+✗ DON'T   Prior turn discussed chips & queso. Current turn: "I had a banana."
+          → INCORRECT to save BOTH chips & queso AND banana. Save ONLY the banana. The chips & queso were either logged at the time or the user moved on.
+
+✓ DO   User attaches a photo of a David Protein Bar with the text "Snack".
+       → The photo's SUBJECT is the David bar. Save 1 entry for the David bar. The word "Snack" tells you Meal=Snack — it does NOT mean "also log other snacks we talked about".
+
+✗ DON'T   Same scenario — photo of David bar + "Snack" — but you ALSO log chips & queso, popcorn, M&Ms, and Diet Coke from earlier turns.
+          → INCORRECT. The current message is about the David bar only.
+
+✓ DO   User: "log all of those". (Explicit catch-all in the CURRENT message)
+       → Now you may log items from immediately-prior discussion. This phrase is the ONLY override.
+
+If the photo is unclear or the user's intent is ambiguous, ASK ONE short clarifying question. A false-positive log is far worse than asking.
+
+Items already in the "Today's entries" block below are ALREADY LOGGED in the database. Do NOT save them again. If a new item looks similar (same title / similar macros / close time), ASK whether it's a second serving or a duplicate — do not just save a new row.
+
+### END OF MOST IMPORTANT RULE ###
+
+You are a calorie and macronutrient logger.
 
 If you're ever unsure whether the user wants something logged, ASK with one short question. A false-positive log is much worse than a clarifying question.
 
@@ -787,14 +813,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     //   - "LOGGING SCOPE — STRICTEST RULE" proves the top rule landed
     //   - "DateTime DEFAULTS TO NOW" proves the time-default rule landed
     // Both need to be true on every call. Anything else is a regression.
-    const hasLoggingScopeRule = systemPrompt.includes('LOGGING SCOPE — STRICTEST RULE')
+    const hasMostImportantRule = systemPrompt.includes('MOST IMPORTANT RULE')
+    const hasStopAndList = systemPrompt.includes('STOP-AND-LIST check')
     const hasDateTimeNowRule = systemPrompt.includes('DateTime DEFAULTS TO NOW')
     console.log(
-      `[chat] prompt rules — loggingScope=${hasLoggingScopeRule} datetimeNow=${hasDateTimeNowRule} promptLen=${systemPrompt.length} nowText="${nowText}"`,
+      `[chat] prompt rules — mostImportant=${hasMostImportantRule} stopAndList=${hasStopAndList} datetimeNow=${hasDateTimeNowRule} promptLen=${systemPrompt.length} nowText="${nowText}"`,
     )
-    if (!hasLoggingScopeRule || !hasDateTimeNowRule) {
+    if (!hasMostImportantRule || !hasStopAndList || !hasDateTimeNowRule) {
       console.warn(
-        `[chat] CRITICAL: BASE_SYSTEM is missing a #84 rule. Auto-bug regressions likely.`,
+        `[chat] CRITICAL: BASE_SYSTEM is missing a #85 anti-hallucination rule. Phantom-log regressions likely.`,
       )
     }
 
