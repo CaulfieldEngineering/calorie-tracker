@@ -263,6 +263,68 @@ export function ChatPage() {
     writeCache({ messages })
   }, [messages])
 
+  /**
+   * Pull the full ChatHistory from the server and reconcile into
+   * local state (used by both the post-send refresh and the #87
+   * placeholder-leak guard). Silent on failure — the user's actual
+   * send already succeeded; a stale-URL refresh failing is not
+   * worth surfacing.
+   */
+  const refetchHistorySilent = useCallback(async () => {
+    try {
+      const rows = await listChatMessages()
+      const restored = rows.map(rowToMessage)
+      setMessages((cur) => {
+        // Same guard as the mount effect — don't clobber a longer
+        // local cache with a shorter server result.
+        const localReal = cur.filter((m) => m.id !== 'greeting').length
+        if (restored.length >= localReal) return restored
+        return cur
+      })
+    } catch {
+      // ignore — see jsdoc
+    }
+  }, [])
+
+  /**
+   * Placeholder-leak guard (devnote #87). The `__cached_image__`
+   * sentinel only legitimately appears in state right after initial
+   * mount-from-cache, before the server fetch replaces it. If state
+   * still carries it after a chat send / refetch cycle, something
+   * upstream is wrong — most likely the server fetch failed silently
+   * or the length-guard kept the placeholder-bearing cache rows.
+   *
+   * Logs the message ids that carry the sentinel and force-schedules
+   * a refetch. After two failed refetch attempts, gives up to avoid
+   * an infinite loop.
+   */
+  const placeholderRefetchAttemptsRef = useRef(0)
+  useEffect(() => {
+    const stale = messages.filter(
+      (m) =>
+        m.id !== 'greeting' &&
+        Array.isArray(m.content) &&
+        m.content.some(
+          (p) => p.type === 'image_url' && p.image_url.url === '__cached_image__',
+        ),
+    )
+    if (stale.length === 0) {
+      placeholderRefetchAttemptsRef.current = 0
+      return
+    }
+    if (placeholderRefetchAttemptsRef.current >= 2) {
+      console.warn(
+        `[chat] still ${stale.length} placeholder message(s) after 2 refetch attempts — giving up to avoid a loop`,
+      )
+      return
+    }
+    placeholderRefetchAttemptsRef.current += 1
+    console.warn(
+      `[chat] state has ${stale.length} __cached_image__ placeholder message(s) — scheduling refetch (attempt ${placeholderRefetchAttemptsRef.current}). Ids: ${stale.map((m) => m.id).join(', ')}`,
+    )
+    void refetchHistorySilent()
+  }, [messages, refetchHistorySilent])
+
   // Reset composer-focus state if the page unmounts while focused —
   // textarea blur usually fires first, but route changes can race that
   // and leave the nav hidden on Diary / Meals (#63).
@@ -641,23 +703,11 @@ export function ChatPage() {
    * local state. Used both by the mount effect (initial load) and
    * the post-send refresh (#86). Silent on failure — the user's
    * current send already succeeded; a stale-URL refresh failing is
-   * not worth surfacing.
+   * not worth surfacing. Defined near top of component (just below
+   * setMessages declaration) so the #87 placeholder-leak guard can
+   * forward-reference it without TDZ shenanigans.
    */
-  const refetchHistorySilent = useCallback(async () => {
-    try {
-      const rows = await listChatMessages()
-      const restored = rows.map(rowToMessage)
-      setMessages((cur) => {
-        // Same guard as the mount effect — don't clobber a longer
-        // local cache with a shorter server result.
-        const localReal = cur.filter((m) => m.id !== 'greeting').length
-        if (restored.length >= localReal) return restored
-        return cur
-      })
-    } catch {
-      // ignore — see jsdoc
-    }
-  }, [])
+  // refetchHistorySilent — see top-of-component declaration.
 
   /**
    * Send entry point. Routes to immediate fire OR queue based on
