@@ -779,6 +779,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       `[chat] OpenRouter round 0 — conversation length=${conversation.length}, tail role=${finalTail?.role ?? 'none'}, strippedTrailingUsers=${strippedTrailingUsers}`,
     )
 
+    // Prompt-rule observability (devnote #84). After Joe hit the
+    // logging-hallucination regression we want a way to confirm in
+    // Vercel logs that the tightened BASE_SYSTEM actually reached the
+    // LLM on every chat call. Searching for two marker strings beats
+    // dumping the full ~10KB prompt:
+    //   - "LOGGING SCOPE — STRICTEST RULE" proves the top rule landed
+    //   - "DateTime DEFAULTS TO NOW" proves the time-default rule landed
+    // Both need to be true on every call. Anything else is a regression.
+    const hasLoggingScopeRule = systemPrompt.includes('LOGGING SCOPE — STRICTEST RULE')
+    const hasDateTimeNowRule = systemPrompt.includes('DateTime DEFAULTS TO NOW')
+    console.log(
+      `[chat] prompt rules — loggingScope=${hasLoggingScopeRule} datetimeNow=${hasDateTimeNowRule} promptLen=${systemPrompt.length} nowText="${nowText}"`,
+    )
+    if (!hasLoggingScopeRule || !hasDateTimeNowRule) {
+      console.warn(
+        `[chat] CRITICAL: BASE_SYSTEM is missing a #84 rule. Auto-bug regressions likely.`,
+      )
+    }
+
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
 
