@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
 import {
   createRecord,
+  listAllRecords,
   listRecords,
   tableIds,
   uploadDataUrl,
@@ -806,10 +807,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // it means we lose context for the prior failed turn but the
     // current send still goes through cleanly. Far better than the
     // alternative of Bedrock 400-ing because of a trailing assistant.
-    const historyResult = await listRecords<Record<string, unknown>>(tableId, {
+    // Paginated full read (devnote #90). NocoDB Cloud caps single
+    // responses at pageSize=100. The previous limit:1000 silently
+    // truncated to the OLDEST 100 messages — once the table grew
+    // past 100, the AI's "conversation history" was a stale slice
+    // and the most recent turns never reached the model. Plausible
+    // contributor to the multi-round hallucination saga
+    // (#84/#85/#88) where the AI kept re-logging yesterday's items.
+    const historyResult = await listAllRecords<Record<string, unknown>>(tableId, {
       sort: 'Id',
-      limit: 1000,
     })
+    console.log(
+      `[chat] history fetch: ${historyResult.list.length} rows in ${historyResult.pagesFetched} page(s); totalRows=${historyResult.pageInfo.totalRows}`,
+    )
     const fromDb = historyResult.list
       .map(rowToMessage)
       .filter((m): m is ORMessage => m !== null)

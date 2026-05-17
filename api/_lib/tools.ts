@@ -1,6 +1,7 @@
 import {
   createRecord,
   deleteRecord,
+  listAllRecords,
   listRecords,
   tableIds,
   updateRecord,
@@ -997,10 +998,13 @@ export async function executeTool(
         fetchFrom ? `(DateTime,ge,exactDate,${fetchFrom})` : null,
         fetchTo ? `(DateTime,le,exactDate,${fetchTo})` : null,
       ].filter(Boolean).join('~and')
-      const result = await listRecords<Record<string, unknown>>(tableId, {
+      // Paginate (devnote #90) — a wide date range can easily blow
+      // past NocoDBs single-page 100-row cap; the previous limit:200
+      // was actually 100 in practice and the AI was getting a
+      // truncated view of the users history.
+      const result = await listAllRecords<Record<string, unknown>>(tableId, {
         where: where || undefined,
         sort: '-DateTime',
-        limit: 200,
       })
       const filtered =
         from || to
