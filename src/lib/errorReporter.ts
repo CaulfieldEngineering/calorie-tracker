@@ -67,10 +67,15 @@ function reportingEnabled(): boolean {
  *  - Collapse digit runs to `#`
  *  - Trim to the first ~80 chars after normalization
  */
-function signatureStem(msg: string): string {
+export function signatureStem(msg: string): string {
   return msg
     .toLowerCase()
-    .replace(/[a-f0-9]{6,}-?[a-f0-9-]+/g, '*') // hex / trace tokens
+    // Vercel-style trace tokens: "iad1::74vd7-1778199328575-..." — the
+    // alphanumeric prefix before `::` plus everything attached to it.
+    // Matched first because the suffix would otherwise be partially
+    // captured by the hex pass below.
+    .replace(/\b[a-z]{2,5}\d*::\S+/gi, '<trace>')
+    .replace(/[a-f0-9]{6,}-?[a-f0-9-]+/g, '*') // hex / hash tails
     .replace(/\b\d+\b/g, '#') // digit runs (counts, sizes)
     .replace(/\s+/g, ' ')
     .trim()
@@ -165,7 +170,7 @@ function sanitizeStringValue(s: string): string {
   return cleaned
 }
 
-function sanitizeDetail(detail: Record<string, unknown>): Record<string, unknown> {
+export function sanitizeDetail(detail: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(detail)) {
     if (v == null || typeof v === 'number' || typeof v === 'boolean') {
