@@ -164,9 +164,22 @@ export async function reportError(
       source: 'auto',
     })
     return typeof note?.Id === 'number' ? note.Id : null
-  } catch {
+  } catch (err) {
     // Reporter contract: never raise. The user already sees the
     // original error; we just couldn't file the ticket.
+    //
+    // Loud log though (#81). The previous silent-swallow hid a
+    // months-long auto-report outage caused by the Source single-
+    // select column not having "auto" in its options. A console.error
+    // with this stable prefix surfaces in browser devtools AND in
+    // Vercel function logs, so the next time auto-reporting
+    // regresses we see it the next page reload — not weeks later
+    // when Joe screenshots a still-untriaged error.
+    console.error(
+      '[auto-report] createDevNote failed; auto-bug NOT filed:',
+      err instanceof Error ? err.message : err,
+      { originalError: message, route, sha },
+    )
     return null
   }
 }

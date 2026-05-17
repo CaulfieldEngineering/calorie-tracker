@@ -69,6 +69,33 @@ export function EventCard({ toolName, result }: Props) {
     )
   }
 
+  if (action === 'updated_many') {
+    // Stack one single-entry "updated" card per item (#80). Same
+    // visual pattern as logged_many — emerald amber-rimmed "Updated"
+    // style per entry. before_entries carries the pre-update
+    // snapshots so the kcal-strikethrough diff renders correctly on
+    // each card.
+    const items = (result.entries ?? []) as FoodEntry[]
+    const befores = (result.before_entries ?? []) as FoodEntry[]
+    if (items.length === 0 && !result.error) return null
+    return (
+      <div className="flex flex-col gap-2">
+        {items.map((e, i) => (
+          <EventCard
+            key={e.Id ?? `bulk-upd-${i}`}
+            toolName="update_food_entry"
+            result={{ ok: true, action: 'updated', entry: e, before: befores[i] }}
+          />
+        ))}
+        {result.failed_indices && result.failed_indices.length > 0 && (
+          <div className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-300">
+            {result.failed_indices.length} of {items.length + result.failed_indices.length} entries failed to update — re-ask the assistant to retry just those.
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (action === 'devnote' && result.devnote) {
     const n = result.devnote as DevNote
     const Icon = DEVNOTE_ICON[n.Type] ?? FileText
