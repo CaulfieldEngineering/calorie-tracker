@@ -9,6 +9,8 @@ import { queueDeletion } from '../lib/deletion-queue'
 import { PageHeader } from '../components/PageHeader'
 import { EntryDetailModal } from '../components/EntryDetailModal'
 import { SwipeableRow } from '../components/SwipeableRow'
+import { SkeletonList } from '../components/Skeleton'
+import { ErrorBanner } from '../components/ErrorBanner'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -169,6 +171,9 @@ export function DiaryPage() {
    */
   const local = useMemo(() => localBounds(range, anchor), [range, anchor])
   const offsetMinutes = useMemo(() => localOffsetMinutes(), [])
+  /** Bump to force a manual refetch — used by the Retry button on the
+   *  error banner (devnote #83 batch 2). */
+  const [refetchTick, setRefetchTick] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -198,7 +203,7 @@ export function DiaryPage() {
     return () => {
       cancelled = true
     }
-  }, [local])
+  }, [local, refetchTick])
 
   /**
    * Post-filter the fetched UTC window down to entries whose LOCAL date
@@ -328,6 +333,7 @@ export function DiaryPage() {
           totals={totals}
           loading={loading}
           error={error}
+          onRetry={() => setRefetchTick((n) => n + 1)}
           dailyKcalTarget={settings.dailyKcal}
           dailyProteinTarget={settings.dailyProteinG}
           offsetMinutes={offsetMinutes}
@@ -342,6 +348,7 @@ export function DiaryPage() {
           totals={totals}
           loading={loading}
           error={error}
+          onRetry={() => setRefetchTick((n) => n + 1)}
           offsetMinutes={offsetMinutes}
           onOpenEntry={setDetailEntry}
         />
@@ -421,6 +428,7 @@ function DayView({
   totals,
   loading,
   error,
+  onRetry,
   dailyKcalTarget,
   dailyProteinTarget,
   offsetMinutes,
@@ -433,6 +441,7 @@ function DayView({
   totals: Totals
   loading: boolean
   error: string | null
+  onRetry: () => void
   dailyKcalTarget: number
   dailyProteinTarget: number
   offsetMinutes: number
@@ -492,12 +501,8 @@ function DayView({
       </div>
 
       <div className="mx-auto mt-2 flex min-h-0 w-full max-w-3xl flex-1 flex-col">
-        {loading && <div className="text-xs text-slate-500">Loading…</div>}
-        {error && (
-          <div role="alert" className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
+        {loading && entries.length === 0 && !error && <SkeletonList count={4} />}
+        {error && <ErrorBanner message={error} onRetry={onRetry} />}
         {!loading && entries.length === 0 && !error && (
           <div className="rounded-md border border-dashed border-slate-800 px-4 py-8 text-center text-xs text-slate-500">
             No entries logged. Open Chat to log something.
@@ -676,6 +681,7 @@ function RangeView({
   totals,
   loading,
   error,
+  onRetry,
   offsetMinutes,
   onOpenEntry,
 }: {
@@ -683,6 +689,7 @@ function RangeView({
   totals: Totals
   loading: boolean
   error: string | null
+  onRetry: () => void
   offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
 }) {
@@ -704,12 +711,8 @@ function RangeView({
           </div>
         </div>
 
-        {loading && <div className="text-xs text-slate-500">Loading…</div>}
-        {error && (
-          <div role="alert" className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
+        {loading && entries.length === 0 && !error && <SkeletonList count={4} />}
+        {error && <ErrorBanner message={error} onRetry={onRetry} />}
 
         {!loading && entries.length === 0 && !error && (
           <div className="rounded-md border border-dashed border-slate-800 px-4 py-10 text-center text-xs text-slate-500">
