@@ -162,6 +162,28 @@ function hasImages(content: ChatMessage['content']): boolean {
   return Array.isArray(content) && content.some((p) => p.type === 'image_url')
 }
 
+/**
+ * Plain-text preview of a message's content for the queue chip
+ * (devnote #78). Falls back to a "(N photos)" placeholder when the
+ * message has no text portion — image-only queued messages still
+ * need a readable label in the queue list.
+ */
+function previewText(content: ChatMessage['content']): string {
+  if (content == null) return ''
+  if (typeof content === 'string') return content
+  const textParts = content
+    .filter(
+      (p): p is import('../lib/types').ChatTextPart =>
+        p.type === 'text' && typeof p.text === 'string',
+    )
+    .map((p) => p.text.trim())
+    .filter(Boolean)
+  if (textParts.length > 0) return textParts.join(' ')
+  const imageCount = content.filter((p) => p.type === 'image_url').length
+  if (imageCount > 0) return `(${imageCount} photo${imageCount === 1 ? '' : 's'})`
+  return ''
+}
+
 export function ChatPage() {
   const initial = readCache()
   const [messages, setMessages] = useState<ChatMessage[]>(
@@ -184,6 +206,35 @@ export function ChatPage() {
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * Message queue (devnote #78). While a chat call is in flight the
+   * Send button switches to "Queue+" and any further sends land here
+   * instead of firing immediately. A drain effect below pops one item
+   * at a time after the in-flight call finishes. Image attachments are
+   * uploaded at queue time (not drain time) so the drain step is a
+   * single fast chat call per message.
+   */
+  interface QueuedMessage {
+    id: string
+    content: ChatMessage['content']
+    attachments: NocoAttachmentMeta[]
+    /** Plain-text preview used in the queue chip — derived from content. */
+    preview: string
+    queuedAt: number
+  }
+  const [queue, setQueue] = useState<QueuedMessage[]>([])
+  /** True while a queue add is in progress (uploads in flight). */
+  const [isQueuing, setIsQueuing] = useState(false)
+  /**
+   * Paused: a drained message just errored, so don't auto-fire the
+   * next. The user picks "Send next anyway" or "Cancel queued". Lifted
+   * out of the drain effect so the UI can reflect it.
+   */
+  const [paused, setPaused] = useState(false)
+  /** Mutex preventing the drain effect from double-firing while a
+   *  drained chat call is mid-flight (React batches setPending so the
+   *  effect can otherwise re-trigger before the pending=true commits). */
+  const drainingRef = useRef(false)
   /**
    * Lightbox state is now a (urls, index) tuple instead of a single src.
    * Multi-image chat bubbles (devnote #36) open the lightbox with the
@@ -471,125 +522,49 @@ export function ChatPage() {
     setStaged((s) => s.filter((a) => a.id !== id))
   }
 
-  async function send() {
-    if (pending) return
-    if (!input.trim() && staged.length === 0) return
-
-    // Capture the staged set before clearing so the upload step below
-    // operates on a stable snapshot — any new image staged mid-send
-    // ships on the next message, not this one.
-    const stagedNow = staged
-    // Optimistic user message: render with the in-memory data URLs so
-    // the user sees their photos immediately. After the upload
-    // completes we swap to hosted URLs for memory efficiency.
-    const optimisticParts: ChatContentPart[] = []
-    if (input.trim()) optimisticParts.push({ type: 'text', text: input.trim() })
-    for (const a of stagedNow) {
-      optimisticParts.push({ type: 'image_url', image_url: { url: a.dataUrl } })
-    }
-    const optimisticContent: ChatMessage['content'] =
-      optimisticParts.length === 1 && optimisticParts[0].type === 'text'
-        ? optimisticParts[0].text
-        : optimisticParts
+  /**
+   * Fire one chat call with a prepared content + attachments. Used
+   * both for direct sends and for queue drains (#78). Manages pending
+   * state, optimistic bubble, deletion-queue snapshot/clear, and
+   * error surface. Throws so callers can detect failures (the drain
+   * effect uses that to pause).
+   */
+  async function fireMessage(
+    content: ChatMessage['content'],
+    attachments: NocoAttachmentMeta[],
+  ): Promise<void> {
     const userMsg: ChatMessage = {
       id: uid(),
       role: 'user',
-      content: optimisticContent,
+      content,
       createdAt: Date.now(),
     }
-    // Sending always re-pins to the bottom — the user just acted.
     pinnedToBottomRef.current = true
     setMessages((cur) => [...cur, userMsg])
-    setInput('')
-    setStaged([])
     setPending(true)
     setError(null)
-
     try {
-      // Pre-upload step (devnotes #67, #72). Each staged image goes
-      // through /api/upload-images so each request stays well under
-      // Vercel's ~4.5 MB function-payload limit. We fan all uploads
-      // out in PARALLEL via Promise.allSettled so that:
-      //   1. A single failed upload doesn't abort the whole send —
-      //      we still ship the chat message with whatever DID upload
-      //      and surface a non-fatal warning ("X photos failed").
-      //   2. Multi-photo sends complete in roughly one upload's
-      //      latency instead of N — on iOS LTE the previous
-      //      sequential await chain took ~10s for 11 photos.
-      // Server's nocoFetch has retry-with-backoff for 429s so
-      // parallel bursts don't actually fail the rate limiter; they
-      // just add a few hundred ms to the slowest request.
-      const settled = await Promise.allSettled(
-        stagedNow.map((a) => uploadImage(a.dataUrl)),
-      )
-      const userMessageAttachments: NocoAttachmentMeta[] = []
-      const uploadedParts: ChatContentPart[] = []
-      if (input.trim()) uploadedParts.push({ type: 'text', text: input.trim() })
-      let uploadFailures = 0
-      for (const result of settled) {
-        if (result.status === 'fulfilled') {
-          const meta = result.value
-          userMessageAttachments.push(meta)
-          const hostedUrl = meta.signedUrl ?? meta.url
-          if (hostedUrl) {
-            uploadedParts.push({ type: 'image_url', image_url: { url: hostedUrl } })
-          }
-        } else {
-          uploadFailures += 1
-          console.warn('image upload failed:', result.reason)
-        }
-      }
-
-      // All-failed-and-no-text guard: nothing to send. Restore the
-      // staged set so the user can retry without re-attaching, drop
-      // the optimistic bubble, and surface a clear error.
-      if (uploadedParts.length === 0) {
-        setMessages((cur) => cur.filter((m) => m.id !== userMsg.id))
-        setStaged(stagedNow)
-        setError(
-          `${uploadFailures} photo${uploadFailures === 1 ? '' : 's'} failed to upload — try again.`,
-        )
-        setPending(false)
-        return
-      }
-
-      const sentContent: ChatMessage['content'] =
-        uploadedParts.length === 1 && uploadedParts[0].type === 'text'
-          ? uploadedParts[0].text
-          : uploadedParts
-      // Swap the optimistic user message to hosted-URL form before the
-      // chat call, so the on-screen bubble matches the wire payload
-      // and the data URLs can be GC'd. Failed uploads disappear from
-      // the bubble at this point — the warning below tells the user
-      // the message went without them.
-      setMessages((cur) =>
-        cur.map((m) => (m.id === userMsg.id ? { ...m, content: sentContent } : m)),
-      )
-
       const settings = loadSettings()
-      const conversationHasImages = hasImages(sentContent) || messages.some((m) => hasImages(m.content))
+      const conversationHasImages =
+        hasImages(content) || messages.some((m) => hasImages(m.content))
       const model =
         (conversationHasImages && settings.visionModel) ||
         settings.reasoningModel ||
         undefined
 
-      // Snapshot any queued manual-deletion context (devnote #62). We
-      // peek (don't clear yet) so a network failure leaves the queue
-      // intact for the next attempt; clearDeletions runs only after the
-      // server returns. The deletedAt timestamps act as stable IDs so
-      // any deletions queued WHILE the request is in flight aren't
-      // accidentally dropped.
+      // Snapshot deletion context at fire time (#62) — handles both
+      // direct sends and drained-from-queue messages uniformly. A
+      // deletion queued while the user was composing a queued message
+      // still gets included when this fires.
       const queuedDeletions = peekDeletions()
       const userActionContext = formatDeletionsForPrompt(queuedDeletions)
 
       const res = await postChat({
-        message: { role: 'user', content: sentContent },
+        message: { role: 'user', content },
         model,
-        // Local wall-clock + offset, so server-side date math reflects the
-        // user's actual day (see src/lib/time.ts for the TZ contract).
         clientNow: localIsoNow(),
         ...(userActionContext ? { userActionContext } : {}),
-        ...(userMessageAttachments.length ? { userMessageAttachments } : {}),
+        ...(attachments.length ? { userMessageAttachments: attachments } : {}),
       })
 
       if (queuedDeletions.length > 0) {
@@ -605,8 +580,6 @@ export function ChatPage() {
         createdAt: Date.now(),
       }))
       setMessages((cur) => {
-        // If the server swapped our data URLs for hosted URLs, replace the
-        // user message we just rendered so memory stays lean.
         const next = res.userMessage
           ? cur.map((m) =>
               m.id === userMsg.id
@@ -617,26 +590,161 @@ export function ChatPage() {
         return [...next, ...appended]
       })
       if (res.modelError) {
-        setError(`AI failed: ${res.modelError} (your message was saved)`)
-      } else if (res.persistError) {
+        const msg = `AI failed: ${res.modelError} (your message was saved)`
+        setError(msg)
+        throw new Error(msg)
+      }
+      if (res.persistError) {
         setError(`Some messages did not save: ${res.persistError}`)
-      } else if (uploadFailures > 0) {
-        // Non-fatal: chat call succeeded, message is in the log, just
-        // some photos didn't make it (#72). Worded so the user knows
-        // they don't need to retry the whole message.
-        setError(
-          `Sent without ${uploadFailures} photo${uploadFailures === 1 ? '' : 's'} that failed to upload.`,
-        )
+        // Non-fatal — don't throw; the chat went through.
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (!error) setError(e instanceof Error ? e.message : String(e))
+      throw e
     } finally {
       setPending(false)
-      // Smooth scroll AFTER the new messages are committed to the DOM. The
-      // useLayoutEffect handles the auto-scroll for typical "pinned" cases;
-      // this animation is purely cosmetic for the user-initiated send.
       requestAnimationFrame(() => scrollToBottom('smooth'))
     }
+  }
+
+  /**
+   * Send entry point. Routes to immediate fire OR queue based on
+   * whether a chat call is already in flight (#78). Uploads happen
+   * up-front in either path so a queued message is ready to fire
+   * without further upload latency at drain time.
+   */
+  async function send() {
+    if (isQueuing) return
+    if (!input.trim() && staged.length === 0) return
+
+    // Optimistically clear composer immediately so the user can type
+    // the next message while uploads run. If the upload fails we
+    // restore staged below.
+    const stagedSnap = staged
+    const inputSnap = input
+    setInput('')
+    setStaged([])
+    setIsQueuing(true)
+
+    try {
+      const settled = await Promise.allSettled(
+        stagedSnap.map((a) => uploadImage(a.dataUrl)),
+      )
+      const attachments: NocoAttachmentMeta[] = []
+      const parts: ChatContentPart[] = []
+      const text = inputSnap.trim()
+      if (text) parts.push({ type: 'text', text })
+      let failures = 0
+      for (const result of settled) {
+        if (result.status === 'fulfilled') {
+          const meta = result.value
+          attachments.push(meta)
+          const hostedUrl = meta.signedUrl ?? meta.url
+          if (hostedUrl) {
+            parts.push({ type: 'image_url', image_url: { url: hostedUrl } })
+          }
+        } else {
+          failures += 1
+          console.warn('image upload failed:', result.reason)
+        }
+      }
+
+      if (parts.length === 0) {
+        // All-failed-and-no-text: restore composer for retry.
+        setStaged(stagedSnap)
+        setInput(inputSnap)
+        setError(
+          `${failures} photo${failures === 1 ? '' : 's'} failed to upload — try again.`,
+        )
+        return
+      }
+
+      const content: ChatMessage['content'] =
+        parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts
+
+      if (pending || drainingRef.current) {
+        // Queue mode — push onto the queue for the drain effect to
+        // pick up after the in-flight call completes.
+        setQueue((q) => [
+          ...q,
+          {
+            id: uid(),
+            content,
+            attachments,
+            preview: previewText(content),
+            queuedAt: Date.now(),
+          },
+        ])
+        if (failures > 0) {
+          setError(
+            `Queued without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+          )
+        }
+        return
+      }
+
+      // Fire-now mode.
+      try {
+        await fireMessage(content, attachments)
+        if (failures > 0 && !error) {
+          setError(
+            `Sent without ${failures} photo${failures === 1 ? '' : 's'} that failed to upload.`,
+          )
+        }
+      } catch {
+        // fireMessage already set error.
+      }
+    } finally {
+      setIsQueuing(false)
+    }
+  }
+
+  /**
+   * Drain the queue one message at a time. Re-runs whenever pending,
+   * queue, or paused changes. drainingRef prevents double-fire while
+   * fireMessage's setPending(true) is still mid-commit. Pauses on a
+   * fired-from-queue failure so the user decides whether to continue
+   * (#78).
+   *
+   * fireMessage is intentionally omitted from deps: it's recreated
+   * every render (closes over messages/error) and including it would
+   * make this effect re-run on every render. The guard conditions
+   * (pending / drainingRef / paused / queue.length) are the real
+   * gate; re-checking those on extra renders would be cheap noise.
+   */
+  useEffect(() => {
+    if (pending || drainingRef.current || paused) return
+    if (queue.length === 0) return
+    const [next, ...rest] = queue
+    drainingRef.current = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setQueue(rest)
+    fireMessage(next.content, next.attachments)
+      .catch(() => {
+        // A drained message failed. Pause so the next doesn't
+        // auto-fire — the AI's context may now be inconsistent and
+        // the user should decide.
+        setPaused(true)
+      })
+      .finally(() => {
+        drainingRef.current = false
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, queue, paused])
+
+  function cancelQueued(id: string) {
+    setQueue((q) => q.filter((item) => item.id !== id))
+  }
+
+  function clearQueueAndResume() {
+    setQueue([])
+    setPaused(false)
+    setError(null)
+  }
+
+  function resumeQueue() {
+    setPaused(false)
+    setError(null)
   }
 
   return (
@@ -676,7 +784,9 @@ export function ChatPage() {
           )}
           {pending && (
             <div className="text-xs text-slate-500" aria-live="polite">
-              Thinking…
+              {queue.length > 0
+                ? `Thinking… (${queue.length} more queued)`
+                : 'Thinking…'}
             </div>
           )}
           {error && (
@@ -684,7 +794,31 @@ export function ChatPage() {
               role="alert"
               className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
             >
-              {error}
+              <div>{error}</div>
+              {paused && queue.length > 0 && (
+                // Queue-paused recovery (#78): last drained message
+                // failed; AI context may be inconsistent. Let the user
+                // decide whether the queued messages are still safe to
+                // send. Cancel wipes the queue so the AI moves on.
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={resumeQueue}
+                    className="rounded-md border border-rose-700 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-900/40"
+                  >
+                    Send next anyway
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={clearQueueAndResume}
+                    className="rounded-md border border-rose-700 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-900/40"
+                  >
+                    Cancel {queue.length} queued
+                  </button>
+                </div>
+              )}
             </div>
           )}
           <div ref={bottomAnchorRef} aria-hidden="true" />
@@ -707,6 +841,37 @@ export function ChatPage() {
         className="shrink-0 border-t border-slate-800/60 bg-slate-950/80 px-4 pt-3 backdrop-blur md:px-6"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-2">
+          {queue.length > 0 && (
+            // Queue chip (#78). Lists each queued message with a
+            // truncated preview and a × cancel. Sits above the
+            // staged-photo strip so the user sees both their queued
+            // messages and any in-progress composition.
+            <ul className="-mx-1 flex flex-col gap-1 rounded-md border border-slate-800/60 bg-slate-900/40 px-2 py-1.5">
+              <li className="text-[10px] uppercase tracking-wide text-slate-500">
+                {queue.length} queued · will send after current reply
+              </li>
+              {queue.map((q, i) => (
+                <li
+                  key={q.id}
+                  className="flex items-center gap-2 text-xs italic text-slate-400"
+                >
+                  <span className="font-mono text-[10px] tabular-nums text-slate-600">
+                    {i + 1}.
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{q.preview || '(empty)'}</span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => cancelQueued(q.id)}
+                    aria-label="Cancel queued message"
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-800 hover:text-slate-200"
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           {staged.length > 0 && (
             // Single horizontal scroll-row instead of flex-wrap (#68).
             // With 10+ photos the wrapping grid was eating two or three
@@ -779,7 +944,11 @@ export function ChatPage() {
             />
             <button
               type="submit"
-              disabled={pending || (!input.trim() && staged.length === 0)}
+              // disabled is gated on isQueuing (uploads in flight) and
+              // composer-empty only — NOT on `pending` (#78). When a
+              // chat call is in flight the button stays enabled and
+              // switches to "Queue +" so the user can stack follow-ups.
+              disabled={isQueuing || (!input.trim() && staged.length === 0)}
               // preventDefault on mousedown stops the textarea from
               // blurring when the user taps Send (#71). On iOS that
               // first tap previously did "blur textarea + close
@@ -792,7 +961,7 @@ export function ChatPage() {
               onMouseDown={(e) => e.preventDefault()}
               className="rounded-md bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
             >
-              Send
+              {pending ? 'Queue +' : 'Send'}
             </button>
           </div>
         </div>
