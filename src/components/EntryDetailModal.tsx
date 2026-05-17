@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import type { FoodEntry, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { parseEntryDateTime } from '../lib/time'
+import { useFocusTrap } from '../lib/useFocusTrap'
 import { Markdown } from './Markdown'
 import { ImageLightbox } from './ImageLightbox'
 
@@ -36,9 +37,10 @@ export function EntryDetailModal({ entry, onClose }: Props) {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onClose, lightboxSrc])
 
-  useEffect(() => {
-    dialogRef.current?.focus()
-  }, [])
+  // Trap Tab/Shift+Tab inside the modal so keyboard focus can't
+  // escape to the page below (devnote #83 batch 3). Also restores
+  // focus to the trigger element on close.
+  useFocusTrap(dialogRef, true)
 
   function onTouchStart(e: React.TouchEvent) {
     touchStartY.current = e.touches[0].clientY

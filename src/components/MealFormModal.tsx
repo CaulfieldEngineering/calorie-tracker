@@ -4,6 +4,7 @@ import { createMeal, updateMeal, type MealCreateInput } from '../lib/api'
 import type { Meal } from '../lib/types'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from './AttachButton'
+import { useFocusTrap } from '../lib/useFocusTrap'
 
 interface Props {
   /** When provided, the modal is in EDIT mode and pre-fills from this meal. */
@@ -49,9 +50,14 @@ export function MealFormModal({ meal, onClose, onSaved }: Props) {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onClose, submitting])
 
-  useEffect(() => {
-    titleRef.current?.focus()
-  }, [])
+  // Trap Tab inside the modal (devnote #83 batch 3). Initial focus
+  // goes to the title input rather than the first-in-DOM Close X
+  // button so opening lands on "ready to type".
+  useFocusTrap(
+    dialogRef as React.RefObject<HTMLElement | null>,
+    true,
+    titleRef as React.RefObject<HTMLElement | null>,
+  )
 
   async function addFiles(files: FileList | File[]) {
     setError(null)
