@@ -104,14 +104,20 @@ export function peekDeletions(): QueuedDeletion[] {
 }
 
 /**
- * Clear specific items by deletedAt timestamp. Used by Chat after a
- * successful send so any deletions queued WHILE the request was in
- * flight stay queued for the next send.
+ * Clear specific items by entryId. Used by Chat after a successful
+ * send so any deletions queued WHILE the request was in flight stay
+ * queued for the next send.
+ *
+ * Identity is entryId rather than deletedAt because deletedAt can
+ * collide when multiple swipe-deletes fire within the same
+ * millisecond — Date.now() is coarse, and a Diary row can issue
+ * three concurrent deletes faster than that. entryId is guaranteed
+ * unique in the queue (queueDeletion dedupes on it).
  */
-export function clearDeletions(deletedAtTimestamps: number[]): void {
-  if (deletedAtTimestamps.length === 0) return
-  const drop = new Set(deletedAtTimestamps)
-  const next = readRaw().filter((q) => !drop.has(q.deletedAt))
+export function clearDeletions(entryIds: number[]): void {
+  if (entryIds.length === 0) return
+  const drop = new Set(entryIds)
+  const next = readRaw().filter((q) => !drop.has(q.entryId))
   writeRaw(next)
 }
 
