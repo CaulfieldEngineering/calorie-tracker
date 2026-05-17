@@ -132,7 +132,7 @@ export const TOOLS = [
     function: {
       name: 'update_food_entry',
       description:
-        'Modify an existing entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change.',
+        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change. For TWO OR MORE updates in one user message (e.g. "move these to yesterday", "change all of these to lunch"), prefer update_food_entries — fewer tool rounds and avoids piling consecutive PATCHes into NocoDB\'s rate limiter.',
       parameters: {
         type: 'object',
         properties: {
@@ -148,6 +148,40 @@ export const TOOLS = [
           ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
         },
         required: ['entry_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_food_entries',
+      description:
+        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change. Server writes them sequentially with a short pacing delay so NocoDB\'s rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied.',
+      parameters: {
+        type: 'object',
+        properties: {
+          entries: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              properties: {
+                entry_id: { type: 'number' },
+                title: { type: 'string' },
+                description: { type: 'string' },
+                datetime: { type: 'string', description: 'ISO datetime "YYYY-MM-DD HH:mm:ss". When moving an entry to a different day, set the date portion here.' },
+                meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
+                calories: { type: 'number' },
+                protein_g: { type: 'number' },
+                carbs_g: { type: 'number' },
+                fat_g: { type: 'number' },
+                ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+              },
+              required: ['entry_id'],
+            },
+          },
+        },
+        required: ['entries'],
       },
     },
   },
@@ -353,6 +387,7 @@ export interface ToolResult {
     | 'logged'
     | 'logged_many'
     | 'updated'
+    | 'updated_many'
     | 'deleted'
     | 'deleted_many'
     | 'listed'
@@ -363,12 +398,16 @@ export interface ToolResult {
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
-  /** save_food_entries: how many rows actually got logged. */
+  /** save_food_entries / update_food_entries: how many rows actually got written. */
   logged_count?: number
-  /** save_food_entries: per-index failure detail (1-based positions). */
+  /** save_food_entries / update_food_entries: per-index failure detail (1-based positions). */
   failed_indices?: number[]
   /** delete_food_entries: snapshots of every row that was removed. */
   before_many?: Record<string, unknown>[]
+  /** update_food_entries: snapshots of every row BEFORE update (parallel to `entries` after-state). */
+  before_entries?: Record<string, unknown>[]
+  /** update_food_entries: how many rows actually got updated. */
+  updated_count?: number
   /** delete_food_entries: how many rows actually got deleted. */
   deleted_count?: number
   /** delete_food_entries: per-id failure detail, if any. */
@@ -619,6 +658,68 @@ export async function executeTool(
         limit: 1,
       })
       return { ok: true, action: 'updated', before, entry: afterList.list[0] }
+    }
+
+    if (name === 'update_food_entries') {
+      // Bulk variant of update_food_entry (devnote #80). Same pacing
+      // as save_food_entries — sequential writes with a 350ms gap
+      // between each so a 5-entry "move all of these to yesterday"
+      // batch doesn't trip NocoDB's per-IP throttler.
+      const rawEntries = Array.isArray(args.entries) ? args.entries : []
+      if (rawEntries.length === 0) {
+        return { ok: false, error: 'entries array required' }
+      }
+      const beforeOut: Record<string, unknown>[] = []
+      const entriesOut: Record<string, unknown>[] = []
+      const failedIndices: number[] = []
+      const PACING_MS = 350
+      for (let i = 0; i < rawEntries.length; i++) {
+        const e = rawEntries[i] as Record<string, unknown>
+        const id = Number(e.entry_id)
+        if (!Number.isFinite(id)) {
+          failedIndices.push(i + 1)
+          continue
+        }
+        try {
+          const beforeList = await listRecords<Record<string, unknown>>(tableId, {
+            where: `(Id,eq,${id})`,
+            limit: 1,
+          })
+          const before = beforeList.list[0]
+          const { entry_id: _eid, ...rest } = e
+          void _eid
+          const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
+          await updateRecord(tableId, id, fields)
+          const afterList = await listRecords<Record<string, unknown>>(tableId, {
+            where: `(Id,eq,${id})`,
+            limit: 1,
+          })
+          if (before) beforeOut.push(before)
+          entriesOut.push(afterList.list[0] ?? { Id: id, ...fields })
+        } catch (err) {
+          failedIndices.push(i + 1)
+          console.warn(
+            `update_food_entries: entry ${i + 1}/${rawEntries.length} (id=${id}) failed:`,
+            err instanceof Error ? err.message : err,
+          )
+        }
+        if (i < rawEntries.length - 1) {
+          await new Promise((r) => setTimeout(r, PACING_MS))
+        }
+      }
+      return {
+        ok: failedIndices.length === 0,
+        action: 'updated_many',
+        entries: entriesOut,
+        before_entries: beforeOut,
+        updated_count: entriesOut.length,
+        ...(failedIndices.length ? { failed_indices: failedIndices } : {}),
+        ...(failedIndices.length
+          ? {
+              error: `${failedIndices.length} of ${rawEntries.length} entries failed to update (positions: ${failedIndices.join(', ')})`,
+            }
+          : {}),
+      }
     }
 
     if (name === 'delete_food_entry') {
