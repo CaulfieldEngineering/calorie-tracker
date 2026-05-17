@@ -1,4 +1,7 @@
-import { defineConfig } from 'vite'
+// Vitest re-exports defineConfig with the test-config typing so the
+// `test` block below is accepted by tsc. At runtime this is the same
+// function as the one in `vite`.
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -100,5 +103,16 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:3000',
     },
+  },
+  // Vitest config (devnote #83 batch 4). Smoke tests cover the
+  // logic that's most likely to silently regress — deletion-queue
+  // lifecycle, divider thresholds, signatureStem dedupe,
+  // sanitizeDetail, message-queue ordering. Logic-heavy, not
+  // component-heavy. happy-dom is fast enough for the few tests
+  // that touch sessionStorage / DOM globals.
+  test: {
+    environment: 'happy-dom',
+    include: ['src/**/*.test.{ts,tsx}'],
+    globals: false,
   },
 })
