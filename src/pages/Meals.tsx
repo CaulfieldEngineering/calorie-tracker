@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Plus, Image as ImageIcon } from 'lucide-react'
 import type { Meal, NocoAttachmentMeta } from '../lib/types'
 import { deleteMeal, listMeals } from '../lib/api'
+import { reportError } from '../lib/errorReporter'
 import { PageHeader } from '../components/PageHeader'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { MealDetailModal } from '../components/MealDetailModal'
@@ -62,7 +63,16 @@ export function MealsPage() {
       const rows = await listMeals({ sort, query: debouncedQuery.trim() || undefined })
       setMeals(rows)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      // Auto-report unless this is the configurable env-var-missing
+      // case — that's a deployment setup issue, not a bug (#79).
+      if (!isMealsTableNotConfigured(msg)) {
+        void reportError(msg, {
+          component: 'meals',
+          detail: { flow: 'list-meals', sort, query: debouncedQuery },
+        })
+      }
     } finally {
       setLoading(false)
     }
@@ -94,7 +104,12 @@ export function MealsPage() {
       await deleteMeal(meal.Id)
       setMeals((cur) => cur.filter((m) => m.Id !== meal.Id))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      void reportError(msg, {
+        component: 'meals',
+        detail: { flow: 'delete-meal', mealId: meal.Id },
+      })
     }
   }
 
