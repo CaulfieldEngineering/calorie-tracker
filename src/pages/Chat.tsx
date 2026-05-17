@@ -18,6 +18,7 @@ import {
 } from '../lib/deletion-queue'
 import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '../lib/composer-focus'
 import { reportError } from '../lib/errorReporter'
+import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -161,28 +162,6 @@ function rowToMessage(row: ChatHistoryRow): ChatMessage {
 
 function hasImages(content: ChatMessage['content']): boolean {
   return Array.isArray(content) && content.some((p) => p.type === 'image_url')
-}
-
-/**
- * Plain-text preview of a message's content for the queue chip
- * (devnote #78). Falls back to a "(N photos)" placeholder when the
- * message has no text portion — image-only queued messages still
- * need a readable label in the queue list.
- */
-function previewText(content: ChatMessage['content']): string {
-  if (content == null) return ''
-  if (typeof content === 'string') return content
-  const textParts = content
-    .filter(
-      (p): p is import('../lib/types').ChatTextPart =>
-        p.type === 'text' && typeof p.text === 'string',
-    )
-    .map((p) => p.text.trim())
-    .filter(Boolean)
-  if (textParts.length > 0) return textParts.join(' ')
-  const imageCount = content.filter((p) => p.type === 'image_url').length
-  if (imageCount > 0) return `(${imageCount} photo${imageCount === 1 ? '' : 's'})`
-  return ''
 }
 
 export function ChatPage() {
@@ -595,7 +574,7 @@ export function ChatPage() {
       })
 
       if (queuedDeletions.length > 0) {
-        clearDeletions(queuedDeletions.map((q) => q.deletedAt))
+        clearDeletions(queuedDeletions.map((q) => q.entryId))
       }
 
       const appended: ChatMessage[] = res.newMessages.map((m) => ({
@@ -1098,76 +1077,6 @@ function ChatItem({
       )}
     </div>
   )
-}
-
-// Gap threshold for same-day dividers (#75). Bumped from 15 min →
-// 1 hour because the previous threshold rendered dividers between
-// every short pause in a chat session, which the user read as visual
-// noise. An hour matches iMessage / Instagram DM behavior — only
-// surface a divider when there's a meaningful break.
-const SAME_BUCKET_MS = 60 * 60 * 1000
-
-function shouldShowDivider(prev: number | null, curr: number): boolean {
-  if (prev == null) return true
-  if (!Number.isFinite(curr) || curr <= 0) return false
-  if (!Number.isFinite(prev) || prev <= 0) return true
-  // Day boundary
-  if (new Date(prev).toDateString() !== new Date(curr).toDateString()) return true
-  // Significant gap within the same day
-  return curr - prev > SAME_BUCKET_MS
-}
-
-/**
- * Render a date/time divider label (#75).
- *
- *  - First divider of the session (prev == null) → ALWAYS absolute
- *    "May 10, 2026 · 3:47 PM" so the user has a hard time anchor when
- *    loading a stale chat.
- *  - New day (prev exists, different date): relative for the last
- *    week (Today / Yesterday / weekday), absolute beyond ("May 10,
- *    2026" — includes year so a six-month-old chat doesn't read as
- *    ambiguous).
- *  - Same day, gap above threshold → time only ("3:47 PM").
- */
-function formatDivider(curr: number, prev: number | null): string {
-  const d = new Date(curr)
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-  const today = new Date()
-  const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
-
-  // First-ever divider in this render pass → always absolute, no
-  // relative shortcuts. The user is anchoring time, not skimming.
-  if (prev == null) {
-    const ds = d.toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    })
-    return `${ds} · ${time}`
-  }
-
-  const isNewDay = !sameDay(new Date(prev), d)
-  if (isNewDay) {
-    if (sameDay(d, today)) return `Today ${time}`
-    const yesterday = new Date(today)
-    yesterday.setDate(today.getDate() - 1)
-    if (sameDay(d, yesterday)) return `Yesterday ${time}`
-    const ageDays = Math.floor((today.getTime() - d.getTime()) / 86400000)
-    if (ageDays < 7) {
-      const wd = d.toLocaleDateString(undefined, { weekday: 'long' })
-      return `${wd} ${time}`
-    }
-    // Beyond a week → include the year. "May 10" alone reads as the
-    // current year, which is misleading for an older chat.
-    const ds = d.toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    })
-    return `${ds} ${time}`
-  }
-  // Same day, just a gap → show time only
-  return time
 }
 
 function fullTimestamp(ms: number): string {

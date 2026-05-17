@@ -8,6 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "setup:nocodb": "node --env-file=.env.local scripts/setup-nocodb.mjs",
     "backfill:titles": "node --env-file=.env.local scripts/backfill-food-entry-titles.mjs",
     "reformat:entries": "node --env-file=.env.local scripts/reformat-food-entries.mjs"
@@ -34,8 +36,10 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.5.0",
+    "happy-dom": "^20.9.0",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.58.2",
-    "vite": "^8.0.10"
+    "vite": "^8.0.10",
+    "vitest": "^4.1.6"
   }
 }
