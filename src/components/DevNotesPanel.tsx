@@ -144,7 +144,19 @@ export function DevNotesPanel({ bare = false }: { bare?: boolean } = {}) {
       )}
 
       <ul className="mt-4 space-y-2">
-        {loading && <li className="text-xs text-slate-500">Loading…</li>}
+        {loading && notes.length === 0 && (
+          <>
+            {Array.from({ length: 3 }, (_, i) => (
+              <li
+                key={`s-${i}`}
+                className="rounded-md border border-slate-800/60 bg-slate-950/60 p-3"
+              >
+                <div className="h-3 w-2/3 animate-pulse rounded bg-slate-800/60" />
+                <div className="mt-2 h-2 w-1/3 animate-pulse rounded bg-slate-800/60" />
+              </li>
+            ))}
+          </>
+        )}
         {!loading && notes.length === 0 && (
           <li className="rounded-md border border-dashed border-slate-800 px-3 py-6 text-center text-xs text-slate-500">
             No notes. Tap the bug icon in any page header to add one.
