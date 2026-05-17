@@ -76,3 +76,38 @@ body {
   white-space: nowrap;
   border: 0;
 }
+
+/*
+ * Custom scrollbars (devnote #92). The default OS-rendered greys
+ * read poorly against the dark slate-950 background — most visible
+ * on desktop Chrome / Edge / Firefox. Match the theme: slate-400 at
+ * low alpha, thin, transparent track, slight hover lift.
+ *
+ * Mobile / iOS ignores these — Safari's overlay scrollbars stay
+ * native. The rules are no-op there.
+ *
+ * Applied globally via the universal selector so every scroller
+ * (chat scroll area, diary lists, settings panel, modals) picks it
+ * up without needing per-component classes.
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.3) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.3);
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.5);
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
