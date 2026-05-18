@@ -1140,7 +1140,27 @@ export function ChatPage() {
               // keyboard + show MobileNav" — the layout shift moved
               // the button mid-tap so the click missed and only the
               // SECOND tap actually fired send.
-              onMouseDown={(e) => e.preventDefault()}
+              //
+              // The log records the gate-input values at the moment
+              // the user tries to tap, regardless of whether the
+              // button is enabled — `onMouseDown` fires even on a
+              // disabled button via pointer/touch events on most
+              // browsers, and we want the snapshot when Joe says
+              // "it's grey". Pair this with the `[send] enter` log
+              // in send() to confirm whether the click reaches the
+              // handler at all (#93 follow-up diagnostic).
+              onMouseDown={(e) => {
+                console.log(
+                  '[send-tap] pending=', pending,
+                  'isQueuing=', isQueuing,
+                  'inputLen=', input.trim().length,
+                  'staged=', staged.length,
+                  'queue=', queue.length,
+                  'disabledByGate=',
+                  isQueuing || (!input.trim() && staged.length === 0),
+                )
+                e.preventDefault()
+              }}
               // Label stays "Send" in all states — the chip above the
               // composer is the queue indicator. Color shifts amber
               // when a chat call is in flight so the user sees that
