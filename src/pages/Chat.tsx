@@ -302,11 +302,26 @@ export function ChatPage() {
    */
   useEffect(() => {
     const onVisibility = () => {
+      console.log('[chat-visibility]', document.visibilityState)
       if (document.visibilityState === 'visible') {
         void refetchHistorySilent()
+      } else {
+        // When iOS opens the native photo picker (or anything else
+        // that backgrounds the PWA), the textarea's onBlur often
+        // doesn't fire before the page is hidden — leaving the
+        // module-level composerFocused flag stuck on `true`. Once
+        // stuck, MobileNav was returning null on every route
+        // (#94 route-gated it so the trap only applies on /chat).
+        // Clear the flag on every hide event so the next visible
+        // tick always starts from a clean state (#95). The
+        // textarea will set it back to true if it re-grabs focus.
+        setComposerFocused(false)
       }
     }
-    const onFocus = () => void refetchHistorySilent()
+    const onFocus = () => {
+      console.log('[chat-focus] window focus')
+      void refetchHistorySilent()
+    }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onFocus)
     return () => {
