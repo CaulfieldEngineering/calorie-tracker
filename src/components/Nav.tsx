@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { MessageSquare, BookOpen, UtensilsCrossed, Settings as SettingsIcon } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 import { peekDeletions, subscribeDeletions } from '../lib/deletion-queue'
@@ -67,6 +67,8 @@ export function DesktopNav() {
                 <NavLink
                   to={to}
                   end={to === '/'}
+                  // Diagnostic log (#94) — see MobileNav comment.
+                  onClick={() => console.log('[desktop-nav] click', to)}
                   className={({ isActive }) =>
                     `flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors ${
                       isActive
@@ -122,12 +124,23 @@ export function MobileNav() {
   //     screen edge, comfortably above the home-indicator pill.
   const queuedDeletions = useQueuedDeletionCount()
   const composerFocused = useComposerFocus()
+  const location = useLocation()
   // Hide the nav entirely while the chat composer is focused (#63).
   // Returning null (vs. display:none) collapses the layout cleanly so
   // the chat scroll area absorbs the freed 64px and the composer sits
   // flush above the iOS keyboard accessory bar with no empty strip
   // between them.
-  if (composerFocused) return null
+  //
+  // Route guard (#94): composerFocused is module-level state in
+  // src/lib/composer-focus.ts. If anything unmounts the chat textarea
+  // while it still owns focus, the React onBlur never fires and the
+  // module flag stays stuck on `true`. Previously that hid MobileNav
+  // on every subsequent page — Joe ended up "trapped on Settings"
+  // because there were literally no tab buttons rendered. We only
+  // suppress on /chat now: anywhere else, MobileNav always renders
+  // regardless of the stuck flag.
+  const onChatRoute = location.pathname === '/' || location.pathname === ''
+  if (composerFocused && onChatRoute) return null
   return (
     <nav className="shrink-0 border-t border-slate-800/60 bg-slate-950 md:hidden">
       <ul className="grid h-16 grid-cols-4">
@@ -136,6 +149,12 @@ export function MobileNav() {
             <NavLink
               to={to}
               end={to === '/'}
+              // Diagnostic log (#94). Joe reported Send clicks were
+              // navigating to Settings. Logging mobile-nav clicks
+              // tells us whether a tap on the Settings tab itself
+              // fired (vs. some programmatic navigation we haven't
+              // identified). Remove once root cause is confirmed.
+              onClick={() => console.log('[mobile-nav] click', to)}
               className={({ isActive }) =>
                 `flex h-full flex-col items-center justify-center gap-0.5 py-3 text-[11px] ${
                   isActive ? 'text-slate-100' : 'text-slate-500'
