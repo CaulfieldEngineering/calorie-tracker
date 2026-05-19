@@ -112,7 +112,11 @@ export default defineConfig({
   // that touch sessionStorage / DOM globals.
   test: {
     environment: 'happy-dom',
-    include: ['src/**/*.test.{ts,tsx}'],
+    // #97 widened include to api/ — the save/update guardrail
+    // validator (api/_lib/tools.ts) is regression-sensitive and
+    // needs unit coverage so a future tuning change doesn't reopen
+    // the #84/#88 hallucination class of bugs.
+    include: ['src/**/*.test.{ts,tsx}', 'api/**/*.test.ts'],
     globals: false,
   },
 })
