@@ -555,41 +555,56 @@ export interface ToolContext {
    */
   recentUserAttachments?: NocoAttachmentMeta[]
   /**
-   * The user's MOST RECENT message — passed to the save/update
-   * validators (devnote #88) so the server can reject tool calls that
-   * try to log items the user didn't name in their current turn.
-   * After three rounds of prompt-only rules failing to stop the
-   * hallucination, this is the hard guardrail.
+   * The last N user messages in chronological order with the most
+   * recent FIRST (devnote #97 widened from a single message — see
+   * comment on validateSaveAgainstRecent). Used by the save/update
+   * guardrail to token-match proposed tool-call entries against a
+   * small window of recent user words rather than only the very last
+   * message. That fixes the #97 over-strict case where an obvious
+   * conversational reply ("look them up", "chocolate covered") had
+   * no token overlap with the item being discussed and the AI got
+   * stuck retrying rejected updates.
    */
-  currentUserMessage?: {
+  recentUserMessages?: Array<{
     text: string
     hasImages: boolean
-  }
+  }>
 }
 
-// ─── HARD GUARDRAIL VALIDATOR (devnote #88) ────────────────────────────
+// ─── HARD GUARDRAIL VALIDATOR (devnote #88 → relaxed in #97) ──────────
 //
 // Three prompt-rule iterations (#76, #84, #85) failed to stop the model
 // from bundling prior-turn items into save_food_entries. This validator
 // runs BEFORE any NocoDB write and rejects calls whose proposed entries
-// don't have meaningful token overlap with the user's most-recent
-// message text.
+// don't have meaningful token overlap with the user's recent words.
+//
+// #97 relaxation history:
+//   - Was: token-match against the SINGLE most-recent user message.
+//     Caught the bundling pathology but also blocked legit updates
+//     in normal conversational flow ("look them up" → AI tries
+//     update_food_entry with the existing title → 0 tokens overlap
+//     → rejected → AI loops → user sees the AI explain it's stuck).
+//   - Now: CREATEs validate against a window of the LAST 3 user
+//     messages (handles "the salad we just discussed"). UPDATEs
+//     validate the EXISTING row's title (fetched before validation
+//     runs) against the LAST 5 user messages — this is the right
+//     scope for "the AI is looking up corrections to an item we
+//     logged earlier this conversation."
+//   - CATCH_ALL_RE also widened to include the natural "go ahead /
+//     look them up / fix it / proceed" phrasings.
 //
 // Rules:
-//   - "log all those" / "log everything" / "yes log them" / "do it"
-//     (catch-all phrases) → skip validation. User is authorizing
-//     prior-turn discussion.
-//   - Image-only message + short text → cap at 2 entries (can't
-//     verify what's in a photo; trust the model but limit blast).
-//   - Otherwise → for each proposed entry, tokenize title and require
-//     ≥50% of those tokens appear in the user-message tokens.
-//   - Singular tool: any failure → reject whole call.
-//   - Bulk tool: MORE THAN 1 failure → reject whole batch (per Joe's
-//     spec — one stray entry might be a model judgement call, but two+
-//     is bundling history).
+//   - Catch-all phrases on the latest user message → skip validation.
+//   - Image-only message + short text → cap at 2 entries.
+//   - Otherwise → for each proposed entry, tokenize the candidate
+//     (new title for CREATE; existing row title for UPDATE) and
+//     require ≥50% of tokens appear in the union of the recent
+//     user-message tokens.
+//   - Singular tool: any failure → reject.
+//   - Bulk tool: MORE THAN 1 failure → reject batch.
 
 const CATCH_ALL_RE =
-  /\b(log|save|delete|update|move)\s+(all|every|those|them|these)\b|\blog\s+it\b|\bsave\s+it\b|\bdo\s+it\b|\bdo\s+that\b|\b(yes|yeah|yup|sure|okay?|correct|right|sounds\s+good)\b/i
+  /\b(log|save|delete|update|move|fix|change|edit|correct)\s+(all|every|those|them|these|it)\b|\b(log|save|do|fix)\s+it\b|\bdo\s+that\b|\bgo\s+ahead\b|\bproceed\b|\b(look|check|search)\s+(it|them|those|these)\s+up\b|\b(look|check|search)\s+(up|that\s+up)\b|\b(yes|yeah|yup|sure|okay?|correct|right|sounds\s+good)\b/i
 
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
@@ -635,85 +650,132 @@ interface ValidationResult {
   rejection?: string
 }
 
-export function validateSaveAgainstUserMessage(
+interface CandidateEntry {
+  /** What we token-match for THIS entry — the new title for CREATEs, existing-row title for UPDATEs. */
+  candidateTitle: string
+  candidateDesc: string
+  /** Label used in rejection messages so the AI knows which item failed. */
+  label: string
+}
+
+/**
+ * Build the union of token sets across the recent-message window
+ * AND a per-message ordered list (so we can downweight older
+ * messages if needed in the future).
+ */
+function tokensFromRecent(recent: Array<{ text: string }>): Set<string> {
+  const union = new Set<string>()
+  for (const m of recent) {
+    for (const t of tokenize(m.text)) union.add(t)
+  }
+  return union
+}
+
+/**
+ * Core validator (devnote #97). Caller supplies the candidate
+ * entries — for CREATEs they're built straight from args, for
+ * UPDATEs they're built from the EXISTING NocoDB row's title +
+ * description (fetched in executeTool before this runs).
+ */
+export function validateSaveAgainstRecent(
   toolName: string,
-  args: Record<string, unknown>,
-  current: ToolContext['currentUserMessage'],
+  isBulk: boolean,
+  candidates: CandidateEntry[],
+  recent: Array<{ text: string; hasImages: boolean }>,
+  windowSize: number,
 ): ValidationResult {
-  // No current-message context (shouldn't happen in production but be
-  // defensive — never block the call due to missing infra).
-  if (!current) return { ok: true }
+  // No conversation context at all — never block (defensive).
+  if (recent.length === 0) return { ok: true }
 
-  const userText = (current.text ?? '').trim()
-  const hasImages = current.hasImages
+  const latest = recent[0]
+  const userText = (latest.text ?? '').trim()
+  const hasImages = latest.hasImages
 
-  // Catch-all override — the user explicitly authorized acting on
-  // prior-turn discussion. Skip validation entirely.
-  if (userText && CATCH_ALL_RE.test(userText)) {
+  // Catch-all phrases on the latest user message → skip validation
+  // entirely. User authorized acting on prior-turn discussion.
+  if (userText && CATCH_ALL_RE.test(userText)) return { ok: true }
+
+  // Image-only with little text → cap at 2 entries; can't token-match
+  // a photo.
+  if (hasImages && userText.length < 30) {
+    if (candidates.length > 2) {
+      return {
+        ok: false,
+        rejection: `REJECTED (server guardrail #88/#97): image-only message can log at most 2 items, got ${candidates.length}. The model may be bundling prior-turn items. Ask the user to clarify which items they want logged from the photo.`,
+      }
+    }
     return { ok: true }
   }
 
+  const window = recent.slice(0, windowSize)
+  const unionTokens = tokensFromRecent(window)
+
+  if (unionTokens.size === 0 && !hasImages) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88/#97): the last ${window.length} user message(s) contain no food-item text and no images. Ask the user what to log.`,
+    }
+  }
+
+  const failed: string[] = []
+  for (const c of candidates) {
+    if (!titleMatchesText(c.candidateTitle, c.candidateDesc, unionTokens)) {
+      failed.push(c.label)
+    }
+  }
+  if (failed.length === 0) return { ok: true }
+
+  const windowDescription =
+    window.length === 1
+      ? "user's most recent message"
+      : `last ${window.length} user messages`
+
+  // Singular tool: any failure → reject.
+  if (!isBulk) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88/#97): "${failed[0]}" was not mentioned in the ${windowDescription} ("${userText.slice(0, 100)}..."). Only act on items the user explicitly named in their recent messages. If the user wants you to act on something from earlier discussion, they must say "log all of those" / "look them up" / "fix it" or similar.`,
+    }
+  }
+
+  // Bulk tool: MORE than 1 failure → reject entire batch.
+  if (failed.length > 1) {
+    return {
+      ok: false,
+      rejection: `REJECTED (server guardrail #88/#97): ${failed.length} of ${candidates.length} items not mentioned in the ${windowDescription}: ${failed.map((t) => `"${t}"`).join(', ')}. This looks like prior-turn bundling. Retry with only the items the user named recently, or ask the user explicitly.`,
+    }
+  }
+
+  // Exactly 1 failure in a bulk call — within tolerance. Allow but log.
+  console.warn(
+    `[guardrail #88/#97] bulk ${toolName} allowed with 1 unmatched item "${failed[0]}" — within tolerance.`,
+  )
+  return { ok: true }
+}
+
+/**
+ * @deprecated kept as a thin shim for old callers / tests.
+ * Use validateSaveAgainstRecent which supports the recent-message
+ * window and externally-supplied candidate entries.
+ */
+export function validateSaveAgainstUserMessage(
+  toolName: string,
+  args: Record<string, unknown>,
+  current: { text: string; hasImages: boolean } | undefined,
+): ValidationResult {
+  if (!current) return { ok: true }
   const isBulk = toolName === 'save_food_entries' || toolName === 'update_food_entries'
   const entries: Record<string, unknown>[] = isBulk
     ? Array.isArray(args.entries)
       ? (args.entries as Record<string, unknown>[])
       : []
     : [args]
-
-  // Image-only message → cap at 2 entries; can't token-match the photo.
-  if (hasImages && userText.length < 30) {
-    if (entries.length > 2) {
-      return {
-        ok: false,
-        rejection: `REJECTED (server guardrail #88): image-only message can log at most 2 items, got ${entries.length}. The model may be bundling prior-turn items. Ask the user to clarify which items they want logged from the photo.`,
-      }
-    }
-    return { ok: true }
-  }
-
-  // No text and no images — can't validate, refuse rather than guess.
-  const userTokens = tokenize(userText)
-  if (userTokens.size === 0 && !hasImages) {
-    return {
-      ok: false,
-      rejection: `REJECTED (server guardrail #88): user's current message has no food-item text and no images. Ask the user what to log.`,
-    }
-  }
-
-  const failedTitles: string[] = []
-  for (const e of entries) {
+  const candidates: CandidateEntry[] = entries.map((e) => {
     const title = typeof e.title === 'string' ? e.title : ''
     const desc = typeof e.description === 'string' ? e.description : ''
-    if (!titleMatchesText(title, desc, userTokens)) {
-      failedTitles.push(title || desc.slice(0, 40) || '(unnamed)')
-    }
-  }
-
-  if (failedTitles.length === 0) return { ok: true }
-
-  // Singular tool: any failure → reject.
-  if (!isBulk) {
-    return {
-      ok: false,
-      rejection: `REJECTED (server guardrail #88): "${failedTitles[0]}" was not mentioned in the user's most recent message ("${userText.slice(0, 100)}..."). Only log items the user explicitly named in their current message. If the user wants to log something from earlier discussion, they must say "log all of those" or similar.`,
-    }
-  }
-
-  // Bulk tool: MORE than 1 failure → reject entire batch.
-  if (failedTitles.length > 1) {
-    return {
-      ok: false,
-      rejection: `REJECTED (server guardrail #88): ${failedTitles.length} of ${entries.length} items not mentioned in the user's most recent message: ${failedTitles.map((t) => `"${t}"`).join(', ')}. This looks like prior-turn bundling — the user mentioned a different set. Retry with only the items the user named in their current message, or ask the user explicitly which items to log.`,
-    }
-  }
-
-  // Exactly 1 failure in a bulk call — model judgement call (item
-  // user named in a clarifier the model interpreted slightly off).
-  // Allow but log for visibility.
-  console.warn(
-    `[guardrail #88] bulk ${toolName} allowed with 1 unmatched item "${failedTitles[0]}" — within tolerance.`,
-  )
-  return { ok: true }
+    return { candidateTitle: title, candidateDesc: desc, label: title || desc.slice(0, 40) || '(unnamed)' }
+  })
+  return validateSaveAgainstRecent(toolName, isBulk, candidates, [current], 1)
 }
 // ───────────────────────────────────────────────────────────────────────
 
@@ -731,21 +793,80 @@ export async function executeTool(
 
   const tableId = tableIds.foodEntries()
 
-  // Hard guardrail (devnote #88): for any save/update of food entries,
-  // reject calls whose proposed items aren't grounded in the user's
-  // CURRENT message. Bypassed for catch-all phrases and image-only
-  // messages (capped to 2 items). Returns a tool-result error that
-  // the AI sees on its next loop iteration so it can apologize and
-  // ask for clarification instead of looping.
-  if (
-    name === 'save_food_entry' ||
-    name === 'save_food_entries' ||
-    name === 'update_food_entry' ||
-    name === 'update_food_entries'
-  ) {
-    const v = validateSaveAgainstUserMessage(name, args, ctx.currentUserMessage)
+  // Hard guardrail (devnotes #88 → #97). Two modes:
+  //   - CREATEs (save_food_entry / save_food_entries) — token-match
+  //     the NEW title from args against the last 3 user messages.
+  //   - UPDATEs (update_food_entry / update_food_entries) — fetch
+  //     the EXISTING NocoDB row's title first, token-match it
+  //     against the last 5 user messages. This is what handles the
+  //     Tru Fru case: the AI is correcting an entry that the user
+  //     logged earlier and is now referring to obliquely ("look
+  //     them up"). The existing title has tokens that match what
+  //     was said when the entry was logged a few turns back.
+  // Both modes are bypassed by CATCH_ALL_RE on the latest message
+  // and by image-only short-text messages (cap at 2 entries).
+  const recent = ctx.recentUserMessages ?? []
+  if (name === 'save_food_entry' || name === 'save_food_entries') {
+    const isBulk = name === 'save_food_entries'
+    const entries: Record<string, unknown>[] = isBulk
+      ? Array.isArray(args.entries)
+        ? (args.entries as Record<string, unknown>[])
+        : []
+      : [args]
+    const candidates: CandidateEntry[] = entries.map((e) => {
+      const title = typeof e.title === 'string' ? e.title : ''
+      const desc = typeof e.description === 'string' ? e.description : ''
+      return { candidateTitle: title, candidateDesc: desc, label: title || desc.slice(0, 40) || '(unnamed)' }
+    })
+    const v = validateSaveAgainstRecent(name, isBulk, candidates, recent, 3)
     if (!v.ok) {
-      console.warn(`[guardrail #88] ${name} REJECTED — ${v.rejection}`)
+      console.warn(`[guardrail #88/#97] ${name} REJECTED — ${v.rejection}`)
+      return { ok: false, error: v.rejection ?? 'rejected by server guardrail' }
+    }
+  } else if (name === 'update_food_entry' || name === 'update_food_entries') {
+    const isBulk = name === 'update_food_entries'
+    const rawEntries: Record<string, unknown>[] = isBulk
+      ? Array.isArray(args.entries)
+        ? (args.entries as Record<string, unknown>[])
+        : []
+      : [args]
+
+    // Fetch each existing row so we can token-match the row that
+    // ALREADY EXISTS (which carries the original food-name tokens
+    // from when the user first logged it). Missing rows fall back
+    // to the AI-proposed title for the match — better than failing
+    // hard on a transient NocoDB blip.
+    const candidates: CandidateEntry[] = []
+    for (const e of rawEntries) {
+      const id = Number(e.entry_id)
+      let existingTitle = ''
+      let existingDesc = ''
+      if (Number.isFinite(id)) {
+        try {
+          const before = await listRecords<Record<string, unknown>>(tableId, {
+            where: `(Id,eq,${id})`,
+            limit: 1,
+          })
+          const row = before.list[0]
+          if (row) {
+            if (typeof row.Title === 'string') existingTitle = row.Title
+            if (typeof row.Description === 'string') existingDesc = row.Description
+          }
+        } catch (err) {
+          console.warn(`[guardrail #88/#97] could not fetch existing row #${id} for validation:`, err)
+        }
+      }
+      const proposedTitle = typeof e.title === 'string' ? e.title : ''
+      const proposedDesc = typeof e.description === 'string' ? e.description : ''
+      candidates.push({
+        candidateTitle: existingTitle || proposedTitle,
+        candidateDesc: existingDesc || proposedDesc,
+        label: existingTitle || proposedTitle || `entry #${id}`,
+      })
+    }
+    const v = validateSaveAgainstRecent(name, isBulk, candidates, recent, 5)
+    if (!v.ok) {
+      console.warn(`[guardrail #88/#97] ${name} REJECTED — ${v.rejection}`)
       return { ok: false, error: v.rejection ?? 'rejected by server guardrail' }
     }
   }
