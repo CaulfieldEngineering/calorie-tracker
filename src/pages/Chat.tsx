@@ -20,6 +20,8 @@ import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '
 import { reportError } from '../lib/errorReporter'
 import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
+import { findInflightTool } from '../lib/inflight-tool'
+import { getToolDisplayName } from '../lib/tool-display-names'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
 import { ImageLightbox } from '../components/ImageLightbox'
@@ -185,6 +187,15 @@ export function ChatPage() {
   })
   const [staged, setStaged] = useState<ImageAttachment[]>([])
   const [pending, setPending] = useState(false)
+  /**
+   * Human-readable status shown in place of "Thinking…" while a tool
+   * is executing (devnote #96). Derived from polling /api/chathistory
+   * during `pending` and finding the latest assistant row with an
+   * un-resulted tool_call. null when no tool is in flight (the AI is
+   * generating text or deciding what to do next) — the UI falls back
+   * to "Thinking…" in that case.
+   */
+  const [liveStatus, setLiveStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   /**
    * NocoDB devnote ID for the most-recently auto-reported error
@@ -329,6 +340,65 @@ export function ChatPage() {
       window.removeEventListener('focus', onFocus)
     }
   }, [refetchHistorySilent])
+
+  /**
+   * Live tool-call status polling (devnote #96).
+   *
+   * While the chat is `pending` we poll /api/chathistory every ~1s,
+   * find the latest assistant row with an un-resulted tool_call, and
+   * surface a human-readable status ("Logging Chicken Burrito",
+   * "Reading today's diary", etc.) in place of the flat "Thinking…"
+   * indicator below.
+   *
+   * Server change in api/chat.ts (#96) persists each message as it's
+   * produced, so the polling actually sees the boundary between
+   * "assistant fires tool" and "tool result lands" rather than seeing
+   * everything dump at the end of the turn.
+   *
+   * Polling stops the moment `pending` flips back to false. When
+   * polling can't find an in-flight tool (between iterations, or the
+   * AI is generating the final text response) we clear liveStatus
+   * and the UI falls back to "Thinking…".
+   *
+   * Phase 2 would replace this with SSE streaming from /api/chat —
+   * cleaner, single connection, no extra DB reads — but the polling
+   * Phase 1 is enough for MVP and reuses the existing endpoint.
+   */
+  useEffect(() => {
+    if (!pending) return
+    let active = true
+    const tick = async () => {
+      try {
+        const rows = await listChatMessages()
+        if (!active) return
+        const tool = findInflightTool(rows)
+        if (tool) {
+          const next = getToolDisplayName(tool.name, tool.args)
+          // Only update when the derived label changed — pointless
+          // re-renders on the same in-flight tool aren't desirable.
+          setLiveStatus((cur) => (cur === next ? cur : next))
+        } else {
+          setLiveStatus((cur) => (cur === null ? cur : null))
+        }
+      } catch {
+        // Ignore — "Thinking…" fallback is fine, and any persistent
+        // failure already surfaces via the chat call itself.
+      }
+    }
+    // First tick after ~800ms so the initial assistant row has time
+    // to land server-side. Subsequent ticks every ~1s. Cleanup
+    // resets liveStatus on pending → false (avoids a synchronous
+    // setState in the effect body, which is the canonical anti-
+    // pattern the lint rule catches).
+    const initial = setTimeout(tick, 800)
+    const interval = setInterval(tick, 1000)
+    return () => {
+      active = false
+      clearTimeout(initial)
+      clearInterval(interval)
+      setLiveStatus(null)
+    }
+  }, [pending])
 
   /**
    * Placeholder-leak guard (devnote #87). The `__cached_image__`
@@ -961,10 +1031,19 @@ export function ChatPage() {
             ),
           )}
           {pending && (
+            // Live tool-call status (#96). liveStatus is set by the
+            // polling effect when the AI is mid-tool ("Logging Chicken
+            // Burrito", "Reading today's diary", etc.); we fall back
+            // to "Thinking…" when between tools / generating text.
+            // Suffix the queued-count when relevant — same shape as
+            // the pre-#96 indicator so the layout doesn't shift.
             <div className="text-xs text-slate-500" aria-live="polite">
-              {queue.length > 0
-                ? `Thinking… (${queue.length} more queued)`
-                : 'Thinking…'}
+              {(() => {
+                const base = liveStatus ?? 'Thinking…'
+                const ellipsis = base.endsWith('…') ? '' : '…'
+                const queued = queue.length > 0 ? ` (${queue.length} more queued)` : ''
+                return `${base}${ellipsis}${queued}`
+              })()}
             </div>
           )}
           {error && (

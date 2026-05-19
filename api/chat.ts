@@ -927,6 +927,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
 
+    // Persist inline (devnote #96 enabler) — was previously a batched
+    // for-loop after the tool round-trip completed. With batched
+    // persistence the client polling /api/chathistory during `pending`
+    // saw no new rows until the entire turn finished, so the
+    // live-tool-status indicator had nothing to read. Persisting each
+    // message as it's produced makes the assistant row (with
+    // tool_calls) visible BEFORE the tool runs, and the tool result
+    // row visible BEFORE the next AI call. That's exactly the signal
+    // the client needs to render "Logging Chicken Burrito" etc. Each
+    // persist is wrapped in try/catch so a single NocoDB hiccup
+    // doesn't break the loop — failed rows are surfaced via
+    // persistErrors in the response, same as before.
+    const persistInline = async (msg: ORMessage) => {
+      try {
+        await persistMessage(msg, tableId)
+      } catch (err) {
+        persistErrors.push(err instanceof Error ? err.message : String(err))
+      }
+    }
+
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const result = await callOpenRouter({
@@ -950,6 +970,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         conversation.push(assistantMsg)
         newMessages.push(assistantMsg)
+        await persistInline(assistantMsg)
 
         if (!choice.message.tool_calls?.length) break
 
@@ -966,19 +987,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
           conversation.push(toolMsg)
           newMessages.push(toolMsg)
+          await persistInline(toolMsg)
         }
       }
     } catch (err) {
       modelError = err instanceof Error ? err.message : String(err)
-    }
-
-    // STEP 4: Persist whatever the model produced.
-    for (const msg of newMessages) {
-      try {
-        await persistMessage(msg, tableId)
-      } catch (err) {
-        persistErrors.push(err instanceof Error ? err.message : String(err))
-      }
     }
 
     res.status(200).json({
