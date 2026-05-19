@@ -997,9 +997,16 @@ export function ChatPage() {
       </div>
 
       <form
+        // Defensive (#94). With Send now type="button" + onClick the
+        // form should never actually submit, so the only way this
+        // handler fires is a stray Enter press inside a field React
+        // doesn't intercept (or a browser quirk). Always preventDefault
+        // — a real browser form submit would post to the current URL
+        // and yank us out of the SPA. Log it so a future hit shows up
+        // in the console even though we now block the navigation.
         onSubmit={(e) => {
+          console.log('[chat-form] onSubmit fired (blocked)')
           e.preventDefault()
-          void send()
         }}
         onPaste={onPaste}
         // Lift the composer above the soft keyboard on iOS PWAs. `--kb-h`
@@ -1124,7 +1131,21 @@ export function ChatPage() {
               className="max-h-[30vh] flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
             />
             <button
-              type="submit"
+              // type="button" not "submit" (#94). Joe reported that
+              // tapping Send was occasionally navigating to /settings.
+              // We could not reproduce statically, but type="submit"
+              // routes the click through the browser's form-submission
+              // pathway — which on a form without an `action` attribute
+              // posts to the current URL. Any moment where our
+              // synchronous preventDefault doesn't run (SW races,
+              // exceptions in the handler, hot-reload artifacts in a
+              // standalone PWA, etc.) would yank the user out of the
+              // SPA. Switching to type="button" + an explicit onClick
+              // eliminates that pathway entirely; send() is now the
+              // ONLY thing this button does. Cmd/Ctrl+Enter on the
+              // textarea calls send() directly (see onKeyDown above),
+              // so we don't need the form-submit machinery anyway.
+              type="button"
               // disabled gates on isQueuing (uploads in flight ONLY —
               // see #93 fix in send(); previously isQueuing wrapped
               // the entire fire-now call so the button stayed grey
@@ -1160,6 +1181,10 @@ export function ChatPage() {
                   isQueuing || (!input.trim() && staged.length === 0),
                 )
                 e.preventDefault()
+              }}
+              onClick={() => {
+                console.log('[send-click] firing send()')
+                void send()
               }}
               // Label stays "Send" in all states — the chip above the
               // composer is the queue indicator. Color shifts amber
