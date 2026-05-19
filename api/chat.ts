@@ -1042,16 +1042,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       modelError = err instanceof Error ? err.message : String(err)
     }
 
+    // Rewrite throttle errors with a user-friendly message (#99). The
+    // retry layer + write semaphore should absorb most 429s, but if
+    // one still surfaces (sustained server-side throttle, multi-
+    // instance burst) we don't want the red banner to read "NocoDB
+    // list 429: ThrottlerException: Too Many Requests" — that's
+    // intimidating and unactionable. Collapse all throttle variants
+    // to one clean phrasing. The raw error is still in logs and the
+    // auto-bug for triage.
+    const friendlyPersistError = persistErrors.length
+      ? persistErrors.some((e) => /429|throttler|too many requests/i.test(e))
+        ? 'Hit a rate limit — please try again in a moment.'
+        : persistErrors.join('; ')
+      : undefined
+    const friendlyModelError =
+      modelError && /429|throttler|too many requests/i.test(modelError)
+        ? 'Hit a rate limit — please try again in a moment.'
+        : modelError
+
     res.status(200).json({
       newMessages,
       // Echo back the user message with hosted URLs so the client can swap
       // its in-memory data URLs for the smaller URL-backed version.
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
-      ...(modelError ? { modelError } : {}),
-      ...(persistErrors.length ? { persistError: persistErrors.join('; ') } : {}),
+      ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
+      ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    const rawMessage = err instanceof Error ? err.message : String(err)
+    // Same friendly remap for the catch-all error path (#99).
+    const message = /429|throttler|too many requests/i.test(rawMessage)
+      ? 'Hit a rate limit — please try again in a moment.'
+      : rawMessage
     res.status(500).json({ error: message })
   }
 }

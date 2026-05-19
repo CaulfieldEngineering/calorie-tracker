@@ -29,12 +29,21 @@ function headers() {
  * don't synchronise.
  */
 const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
-// Bumped from 4 → 6 attempts (devnote #77) to absorb 429 bursts from
-// AI multi-write turns (e.g. four save_food_entry calls in one round).
-// Worst-case sleep ladder: 500ms → 1s → 2s → 4s → 8s (with ±25%
-// jitter), so a slow upstream costs ~15s of latency before surfacing
-// the error. Acceptable trade for not bouncing 50% of bulk writes.
-const MAX_ATTEMPTS = 6
+// #99 evolution of the retry ladder. Was 4 → 6 (#77) → 8 now.
+// Worst-case sleep ladder (with ±25% jitter):
+//   attempt 1 retry: 500ms
+//   attempt 2 retry: 1s
+//   attempt 3 retry: 2s
+//   attempt 4 retry: 4s
+//   attempt 5 retry: 8s
+//   attempt 6 retry: 16s
+//   attempt 7 retry: 32s
+// Total worst-case ~63s of latency, but the practical case is one or
+// two retries — the doubled ceiling lets a sustained throttle window
+// resolve without surfacing a user-visible error. Combined with the
+// write semaphore below and Retry-After honoring, this is what
+// closes out the auto-reported 429 cluster (Ids 92 / 97 / 98).
+const MAX_ATTEMPTS = 8
 const BASE_DELAY_MS = 500
 
 function backoffDelay(attempt: number): number {
@@ -44,13 +53,76 @@ function backoffDelay(attempt: number): number {
   return Math.max(50, Math.round(base + jitter))
 }
 
+/**
+ * Process-level write semaphore (devnote #99).
+ *
+ * NocoDB Cloud's throttler counts requests per second, per IP. The AI
+ * chat round-trip routinely fires 4-8 writes in quick succession
+ * (assistant tool_calls row, tool result rows, food entries) and the
+ * old per-request retry-and-backoff layer alone couldn't keep that
+ * burst under the limit — multiple parallel writes from one warm
+ * Vercel instance overran the bucket, then retried in lockstep when
+ * the throttler said 429, repeating the burst.
+ *
+ * The semaphore serialises ALL writes (POST/PATCH/DELETE/upload)
+ * through a module-level promise chain with a small pacing gap
+ * between them. Reads stay concurrent — they're cheap and not what
+ * blows the rate limit. Per-instance only; cross-instance bursts
+ * (rare for a single-user app) are still possible but unlikely.
+ *
+ * The wider the gap, the safer the throttler. ~150ms is wide enough
+ * for the throttler to recover but narrow enough that a 4-write
+ * chain finishes in under a second of pacing overhead.
+ */
+const WRITE_GAP_MS = 150
+let writeChain: Promise<void> = Promise.resolve()
+
+function serialiseWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = writeChain
+  let release!: () => void
+  writeChain = new Promise<void>((r) => {
+    release = r
+  })
+  return (async () => {
+    await prev.catch(() => {
+      /* swallow predecessor errors — they're already surfaced to that caller */
+    })
+    try {
+      return await fn()
+    } finally {
+      setTimeout(release, WRITE_GAP_MS)
+    }
+  })()
+}
+
+/**
+ * Parse a Retry-After header (devnote #99). NocoDB Cloud sometimes
+ * includes this on 429s. Spec allows seconds OR an HTTP-date; we
+ * support seconds and treat anything else as 0 (fall back to our own
+ * backoff ladder). Returns milliseconds, capped at 30s to avoid a
+ * server tarpitting us indefinitely.
+ */
+function parseRetryAfter(res: Response): number {
+  const header = res.headers.get('Retry-After')
+  if (!header) return 0
+  const seconds = parseInt(header, 10)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, 30_000)
+  return 0
+}
+
 async function nocoFetch(url: string, init: RequestInit): Promise<Response> {
   let lastErr: unknown
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const res = await fetch(url, init)
       if (!res.ok && NOCODB_TRANSIENT.has(res.status) && attempt < MAX_ATTEMPTS) {
-        await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
+        // #99: honour Retry-After when present, else fall back to
+        // our own exponential ladder. Whichever is longer wins —
+        // the server's hint is authoritative but our floor protects
+        // against a header of 0 or "now please".
+        const retryAfter = parseRetryAfter(res)
+        const delay = Math.max(backoffDelay(attempt), retryAfter)
+        await new Promise((r) => setTimeout(r, delay))
         continue
       }
       return res
@@ -170,14 +242,20 @@ export async function createRecord<T = unknown>(
   tableId: string,
   record: Record<string, unknown>,
 ): Promise<T> {
-  const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await nocoFetch(url, {
-    method: 'POST',
-    headers: headers(),
-    body: JSON.stringify(record),
+  // Serialised through the module-level write chain (#99) so
+  // burst-writes within a single chat turn can't overrun the
+  // NocoDB Cloud throttler. nocoFetch still retries on 429 if one
+  // sneaks through.
+  return serialiseWrite(async () => {
+    const url = `${base()}/api/v2/tables/${tableId}/records`
+    const res = await nocoFetch(url, {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(record),
+    })
+    if (!res.ok) throw new Error(`NocoDB create ${res.status}: ${await res.text()}`)
+    return (await res.json()) as T
   })
-  if (!res.ok) throw new Error(`NocoDB create ${res.status}: ${await res.text()}`)
-  return res.json() as Promise<T>
 }
 
 export async function updateRecord<T = unknown>(
@@ -185,24 +263,28 @@ export async function updateRecord<T = unknown>(
   id: number,
   patch: Record<string, unknown>,
 ): Promise<T> {
-  const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await nocoFetch(url, {
-    method: 'PATCH',
-    headers: headers(),
-    body: JSON.stringify({ Id: id, ...patch }),
+  return serialiseWrite(async () => {
+    const url = `${base()}/api/v2/tables/${tableId}/records`
+    const res = await nocoFetch(url, {
+      method: 'PATCH',
+      headers: headers(),
+      body: JSON.stringify({ Id: id, ...patch }),
+    })
+    if (!res.ok) throw new Error(`NocoDB update ${res.status}: ${await res.text()}`)
+    return (await res.json()) as T
   })
-  if (!res.ok) throw new Error(`NocoDB update ${res.status}: ${await res.text()}`)
-  return res.json() as Promise<T>
 }
 
 export async function deleteRecord(tableId: string, id: number): Promise<void> {
-  const url = `${base()}/api/v2/tables/${tableId}/records`
-  const res = await nocoFetch(url, {
-    method: 'DELETE',
-    headers: headers(),
-    body: JSON.stringify({ Id: id }),
+  await serialiseWrite(async () => {
+    const url = `${base()}/api/v2/tables/${tableId}/records`
+    const res = await nocoFetch(url, {
+      method: 'DELETE',
+      headers: headers(),
+      body: JSON.stringify({ Id: id }),
+    })
+    if (!res.ok) throw new Error(`NocoDB delete ${res.status}: ${await res.text()}`)
   })
-  if (!res.ok) throw new Error(`NocoDB delete ${res.status}: ${await res.text()}`)
 }
 
 export const tableIds = {
@@ -245,20 +327,25 @@ export async function uploadDataUrl(
   const ext = mimetype.split('/')[1]?.split('+')[0] || 'bin'
   const filename = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
 
-  const form = new FormData()
-  form.append('file', new Blob([buffer], { type: mimetype }), filename)
+  // Serialised (#99). Image uploads run through the same gate as
+  // record writes so a multi-image attach doesn't burst the
+  // throttler.
+  return serialiseWrite(async () => {
+    const form = new FormData()
+    form.append('file', new Blob([buffer], { type: mimetype }), filename)
 
-  const url = `${base()}/api/v2/storage/upload?path=${encodeURIComponent(storagePath)}`
-  const res = await nocoFetch(url, {
-    method: 'POST',
-    headers: { 'xc-token': env('NOCODB_API_TOKEN') },
-    body: form,
+    const url = `${base()}/api/v2/storage/upload?path=${encodeURIComponent(storagePath)}`
+    const res = await nocoFetch(url, {
+      method: 'POST',
+      headers: { 'xc-token': env('NOCODB_API_TOKEN') },
+      body: form,
+    })
+    if (!res.ok) {
+      throw new Error(`NocoDB upload ${res.status}: ${await res.text()}`)
+    }
+    const json = (await res.json()) as NocoAttachmentMeta[]
+    const first = Array.isArray(json) ? json[0] : (json as unknown as NocoAttachmentMeta)
+    if (!first) throw new Error('NocoDB upload returned no result')
+    return first
   })
-  if (!res.ok) {
-    throw new Error(`NocoDB upload ${res.status}: ${await res.text()}`)
-  }
-  const json = (await res.json()) as NocoAttachmentMeta[]
-  const first = Array.isArray(json) ? json[0] : (json as unknown as NocoAttachmentMeta)
-  if (!first) throw new Error('NocoDB upload returned no result')
-  return first
 }
