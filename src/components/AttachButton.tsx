@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { Plus } from 'lucide-react'
+import { setComposerFocused } from '../lib/composer-focus'
 
 interface Props {
   onFiles: (files: FileList) => void
@@ -16,7 +17,26 @@ export function AttachButton({ onFiles }: Props) {
         // is focused doesn't blur it + close the keyboard before the
         // click fires (devnote #71 — same issue the Send button had).
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => ref.current?.click()}
+        onClick={() => {
+          // Diagnostic (#95). Joe reported that attaching a photo
+          // was occasionally taking him to Settings and leaving the
+          // bottom nav locked. Log the click so the next bad-flow
+          // trace tells us whether AttachButton fired at all.
+          console.log('[attach-click] opening file picker')
+          // Force composerFocused=false BEFORE triggering the file
+          // picker (#95). The native iOS picker takes focus away
+          // from our textarea, but the React onBlur on the textarea
+          // can race the picker open and leave the module-level
+          // composerFocused flag stuck on `true`. With the flag
+          // stuck, MobileNav was returning null on every route
+          // (#94 added a route-gate so this only matters on /chat,
+          // but we want the chat nav back too once the user
+          // returns from the picker). Clearing the flag here is
+          // the primary safety net; the visibilitychange + onChange
+          // listeners below are belt-and-suspenders.
+          setComposerFocused(false)
+          ref.current?.click()
+        }}
         aria-label="Attach photo"
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
       >
@@ -28,6 +48,21 @@ export function AttachButton({ onFiles }: Props) {
         accept="image/*"
         multiple
         onChange={(e) => {
+          // Diagnostic (#95).
+          console.log(
+            '[attach-onchange] files=',
+            e.target.files?.length ?? 0,
+            'visibilityState=',
+            typeof document !== 'undefined' ? document.visibilityState : 'n/a',
+          )
+          // Belt-and-suspenders: clear composerFocused on the
+          // return path too (#95). If the picker open didn't
+          // route through our onClick (e.g., focus restored via
+          // Tab + Space on desktop, or a programmatic future
+          // call site that bypasses the button), this still
+          // releases the flag once the user comes back with
+          // selected files.
+          setComposerFocused(false)
           if (e.target.files?.length) onFiles(e.target.files)
           e.target.value = ''
         }}
