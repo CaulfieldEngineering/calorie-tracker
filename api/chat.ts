@@ -778,9 +778,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // Extract the user's most-recent text + image presence for the
-    // server-side save/update guardrail (devnote #88). The guardrail
-    // runs in executeTool and rejects any tool call whose proposed
-    // items aren't grounded in this text.
+    // server-side save/update guardrail (devnote #88 → relaxed #97).
+    // The guardrail runs in executeTool and rejects any tool call
+    // whose proposed items aren't grounded in the user's recent
+    // words. #97 widened the window from JUST the latest message to
+    // the LAST 3-5 (3 for CREATEs, 5 for UPDATEs against the
+    // existing row title), so the full collection is built below
+    // after the DB read pulls earlier user messages.
     const currentUserMessage = extractUserMessageContext(body.message)
 
     // STEP 2: Pull the conversation from the DB.
@@ -947,6 +951,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    // Build the recent-user-message window for the #97 guardrail.
+    // Walk `conversation` backwards, collecting user messages in
+    // most-recent-first order, up to 5. body.message is already at
+    // the tail of `conversation` after the dedupe/append at STEP 2.
+    const recentUserMessages: Array<{ text: string; hasImages: boolean }> = []
+    for (let i = conversation.length - 1; i >= 0 && recentUserMessages.length < 5; i--) {
+      const m = conversation[i]
+      if (m.role === 'user') recentUserMessages.push(extractUserMessageContext(m))
+    }
+    void currentUserMessage // retained name for clarity above; window is what we pass below
+
+    // Loop cap for repeated guardrail rejections (devnote #98). The
+    // AI used to see "REJECTED" come back as a tool_result, then try
+    // the exact same tool with slightly different args, see another
+    // rejection, and burn through MAX_TOOL_ROUNDS (8) without making
+    // progress. Track REJECTED-count per tool name across the turn;
+    // after 2 rejections on the same tool, short-circuit further
+    // calls of that tool with a "must produce a text response now"
+    // message. The AI's next round sees the block and writes prose.
+    const rejectionsByTool: Record<string, number> = {}
+    const blockedTools = new Set<string>()
+    const REJECTION_LIMIT = 2
+
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const result = await callOpenRouter({
@@ -975,11 +1002,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!choice.message.tool_calls?.length) break
 
         for (const tc of choice.message.tool_calls) {
-          const toolResult = await executeTool(tc.function.name, tc.function.arguments, {
-            clientNow: body.clientNow,
-            recentUserAttachments,
-            currentUserMessage,
-          })
+          const toolName = tc.function.name
+          let toolResult
+          if (blockedTools.has(toolName)) {
+            // Short-circuit without hitting executeTool — feeds the
+            // AI a hard "stop, explain to the user" message and the
+            // next round will end with a text response.
+            toolResult = {
+              ok: false,
+              error: `BLOCKED (server guardrail #98): the ${toolName} tool has hit the rejection limit (${REJECTION_LIMIT}) for this turn. Do NOT call ${toolName} again. Tell the user what you've already learned (the lookup, the corrected values, etc.) and ask them how to proceed — e.g. "want me to log it manually with these numbers?".`,
+            }
+          } else {
+            toolResult = await executeTool(toolName, tc.function.arguments, {
+              clientNow: body.clientNow,
+              recentUserAttachments,
+              recentUserMessages,
+            })
+            const errStr = !toolResult.ok && typeof toolResult.error === 'string' ? toolResult.error : ''
+            if (errStr.includes('REJECTED')) {
+              const count = (rejectionsByTool[toolName] ?? 0) + 1
+              rejectionsByTool[toolName] = count
+              if (count >= REJECTION_LIMIT) {
+                blockedTools.add(toolName)
+                console.warn(`[guardrail #98] ${toolName} hit rejection limit (${count}); blocking further calls this turn`)
+              }
+            }
+          }
           const toolMsg: ORMessage = {
             role: 'tool',
             tool_call_id: tc.id,
