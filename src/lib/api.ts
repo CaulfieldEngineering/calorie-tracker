@@ -96,6 +96,25 @@ function backoffDelay(attempt: number): number {
   return Math.max(50, Math.round(base + jitter))
 }
 
+/**
+ * Per-call timeout (devnote #100). Without this, a Vercel function
+ * that times out (Hobby = 10s ceiling) or a network drop mid-fetch
+ * could leave the client `fetch` promise pending indefinitely —
+ * `pending`/loading state never resolves, UI looks hung. The hard
+ * ceiling here guarantees every request settles within a bounded
+ * window even if the server is dead silent.
+ *
+ * 65s for chat covers the server's maxDuration=60 plus a small grace.
+ * 20s for lists / writes is generous for NocoDB Cloud + the #99
+ * write semaphore pacing but still bounded.
+ */
+const DEFAULT_TIMEOUT_MS = 20_000
+const CHAT_TIMEOUT_MS = 65_000
+
+function timeoutFor(label: string): number {
+  return label === 'chat' ? CHAT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
+}
+
 async function request<T>(
   url: string,
   init: RequestInit = {},
@@ -104,8 +123,20 @@ async function request<T>(
   const maxAttempts = isIdempotent(init.method) ? MAX_IDEMPOTENT_ATTEMPTS : 1
   let lastErr: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // New AbortController PER ATTEMPT so a retry doesn't inherit the
+    // previous attempt's timeout state. Caller-supplied init.signal
+    // (if any) is chained — if the caller aborts, we propagate.
+    const controller = new AbortController()
+    const timeoutMs = timeoutFor(label)
+    const timer = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), timeoutMs)
+    const callerSignal = init.signal
+    const onCallerAbort = () => controller.abort(callerSignal?.reason)
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort(callerSignal.reason)
+      else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
     try {
-      const res = await fetch(url, init)
+      const res = await fetch(url, { ...init, signal: controller.signal })
       if (!res.ok) {
         if (isTransientStatus(res.status) && attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
@@ -125,9 +156,20 @@ async function request<T>(
       return (await res.json()) as T
     } catch (err) {
       lastErr = err
-      // Network-level fetch error (TypeError/AbortError). Don't retry on
-      // explicit aborts.
       const isAbort = err instanceof DOMException && err.name === 'AbortError'
+      const isTimeout =
+        (err instanceof DOMException && err.name === 'TimeoutError') ||
+        (err instanceof Error && /timeout/i.test(err.message))
+      // Caller-initiated abort — propagate immediately.
+      if (isAbort && callerSignal?.aborted) throw err
+      // Our own timeout — retry like other transient failures.
+      if (isTimeout && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
+        continue
+      }
+      if (isTimeout) {
+        throw new Error(`${label}: timed out after ${Math.round(timeoutMs / 1000)}s`, { cause: err })
+      }
       if (isAbort) throw err
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
@@ -143,6 +185,9 @@ async function request<T>(
         throw err
       }
       throw new Error(`${label}: ${String(err)}`, { cause: err })
+    } finally {
+      clearTimeout(timer)
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort)
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(`${label}: unknown error`)
@@ -161,22 +206,25 @@ export async function postChat(body: ChatRequest): Promise<ChatResponse> {
 }
 
 /** Fetch every chat message row in chronological order. */
-export async function listChatMessages(): Promise<ChatHistoryRow[]> {
+export async function listChatMessages(opts: { signal?: AbortSignal } = {}): Promise<ChatHistoryRow[]> {
   const json = await request<{ list?: ChatHistoryRow[] }>(
     '/api/chathistory',
-    {},
+    opts.signal ? { signal: opts.signal } : {},
     'listChatMessages',
   )
   return json.list ?? []
 }
 
-export async function listEntries(params: { from?: string; to?: string }): Promise<FoodEntry[]> {
+export async function listEntries(
+  params: { from?: string; to?: string },
+  opts: { signal?: AbortSignal } = {},
+): Promise<FoodEntry[]> {
   const search = new URLSearchParams()
   if (params.from) search.set('from', params.from)
   if (params.to) search.set('to', params.to)
   const json = await request<{ list?: FoodEntry[] }>(
     `/api/nocodb/entries?${search}`,
-    {},
+    opts.signal ? { signal: opts.signal } : {},
     'listEntries',
   )
   return json.list ?? []
