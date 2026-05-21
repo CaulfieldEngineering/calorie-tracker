@@ -702,6 +702,19 @@ async function persistMessage(
   return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments: finalAttachments }
 }
 
+/**
+ * Vercel function-level timeout (devnote #100). Hobby tier defaults
+ * to 10s; that's not enough for an AI tool round-trip plus NocoDB
+ * throttle absorption (#99 ladder can take 60s in the worst case).
+ * Hobby tier honors maxDuration up to 60s — Pro / Enterprise go
+ * higher but 60s is plenty here. Without this set, Joe's chat was
+ * silently dying mid-turn whenever NocoDB throttled hard: the
+ * function killed itself, the client `fetch` hung waiting for a
+ * response that would never arrive, and the user saw nothing happen
+ * for several minutes until they navigated away.
+ */
+export const config = { maxDuration: 60 }
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
@@ -1040,6 +1053,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     } catch (err) {
       modelError = err instanceof Error ? err.message : String(err)
+    }
+
+    // Loop-termination safety net (#100). The loop CAN exit without a
+    // final text-only assistant message — e.g. it threw mid-tool, or
+    // hit MAX_TOOL_ROUNDS while the last iteration still had
+    // tool_calls (no text fallback). When that happens, the client
+    // sees a user message with no response and the UI looks hung
+    // (Joe's #100 report). Synthesise a tail assistant message
+    // explaining what we know so the conversation always ends with
+    // SOMETHING the user can read.
+    const tail = newMessages[newMessages.length - 1]
+    const tailIsAssistantText =
+      tail?.role === 'assistant' &&
+      typeof tail.content === 'string' &&
+      tail.content.trim().length > 0 &&
+      !(tail.tool_calls && tail.tool_calls.length > 0)
+    if (!tailIsAssistantText) {
+      const fallbackContent = modelError
+        ? `Something went wrong on my end — ${modelError}. Your message is saved; try again in a moment.`
+        : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
+      const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
+      conversation.push(fallback)
+      newMessages.push(fallback)
+      await persistInline(fallback)
     }
 
     // Rewrite throttle errors with a user-friendly message (#99). The

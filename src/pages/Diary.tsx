@@ -175,21 +175,39 @@ export function DiaryPage() {
    *  error banner (devnote #83 batch 2). */
   const [refetchTick, setRefetchTick] = useState(0)
 
+  // Stale-loading detection (devnote #100). If the listEntries fetch
+  // is still in flight after 10s, show a "Still loading — tap to
+  // retry" hint so the user can manually re-trigger instead of
+  // staring at skeletons. Resets whenever a new fetch starts.
+  const [stale, setStale] = useState(false)
+
   useEffect(() => {
     let cancelled = false
+    // AbortController (#100) — when the effect re-runs or the page
+    // unmounts mid-fetch, we abort the request so it doesn't hang
+    // around setting state on an unmounted/stale component. The new
+    // 20s timeout in src/lib/api.ts is the other half of this; the
+    // controller fires whichever comes first.
+    const ctrl = new AbortController()
     // The synchronous setLoading / setError on entry are intentional: we
     // mark the request in-flight before handing off to fetch, whose
     // resolution updates state asynchronously. This is the canonical
     // request-on-prop-change pattern, not a render loop.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
+    setStale(false)
     setError(null)
-    listEntries(fetchBounds(local.from, local.to))
+    const staleTimer = setTimeout(() => {
+      if (!cancelled) setStale(true)
+    }, 10_000)
+    listEntries(fetchBounds(local.from, local.to), { signal: ctrl.signal })
       .then((rows) => {
         if (!cancelled) setEntries(rows)
       })
       .catch((e) => {
         if (cancelled) return
+        const aborted = e instanceof DOMException && e.name === 'AbortError'
+        if (aborted) return
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg)
         void reportError(msg, {
@@ -198,10 +216,15 @@ export function DiaryPage() {
         })
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+          setStale(false)
+        }
       })
     return () => {
       cancelled = true
+      ctrl.abort()
+      clearTimeout(staleTimer)
     }
   }, [local, refetchTick])
 
@@ -326,6 +349,23 @@ export function DiaryPage() {
           )}
         </div>
       </PageHeader>
+
+      {stale && loading && !error && (
+        // Stale-loading hint (#100). The fetch has been in flight for
+        // 10+s — long enough that the user is probably wondering if
+        // anything is happening. Offer a manual retry so they're
+        // never trapped staring at skeletons indefinitely.
+        <div className="mx-auto mt-3 flex max-w-3xl items-center justify-between gap-3 rounded-md border border-amber-700/40 bg-amber-900/20 px-3 py-2 text-xs text-amber-200">
+          <span>Still loading — server might be throttled.</span>
+          <button
+            type="button"
+            onClick={() => setRefetchTick((n) => n + 1)}
+            className="rounded-md border border-amber-600/60 px-2 py-1 text-amber-100 hover:bg-amber-900/40"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {range === 'day' ? (
         <DayView
