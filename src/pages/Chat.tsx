@@ -364,6 +364,34 @@ export function ChatPage() {
    * cleaner, single connection, no extra DB reads — but the polling
    * Phase 1 is enough for MVP and reuses the existing endpoint.
    */
+  /**
+   * Pending-state watchdog (devnote #100). Belt-and-suspenders for
+   * any path where `pending` could stay true longer than the chat
+   * call itself can possibly need. The client request() now has a
+   * 65s hard timeout (#100 timeout layer) so this watchdog should
+   * essentially never fire — but if some new path slips past that
+   * (a future caller forgets to await, a layered promise leak, etc.)
+   * the watchdog releases the UI within 120s instead of leaving Joe
+   * staring at "Thinking…" indefinitely.
+   *
+   * On fire: force setPending(false), surface a soft error explaining
+   * what happened, leave the user able to send again. The watchdog
+   * is the LAST line of defence — preferred fix path is always the
+   * client/server timeout layers.
+   */
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(() => {
+      console.warn('[chat] pending watchdog tripped — releasing after 120s')
+      setPending(false)
+      setUiError(
+        'That took longer than expected. Your last message may still be on the server — refresh and check, or try again.',
+        { flow: 'chat-call', stage: 'watchdog' },
+      )
+    }, 120_000)
+    return () => clearTimeout(timer)
+  }, [pending, setUiError])
+
   useEffect(() => {
     if (!pending) return
     let active = true
@@ -796,6 +824,21 @@ export function ChatPage() {
           stage: 'thrown',
           attachmentCount: attachments.length,
         })
+      }
+      // Optimistic-rollback safety net (#100). The user message was
+      // already added to local state at the top of fireMessage. If
+      // the chat call surfaced a CLIENT-side timeout / network error
+      // (the message likely never reached the server), the user
+      // shouldn't see a phantom bubble that wasn't persisted. For
+      // server-side errors (response received) the message IS on the
+      // server — leave the bubble. The refetchHistorySilent call in
+      // finally reconciles either way: a stuck local-only bubble
+      // gets replaced by the server's actual history once the server
+      // recovers; a persisted bubble stays.
+      const msg = e instanceof Error ? e.message : String(e)
+      const looksLikeTransport = /timeout|network|aborted|load failed|failed to fetch/i.test(msg)
+      if (looksLikeTransport) {
+        setMessages((cur) => cur.filter((m) => m.id !== userMsg.id))
       }
       throw e
     } finally {
