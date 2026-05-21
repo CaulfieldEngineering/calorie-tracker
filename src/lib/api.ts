@@ -6,6 +6,12 @@ import type {
   Meal,
   NocoAttachmentMeta,
 } from './types'
+import {
+  CircuitOpenError,
+  getCircuitState,
+  noteFailure as noteCircuitFailure,
+  noteSuccess as noteCircuitSuccess,
+} from './circuit-breaker'
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -115,11 +121,33 @@ function timeoutFor(label: string): number {
   return label === 'chat' ? CHAT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
 }
 
+/**
+ * Parse a Retry-After header into milliseconds. Spec allows seconds
+ * or HTTP-date — we support seconds only. Capped at 5 minutes so a
+ * pathological hint doesn't lock us out indefinitely.
+ */
+function retryAfterMs(res: Response): number {
+  const header = res.headers.get('Retry-After')
+  if (!header) return 0
+  const seconds = parseInt(header, 10)
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  return Math.min(seconds * 1000, 5 * 60_000)
+}
+
 async function request<T>(
   url: string,
   init: RequestInit = {},
   label = 'request',
 ): Promise<T> {
+  // Circuit breaker check (#101). If the breaker is open we fail
+  // fast WITHOUT contacting the server — the client should not be
+  // hammering NocoDB during a cooldown. The error name is
+  // CircuitOpenError so callers (Diary, Chat) can fall back to
+  // cached data, suppress auto-reports, etc.
+  const circuit = getCircuitState()
+  if (circuit.open) {
+    throw new CircuitOpenError(circuit.openUntil)
+  }
   const maxAttempts = isIdempotent(init.method) ? MAX_IDEMPOTENT_ATTEMPTS : 1
   let lastErr: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -139,9 +167,20 @@ async function request<T>(
       const res = await fetch(url, { ...init, signal: controller.signal })
       if (!res.ok) {
         if (isTransientStatus(res.status) && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
+          // Honor Retry-After when the server sends one — combined
+          // with our exponential ladder, whichever is longer wins
+          // (#101). On the FINAL attempt of a 429 chain, the
+          // failure also feeds the circuit breaker below.
+          const serverHint = retryAfterMs(res)
+          const delay = Math.max(backoffDelay(attempt), serverHint)
+          await new Promise((r) => setTimeout(r, delay))
           continue
         }
+        // Final failed attempt — record on the circuit breaker
+        // (#101). 429s after retries exhaust mean the throttler
+        // really is hot; arming the breaker prevents the next 30s
+        // of background requests from making it worse.
+        noteCircuitFailure(res.status, retryAfterMs(res))
         const text = await res.text()
         let detail = text
         try {
@@ -152,8 +191,13 @@ async function request<T>(
         }
         throw new Error(`${label} (${res.status}): ${detail}`)
       }
-      if (res.status === 204) return undefined as T
-      return (await res.json()) as T
+      if (res.status === 204) {
+        noteCircuitSuccess()
+        return undefined as T
+      }
+      const json = (await res.json()) as T
+      noteCircuitSuccess()
+      return json
     } catch (err) {
       lastErr = err
       const isAbort = err instanceof DOMException && err.name === 'AbortError'
