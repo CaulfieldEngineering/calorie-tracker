@@ -1,6 +1,20 @@
 import { useState, type ComponentType } from 'react'
-import { Bug, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Lightbulb, Pencil, Trash2 } from 'lucide-react'
-import type { Citation, DevNote, FoodEntry, ToolResult } from '../lib/types'
+import {
+  AlertTriangle,
+  Bug,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleSlash,
+  ExternalLink,
+  FileText,
+  Lightbulb,
+  Pencil,
+  ShieldX,
+  Trash2,
+  WifiOff,
+} from 'lucide-react'
+import type { Citation, DevNote, FoodEntry, ToolErrorType, ToolResult } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { Markdown } from './Markdown'
 
@@ -30,11 +44,13 @@ interface Props {
 
 export function EventCard({ toolName, result }: Props) {
   if (!result.ok || !result.action) {
-    return (
-      <div className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
-        {toolName} failed: {result.error ?? 'unknown error'}
-      </div>
-    )
+    // Structured tool-error card (devnote #102). When the server
+    // returned a typed error, render the user_facing_hint instead
+    // of the raw error string. The AI's text bubble below will say
+    // something similar, but having the card show the failure
+    // category up front means the user understands at a glance
+    // why their tool action didn't happen.
+    return <ToolErrorCard toolName={toolName} result={result} />
   }
 
   const action = result.action
@@ -167,6 +183,44 @@ export function EventCard({ toolName, result }: Props) {
         {entry.AI_Confidence ? <> · {entry.AI_Confidence}</> : null}
       </div>
       {citations.length > 0 && action !== 'deleted' && <CitationsDisclosure citations={citations} />}
+    </div>
+  )
+}
+
+/**
+ * Inline tool-failure card (devnote #102). Renders a category-tagged
+ * "Tool failed" strip with the user_facing_hint underneath. Reduces
+ * user confusion vs. just relying on the AI's text response — the
+ * card makes it obvious WHICH tool failed and WHY at a glance.
+ */
+const ERROR_STYLE: Record<ToolErrorType, {
+  label: string
+  ring: string
+  Icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
+  iconColor: string
+}> = {
+  throttled: { label: 'Throttled', ring: 'border-l-amber-500', Icon: AlertTriangle, iconColor: 'text-amber-500' },
+  circuit_open: { label: 'Database paused', ring: 'border-l-amber-500', Icon: CircleSlash, iconColor: 'text-amber-500' },
+  guardrail_rejected: { label: 'Blocked by safety check', ring: 'border-l-sky-500', Icon: ShieldX, iconColor: 'text-sky-400' },
+  not_found: { label: 'Not found', ring: 'border-l-slate-500', Icon: AlertTriangle, iconColor: 'text-slate-400' },
+  invalid_args: { label: 'Invalid request', ring: 'border-l-slate-500', Icon: AlertTriangle, iconColor: 'text-slate-400' },
+  network: { label: 'Network issue', ring: 'border-l-rose-500', Icon: WifiOff, iconColor: 'text-rose-400' },
+  unknown: { label: 'Failed', ring: 'border-l-rose-500', Icon: AlertTriangle, iconColor: 'text-rose-400' },
+}
+
+function ToolErrorCard({ toolName, result }: { toolName: string; result: ToolResult }) {
+  const type: ToolErrorType = result.error_type ?? 'unknown'
+  const style = ERROR_STYLE[type]
+  const hint = result.user_facing_hint
+  return (
+    <div className={`rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
+      <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+        <style.Icon size={12} strokeWidth={1.75} className={style.iconColor} />
+        <span>{style.label}</span>
+        <span className="text-slate-700">·</span>
+        <span className="font-mono text-[10px] text-slate-600">{toolName}</span>
+      </div>
+      {hint && <div className="mt-1 text-sm text-slate-200">{hint}</div>}
     </div>
   )
 }

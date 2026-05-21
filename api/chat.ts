@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
 import {
   createRecord,
+  getServerCircuitState,
   listAllRecords,
   listRecords,
   tableIds,
@@ -216,7 +217,45 @@ User action context (the [USER ACTION CONTEXT] block, when present below):
 - DO use it to resolve fuzzy references in their next message. Examples:
   • User deletes "Garden Salad" from Diary, then chats "actually log it again as a snack" → use the block to know what "it" was, then save_food_entry with appropriate values for a snack-time copy.
   • User deletes "Coffee" from Diary, then chats "what'd I have for breakfast?" → answer normally; the deletion is already reflected in today's-entries.
-- The block lists each deleted entry as: "Title" (Meal, time, kcal: P# C# F#) — short description.`
+- The block lists each deleted entry as: "Title" (Meal, time, kcal: P# C# F#) — short description.
+
+### TOOL-FAILURE POLICY (devnote #102) — applies to EVERY tool result you receive ###
+
+Every failing tool result now carries a structured "error_type" field plus a "user_facing_hint". DO NOT ignore these. Your loop will burn rounds and frustrate the user if you keep retrying a tool whose failure mode is "stop and tell the user".
+
+The error_type values and your required response:
+
+- error_type=throttled — NocoDB is rate-limited; the write was NOT saved. DO NOT call the same tool again this turn. Stop and tell the user the database is throttled and to try again in a moment. The user_facing_hint is good wording to paraphrase.
+
+- error_type=circuit_open — The server's NocoDB circuit breaker is open (3+ consecutive throttles already). DO NOT attempt any save / update / delete / list NocoDB call this turn — they will all fail fast. Acknowledge the throttle to the user and suggest using the "Retry now" button at the top of the app, or waiting a few minutes.
+
+- error_type=guardrail_rejected — The server's #88/#97 safety check vetoed the call. Read the specific rejection message in the result and explain to the user why. DO NOT loop with alternate phrasings — the safety check is intentional. Often the right response is to ask the user to be more specific about which item.
+
+- error_type=not_found — The id you used doesn't exist. Tell the user you couldn't find that entry and ask which one they meant. DO NOT guess a different id.
+
+- error_type=invalid_args — Your args failed validation. Apologise briefly and ask a focused clarifying question.
+
+- error_type=network — Generic network issue talking to the database. Tell the user "Something went wrong on the network — please try again." DO NOT retry automatically.
+
+- error_type=unknown — Unclassified failure. Same as network: brief apology, ask the user to try again.
+
+PER-TURN BUDGET (devnote #98 extended in #102): if you see 2+ infrastructure failures (throttled / circuit_open / network) in the SAME turn, STOP calling tools entirely and respond to the user with a single text-only message explaining the situation. The server will also enforce this with hard rejections, but you should self-cap so the conversation flows.
+
+Example response shapes:
+
+  After throttled save_food_entry:
+    "I hit a temporary database rate limit and the chicken burrito didn't save. Your message is safe — try again in a moment."
+
+  After circuit_open on any tool:
+    "Database is throttled right now (cooldown active). Tap the Retry button at the top, or try again in a few minutes."
+
+  After guardrail_rejected update_food_entry:
+    "The server's safety check blocked that update — it couldn't link the new title to anything we just discussed. Want me to update by re-stating which item this is?"
+
+  After not_found delete_food_entry:
+    "I couldn't find that entry — was it already deleted? Tell me which one you meant."
+
+### END TOOL-FAILURE POLICY ###`
 
 /**
  * Resolve the user's "today" date + a human-readable "now" string from the
@@ -307,8 +346,18 @@ function buildSystemPrompt(
   summary: string | null,
   userActionContext: string | null,
   staleSinceText: string | null,
+  infraStatus: string | null,
 ): string {
   const blocks = [BASE_SYSTEM]
+  // INFRA STATUS line (devnote #102). Surfaced at the top so the AI
+  // sees it BEFORE deciding whether to call any tool. When the
+  // server-side circuit breaker is open, this becomes a hard
+  // "do not attempt save/update/delete" directive so the AI can
+  // respond with a graceful explanation instead of issuing tool
+  // calls we know will fail.
+  if (infraStatus) {
+    blocks.push(`\nINFRA STATUS: ${infraStatus}`)
+  }
   if (summary) {
     blocks.push(
       `\n[Summary of earlier conversation, compacted to save space]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user.]`,
@@ -866,6 +915,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // since the rowToMessage projection drops it. Returns null when
     // the gap is short and no hint is needed.
     const staleSinceText = buildStaleSinceText(historyResult.list, body.clientNow)
+    // Server-side circuit breaker state (#102). When open, the
+    // system prompt warns the AI that NocoDB writes will fail so it
+    // doesn't even attempt them — saves 1-2 tool rounds of futile
+    // calls per turn during a throttle storm.
+    const serverCircuit = getServerCircuitState()
+    const infraStatus = serverCircuit.open
+      ? `Database is rate-limited (circuit open until ${new Date(serverCircuit.openUntil).toISOString()}). DO NOT attempt save/update/delete/list NocoDB tools — they will fail. Acknowledge to the user that the database is throttled and ask them to retry shortly.`
+      : 'All systems normal.'
     const systemPrompt = buildSystemPrompt(
       todayContext,
       savedMealsContext,
@@ -873,6 +930,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       summary,
       userActionContext,
       staleSinceText,
+      infraStatus,
     )
 
     // STEP 3: Run the model loop. If this throws, we still return 200 — the
@@ -987,6 +1045,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const blockedTools = new Set<string>()
     const REJECTION_LIMIT = 2
 
+    // Turn-wide infrastructure-failure budget (devnote #102, extends
+    // #98). When the count of throttled / circuit_open / network
+    // error_types reaches INFRA_LIMIT, ALL further tool calls in
+    // this turn short-circuit with a hard "stop attempting tools"
+    // result. Different from blockedTools (which is per-tool); this
+    // catches the "every tool I call returns throttled" case where
+    // the AI keeps trying different tools instead of the same one.
+    let infraFailures = 0
+    const INFRA_LIMIT = 2
+    let infraStopReason: string | null = null
+
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const result = await callOpenRouter({
@@ -1017,13 +1086,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         for (const tc of choice.message.tool_calls) {
           const toolName = tc.function.name
           let toolResult
-          if (blockedTools.has(toolName)) {
-            // Short-circuit without hitting executeTool — feeds the
-            // AI a hard "stop, explain to the user" message and the
-            // next round will end with a text response.
+          if (infraStopReason) {
+            // Turn-wide infra circuit (#102). Every subsequent tool
+            // call short-circuits with the same hard stop message
+            // until the AI ends the turn with a text response.
             toolResult = {
               ok: false,
+              error_type: 'circuit_open' as const,
+              error: infraStopReason,
+              user_facing_hint:
+                'The database is throttled. Tap the Retry button at the top, or try again in a few minutes.',
+            }
+          } else if (blockedTools.has(toolName)) {
+            // Per-tool guardrail circuit (#98). Same shape as the
+            // infra circuit above but specific to a single tool name.
+            toolResult = {
+              ok: false,
+              error_type: 'guardrail_rejected' as const,
               error: `BLOCKED (server guardrail #98): the ${toolName} tool has hit the rejection limit (${REJECTION_LIMIT}) for this turn. Do NOT call ${toolName} again. Tell the user what you've already learned (the lookup, the corrected values, etc.) and ask them how to proceed — e.g. "want me to log it manually with these numbers?".`,
+              user_facing_hint:
+                "I couldn't complete that — could you be more specific about which entry?",
             }
           } else {
             toolResult = await executeTool(toolName, tc.function.arguments, {
@@ -1038,6 +1120,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               if (count >= REJECTION_LIMIT) {
                 blockedTools.add(toolName)
                 console.warn(`[guardrail #98] ${toolName} hit rejection limit (${count}); blocking further calls this turn`)
+              }
+            }
+            // Infrastructure-failure counter (#102). throttled,
+            // circuit_open, and network all count as "the database
+            // can't serve us right now"; after 2 of those in one
+            // turn we stop attempting tools entirely.
+            if (
+              !toolResult.ok &&
+              (toolResult.error_type === 'throttled' ||
+                toolResult.error_type === 'circuit_open' ||
+                toolResult.error_type === 'network')
+            ) {
+              infraFailures++
+              if (infraFailures >= INFRA_LIMIT) {
+                infraStopReason = `INFRA STOP (#102): ${infraFailures} infrastructure failures this turn. Do NOT attempt any more tool calls — respond to the user explaining the database is throttled.`
+                console.warn(`[#102] infra failure budget exceeded — blocking all tools this turn`)
               }
             }
           }
