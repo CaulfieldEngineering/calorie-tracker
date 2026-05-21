@@ -143,6 +143,48 @@ function formatNavLabel(d: Date): string {
   })
 }
 
+/**
+ * LocalStorage cache for the most-recent successful entries fetch
+ * (devnote #101). When the NocoDB throttle storm is active and
+ * listEntries fails, we render the cached entries with a "showing
+ * cached data" banner instead of an empty diary. Better than
+ * blank-with-skeleton-spinner.
+ *
+ * Cached under a single key (last successful fetch wins) — we
+ * don't need a per-range index because the user is almost always
+ * looking at "today" and the staleness of last-good data is
+ * acceptable when the server is down. The banner makes the
+ * staleness explicit.
+ */
+const CACHE_KEY = 'diary.entries.lastGood'
+interface CachedEntries {
+  rows: FoodEntry[]
+  cachedAt: number
+  from: string
+  to: string
+}
+
+function readEntryCache(): CachedEntries | null {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as CachedEntries
+    if (!parsed || !Array.isArray(parsed.rows)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
+  try {
+    const payload: CachedEntries = { rows, cachedAt: Date.now(), from, to }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore — quota or private mode; cache is best-effort
+  }
+}
+
 export function DiaryPage() {
   const [range, setRange] = useState<Range>('day')
   /** Anchor day for the day view AND end-of-window for week/month. */
@@ -150,6 +192,12 @@ export function DiaryPage() {
   const [entries, setEntries] = useState<FoodEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * When the active `entries` came from the localStorage cache
+   * (fetch failed, fallback). Drives the "showing cached data"
+   * banner. Null when entries came from a fresh fetch.
+   */
+  const [cachedFrom, setCachedFrom] = useState<number | null>(null)
   const [settings] = useState(() => loadSettings())
   /** Currently-open detail modal entry, or null when closed. Lifted to the
    *  page level so the modal renders above the page chrome regardless of
@@ -200,20 +248,49 @@ export function DiaryPage() {
     const staleTimer = setTimeout(() => {
       if (!cancelled) setStale(true)
     }, 10_000)
-    listEntries(fetchBounds(local.from, local.to), { signal: ctrl.signal })
+    const bounds = fetchBounds(local.from, local.to)
+    listEntries(bounds, { signal: ctrl.signal })
       .then((rows) => {
-        if (!cancelled) setEntries(rows)
+        if (!cancelled) {
+          setEntries(rows)
+          setCachedFrom(null)
+          writeEntryCache(rows, bounds.from, bounds.to)
+        }
       })
       .catch((e) => {
         if (cancelled) return
         const aborted = e instanceof DOMException && e.name === 'AbortError'
         if (aborted) return
+        // Cache fallback (#101). When the throttle storm is active
+        // and the request either failed fast (CircuitOpenError) or
+        // exhausted retries (429), surface the last-known-good
+        // entries with an explicit "cached data" banner. Better
+        // than an empty diary or just an error banner.
+        const isCircuitOpen = e instanceof Error && e.name === 'CircuitOpenError'
+        const looksLikeThrottle =
+          isCircuitOpen ||
+          (e instanceof Error && /\b429\b|throttler|too many requests|timed out/i.test(e.message))
+        if (looksLikeThrottle) {
+          const cache = readEntryCache()
+          if (cache && cache.rows.length > 0) {
+            setEntries(cache.rows)
+            setCachedFrom(cache.cachedAt)
+            // Don't set the red error banner — the amber cache
+            // banner + global circuit banner already communicate
+            // the state without overcrowding.
+            return
+          }
+        }
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg)
-        void reportError(msg, {
-          component: 'diary',
-          detail: { flow: 'list-entries', from: local.from, to: local.to },
-        })
+        // Don't auto-report CircuitOpenError — the breaker is
+        // working as intended, not a real bug to file.
+        if (!isCircuitOpen) {
+          void reportError(msg, {
+            component: 'diary',
+            detail: { flow: 'list-entries', from: local.from, to: local.to },
+          })
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -350,7 +427,7 @@ export function DiaryPage() {
         </div>
       </PageHeader>
 
-      {stale && loading && !error && (
+      {stale && loading && !error && cachedFrom == null && (
         // Stale-loading hint (#100). The fetch has been in flight for
         // 10+s — long enough that the user is probably wondering if
         // anything is happening. Offer a manual retry so they're
@@ -361,6 +438,33 @@ export function DiaryPage() {
             type="button"
             onClick={() => setRefetchTick((n) => n + 1)}
             className="rounded-md border border-amber-600/60 px-2 py-1 text-amber-100 hover:bg-amber-900/40"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {cachedFrom != null && (
+        // Cached-data banner (#101). Shown when the listEntries
+        // fetch failed and we fell back to the last-known-good
+        // localStorage cache. Tells the user explicitly what
+        // they're looking at, with a manual retry. The global
+        // CircuitBanner above also signals the throttle state,
+        // but THIS banner specifically tells them "the numbers
+        // below might be slightly stale".
+        <div className="mx-auto mt-3 flex max-w-3xl items-center justify-between gap-3 rounded-md border border-slate-700/60 bg-slate-800/40 px-3 py-2 text-xs text-slate-300">
+          <span>
+            Showing cached entries (server unavailable). Saved{' '}
+            {new Date(cachedFrom).toLocaleTimeString(undefined, {
+              hour: 'numeric',
+              minute: '2-digit',
+            })}
+            .
+          </span>
+          <button
+            type="button"
+            onClick={() => setRefetchTick((n) => n + 1)}
+            className="rounded-md border border-slate-600/60 px-2 py-1 text-slate-200 hover:bg-slate-800/80"
           >
             Retry
           </button>
