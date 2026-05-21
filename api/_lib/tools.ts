@@ -382,8 +382,32 @@ export const TOOLS = [
   },
 ]
 
+/**
+ * Stable categorisation of tool-execution failures (devnote #102).
+ * Mirrored in src/lib/types.ts for client rendering. AI sees this
+ * field and follows the explicit policy in BASE_SYSTEM:
+ *   - throttled / circuit_open → do NOT retry the same tool;
+ *     explain the situation to the user.
+ *   - guardrail_rejected → explain the specific rejection.
+ *   - not_found → ask the user which entry they meant.
+ *   - invalid_args → apologise + ask for clarification.
+ *   - network / unknown → generic "try again later".
+ */
+export type ToolErrorType =
+  | 'throttled'
+  | 'circuit_open'
+  | 'guardrail_rejected'
+  | 'not_found'
+  | 'invalid_args'
+  | 'network'
+  | 'unknown'
+
 export interface ToolResult {
   ok: boolean
+  /** Failure category — only present when ok=false. */
+  error_type?: ToolErrorType
+  /** Short message intended for the user's next chat-bubble. */
+  user_facing_hint?: string
   action?:
     | 'logged'
     | 'logged_many'
@@ -779,6 +803,66 @@ export function validateSaveAgainstUserMessage(
 }
 // ───────────────────────────────────────────────────────────────────────
 
+/**
+ * Build a structured failure result the AI can follow per the
+ * BASE_SYSTEM tool-error policy (devnote #102). The `error` string
+ * remains backwards-compatible for any consumer that didn't
+ * upgrade; `error_type` + `user_facing_hint` are the new contract.
+ */
+function failure(
+  type: ToolErrorType,
+  error: string,
+  user_facing_hint: string,
+): ToolResult {
+  return { ok: false, error_type: type, error, user_facing_hint }
+}
+
+/**
+ * Map a thrown error from the NocoDB layer (or anywhere in
+ * executeTool) into the structured error contract (#102). The AI's
+ * loop sees this and follows the policy without retrying tools
+ * that won't succeed.
+ */
+export function classifyThrown(err: unknown): ToolResult {
+  const msg = err instanceof Error ? err.message : String(err)
+  if (/\b429\b|throttler|too many requests/i.test(msg)) {
+    return failure(
+      'throttled',
+      msg,
+      "I hit a temporary database rate limit and the write wasn't saved. Your message is safe — try again in a moment.",
+    )
+  }
+  if (/circuit/i.test(msg)) {
+    return failure(
+      'circuit_open',
+      msg,
+      "Database is temporarily unavailable (rate-limit cooldown). The Retry button at the top should clear it, or wait a few minutes.",
+    )
+  }
+  if (/\b404\b|not found/i.test(msg)) {
+    return failure(
+      'not_found',
+      msg,
+      "I couldn't find that entry — did you mean a different one?",
+    )
+  }
+  if (/\b400\b|invalid|bad request/i.test(msg)) {
+    return failure(
+      'invalid_args',
+      msg,
+      "Something about the request didn't validate. Could you clarify what you wanted?",
+    )
+  }
+  if (/network|fetch|abort|timeout|timed out/i.test(msg)) {
+    return failure(
+      'network',
+      msg,
+      'Network issue talking to the database — please try again.',
+    )
+  }
+  return failure('unknown', msg, 'Something went wrong on my end — please try again.')
+}
+
 export async function executeTool(
   name: string,
   rawArgs: string,
@@ -788,7 +872,11 @@ export async function executeTool(
   try {
     args = JSON.parse(rawArgs || '{}')
   } catch (e) {
-    return { ok: false, error: `bad arguments JSON: ${(e as Error).message}` }
+    return failure(
+      'invalid_args',
+      `bad arguments JSON: ${(e as Error).message}`,
+      "Sorry — I sent a malformed tool call. Could you clarify what you wanted?",
+    )
   }
 
   const tableId = tableIds.foodEntries()
@@ -821,7 +909,11 @@ export async function executeTool(
     const v = validateSaveAgainstRecent(name, isBulk, candidates, recent, 3)
     if (!v.ok) {
       console.warn(`[guardrail #88/#97] ${name} REJECTED — ${v.rejection}`)
-      return { ok: false, error: v.rejection ?? 'rejected by server guardrail' }
+      return failure(
+        'guardrail_rejected',
+        v.rejection ?? 'rejected by server guardrail',
+        v.rejection ?? "I couldn't make that change — the server's safety check blocked it. Want to be more specific about which item?",
+      )
     }
   } else if (name === 'update_food_entry' || name === 'update_food_entries') {
     const isBulk = name === 'update_food_entries'
@@ -867,7 +959,11 @@ export async function executeTool(
     const v = validateSaveAgainstRecent(name, isBulk, candidates, recent, 5)
     if (!v.ok) {
       console.warn(`[guardrail #88/#97] ${name} REJECTED — ${v.rejection}`)
-      return { ok: false, error: v.rejection ?? 'rejected by server guardrail' }
+      return failure(
+        'guardrail_rejected',
+        v.rejection ?? 'rejected by server guardrail',
+        v.rejection ?? "I couldn't make that change — the server's safety check blocked it. Want to be more specific about which item?",
+      )
     }
   }
 
@@ -901,7 +997,11 @@ export async function executeTool(
       // item batch reliable.
       const rawEntries = Array.isArray(args.entries) ? args.entries : []
       if (rawEntries.length === 0) {
-        return { ok: false, error: 'entries array required' }
+        return failure(
+          'invalid_args',
+          'entries array required',
+          "I tried to send a bulk request but didn't include the entries — could you re-state what you wanted?",
+        )
       }
       const attachImages = args.attach_recent_images === true
       const carried = attachImages && ctx.recentUserAttachments?.length
@@ -951,7 +1051,13 @@ export async function executeTool(
 
     if (name === 'update_food_entry') {
       const id = Number(args.entry_id)
-      if (!Number.isFinite(id)) return { ok: false, error: 'entry_id required' }
+      if (!Number.isFinite(id)) {
+        return failure(
+          'invalid_args',
+          'entry_id required',
+          "I tried to update/delete an entry but the id wasn't valid — which entry did you mean?",
+        )
+      }
       const beforeList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
@@ -979,7 +1085,11 @@ export async function executeTool(
       // batch doesn't trip NocoDB's per-IP throttler.
       const rawEntries = Array.isArray(args.entries) ? args.entries : []
       if (rawEntries.length === 0) {
-        return { ok: false, error: 'entries array required' }
+        return failure(
+          'invalid_args',
+          'entries array required',
+          "I tried to send a bulk request but didn't include the entries — could you re-state what you wanted?",
+        )
       }
       const beforeOut: Record<string, unknown>[] = []
       const entriesOut: Record<string, unknown>[] = []
@@ -1036,7 +1146,13 @@ export async function executeTool(
 
     if (name === 'delete_food_entry') {
       const id = Number(args.entry_id)
-      if (!Number.isFinite(id)) return { ok: false, error: 'entry_id required' }
+      if (!Number.isFinite(id)) {
+        return failure(
+          'invalid_args',
+          'entry_id required',
+          "I tried to update/delete an entry but the id wasn't valid — which entry did you mean?",
+        )
+      }
       const beforeList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
@@ -1058,7 +1174,11 @@ export async function executeTool(
         ),
       ) as number[]
       if (ids.length === 0) {
-        return { ok: false, error: 'entry_ids must be a non-empty array of numbers' }
+        return failure(
+          'invalid_args',
+          'entry_ids must be a non-empty array of numbers',
+          "I tried to bulk-delete but the id list was empty or malformed — which entries did you mean?",
+        )
       }
       // Snapshot every row first so the chat card can show what was
       // removed (parallel to delete_food_entry's `before`). One list
@@ -1219,14 +1339,26 @@ export async function executeTool(
 
     if (name === 'log_saved_meal') {
       const mealId = Number(args.meal_id)
-      if (!Number.isFinite(mealId)) return { ok: false, error: 'meal_id required' }
+      if (!Number.isFinite(mealId)) {
+        return failure(
+          'invalid_args',
+          'meal_id required',
+          "I tried to log a saved meal but the meal id wasn't valid — which saved meal did you mean?",
+        )
+      }
       const mealsTable = tableIds.meals()
       const mealRow = await listRecords<Record<string, unknown>>(mealsTable, {
         where: `(Id,eq,${mealId})`,
         limit: 1,
       })
       const meal = mealRow.list[0]
-      if (!meal) return { ok: false, error: `meal ${mealId} not found` }
+      if (!meal) {
+        return failure(
+          'not_found',
+          `meal ${mealId} not found`,
+          "I couldn't find that saved meal — has it been deleted? Want me to look up your current saved meals?",
+        )
+      }
 
       const modifier = typeof args.modifier === 'string' ? args.modifier.trim() : ''
       // Override-or-fallback. When the AI passes a modifier it MUST also
@@ -1309,9 +1441,17 @@ export async function executeTool(
       }
     }
 
-    return { ok: false, error: `unknown tool: ${name}` }
+    return failure(
+      'unknown',
+      `unknown tool: ${name}`,
+      'Something went wrong on my end — I tried to use a tool that does not exist. Please try again.',
+    )
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    // Catch-all classification (#102). Routes NocoDB 429s,
+    // CircuitOpenError-shaped errors, network failures, 404s, etc.
+    // into the structured error contract the AI follows in
+    // BASE_SYSTEM.
+    return classifyThrown(err)
   }
 }
 

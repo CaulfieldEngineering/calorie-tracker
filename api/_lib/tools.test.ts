@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateSaveAgainstRecent } from './tools'
+import { classifyThrown, validateSaveAgainstRecent } from './tools'
 
 /**
  * Coverage for the #88 → #97 save/update guardrail validator.
@@ -190,5 +190,45 @@ describe('validateSaveAgainstRecent — UPDATE flow', () => {
       3,
     )
     expect(res.ok).toBe(true)
+  })
+})
+
+describe('classifyThrown — #102 structured error contract', () => {
+  it('NocoDB 429 message maps to throttled', () => {
+    const r = classifyThrown(new Error('NocoDB list 429: "ThrottlerException: Too Many Requests"'))
+    expect(r.ok).toBe(false)
+    expect(r.error_type).toBe('throttled')
+    expect(r.user_facing_hint).toMatch(/rate limit/i)
+  })
+
+  it('NocoCircuitOpenError-shaped message maps to circuit_open', () => {
+    const r = classifyThrown(new Error('NocoDB circuit open until 2026-05-21T03:00:00Z'))
+    expect(r.error_type).toBe('circuit_open')
+    expect(r.user_facing_hint).toMatch(/retry|cooldown/i)
+  })
+
+  it('404 message maps to not_found', () => {
+    const r = classifyThrown(new Error('NocoDB list 404: row not found'))
+    expect(r.error_type).toBe('not_found')
+  })
+
+  it('400 message maps to invalid_args', () => {
+    const r = classifyThrown(new Error('NocoDB update 400: invalid column'))
+    expect(r.error_type).toBe('invalid_args')
+  })
+
+  it('timeout maps to network', () => {
+    const r = classifyThrown(new Error('listEntries: timed out after 20s'))
+    expect(r.error_type).toBe('network')
+  })
+
+  it('unknown errors fall through to unknown', () => {
+    const r = classifyThrown(new Error('something weird happened'))
+    expect(r.error_type).toBe('unknown')
+  })
+
+  it('non-Error thrown values still get classified', () => {
+    const r = classifyThrown('429: too many')
+    expect(r.error_type).toBe('throttled')
   })
 })
