@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { DesktopNav, MobileNav } from './components/Nav'
+import { CircuitBanner } from './components/CircuitBanner'
 import { ChatPage } from './pages/Chat'
 import { DiaryPage } from './pages/Diary'
 import { MealsPage } from './pages/Meals'
@@ -18,6 +19,11 @@ export default function App() {
         the seventh-pass fix for devnote #18.
       */}
       <div className="fixed inset-0 flex flex-col bg-slate-950">
+        {/* Global circuit-breaker banner (#101). Lives at the very
+            top of the shell — visible on every tab while the NocoDB
+            throttle storm is active. Renders nothing in normal
+            operation. */}
+        <CircuitBanner />
         <DesktopNav />
         <main className="min-h-0 flex-1">
           <Routes>
