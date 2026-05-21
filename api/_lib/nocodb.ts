@@ -28,6 +28,66 @@ function headers() {
  * grows ~500ms → ~1.0s → ~2.0s with ±25% jitter so concurrent retriers
  * don't synchronise.
  */
+/**
+ * Server-side circuit breaker (devnote #102).
+ *
+ * Mirrors the client breaker in src/lib/circuit-breaker.ts. The
+ * client breaker stops the BROWSER from hammering NocoDB; this
+ * one stops the SERVER (Vercel function) from doing the same. AI
+ * tool calls in a multi-tool turn fire several NocoDB requests
+ * sequentially through the write semaphore — without this, if
+ * NocoDB is throttled, each tool call burns 60s of retry ladder
+ * before failing, the whole 60s function budget gets used up on
+ * one tool, and the user-facing turn times out completely.
+ *
+ * With the breaker open, subsequent NocoDB calls inside the same
+ * function invocation throw immediately with a labelled error
+ * that classifyThrown() in tools.ts maps to error_type='throttled'.
+ * The AI then sees the structured error on its next iteration and
+ * follows the #102 policy: stop retrying, tell the user.
+ *
+ * Per-instance state. Resets on cold start (Vercel) or every
+ * warm-instance request that hits a non-throttled response.
+ */
+class NocoCircuitOpenError extends Error {
+  readonly name = 'NocoCircuitOpenError'
+}
+const SERVER_FAIL_THRESHOLD = 3
+const SERVER_MIN_OPEN_MS = 60_000 // 1 minute — much shorter than the client's 5min because the function lifetime is bounded
+let serverConsecutive429s = 0
+let serverOpenUntil = 0
+function checkServerCircuit(): void {
+  if (Date.now() < serverOpenUntil) {
+    throw new NocoCircuitOpenError(`NocoDB circuit open until ${new Date(serverOpenUntil).toISOString()}`)
+  }
+}
+function noteServerFailure(status: number, retryAfterMs = 0): void {
+  if (status !== 429) return
+  serverConsecutive429s++
+  if (serverConsecutive429s >= SERVER_FAIL_THRESHOLD) {
+    const until = Date.now() + Math.max(SERVER_MIN_OPEN_MS, retryAfterMs)
+    if (until > serverOpenUntil) serverOpenUntil = until
+  }
+}
+function noteServerSuccess(): void {
+  if (serverConsecutive429s > 0 || serverOpenUntil > 0) {
+    serverConsecutive429s = 0
+    serverOpenUntil = 0
+  }
+}
+
+/**
+ * Public read of the server breaker state — used by api/chat.ts to
+ * compose the INFRA STATUS line at the top of the system prompt
+ * (#102). When the breaker is open the AI is told ahead-of-time
+ * that NocoDB writes will fail; it then avoids attempting them and
+ * tells the user instead.
+ */
+export function getServerCircuitState(): { open: boolean; openUntil: number } {
+  if (Date.now() < serverOpenUntil) return { open: true, openUntil: serverOpenUntil }
+  return { open: false, openUntil: 0 }
+}
+
 const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
 // #99 evolution of the retry ladder. Was 4 → 6 (#77) → 8 now.
 // Worst-case sleep ladder (with ±25% jitter):
@@ -111,6 +171,10 @@ function parseRetryAfter(res: Response): number {
 }
 
 async function nocoFetch(url: string, init: RequestInit): Promise<Response> {
+  // Fast-fail when the server-side circuit is open (#102). The AI's
+  // next iteration sees the throttled error_type and tells the user
+  // instead of burning the function's 60s budget on retry storms.
+  checkServerCircuit()
   let lastErr: unknown
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
@@ -124,6 +188,14 @@ async function nocoFetch(url: string, init: RequestInit): Promise<Response> {
         const delay = Math.max(backoffDelay(attempt), retryAfter)
         await new Promise((r) => setTimeout(r, delay))
         continue
+      }
+      if (!res.ok && res.status === 429) {
+        // Terminal 429 (out of retries) — arm the breaker so the
+        // remaining tool calls in this turn fast-fail and the AI
+        // gets to respond instead of timing out (#102).
+        noteServerFailure(res.status, parseRetryAfter(res))
+      } else if (res.ok) {
+        noteServerSuccess()
       }
       return res
     } catch (err) {

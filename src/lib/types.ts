@@ -165,9 +165,41 @@ export interface NocoAttachment {
   size?: number
 }
 
+/**
+ * Stable categorisation of tool-execution failures (devnote #102).
+ *
+ *  - throttled       — NocoDB returned 429 (after retries); transient.
+ *  - circuit_open    — client/server circuit breaker is open, request
+ *                      was not attempted.
+ *  - guardrail_rejected — server-side #88/#97 validator vetoed.
+ *  - not_found       — entry/meal id doesn't exist.
+ *  - invalid_args    — args fail schema/normalisation.
+ *  - network         — fetch-level failure (DNS, abort, generic 5xx).
+ *  - unknown         — fell through every classifier; investigate.
+ *
+ * The string is also exposed to the AI in the tool result so it can
+ * follow the explicit policy in BASE_SYSTEM (#102): stop retrying on
+ * throttled/circuit_open, explain guardrail_rejected, etc.
+ */
+export type ToolErrorType =
+  | 'throttled'
+  | 'circuit_open'
+  | 'guardrail_rejected'
+  | 'not_found'
+  | 'invalid_args'
+  | 'network'
+  | 'unknown'
+
 /** Result payload returned from a save/update/delete/list tool, parsed from the tool message. */
 export interface ToolResult {
   ok: boolean
+  /** Failure category — only present when ok=false. AI uses this to
+   *  follow the #102 tool-error policy in BASE_SYSTEM. */
+  error_type?: ToolErrorType
+  /** Short message intended for the user's next chat-bubble — the AI
+   *  is told to surface this to the user verbatim or paraphrase
+   *  closely. Always present when ok=false. */
+  user_facing_hint?: string
   action?:
     | 'logged'
     | 'logged_many'
