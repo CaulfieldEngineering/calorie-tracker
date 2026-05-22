@@ -89,21 +89,27 @@ export function getServerCircuitState(): { open: boolean; openUntil: number } {
 }
 
 const NOCODB_TRANSIENT = new Set([408, 425, 429, 500, 502, 503, 504])
-// #99 evolution of the retry ladder. Was 4 → 6 (#77) → 8 now.
+// #109 Phase 1.3 — DROPPED 8 → 3.
+//
+// The #107 audit found that NocoDB Cloud free is 5 req/s. An
+// 8-attempt retry ladder × 5 req/s means a single 429 chews
+// through ~8 bucket slots over ~30 s of backoff, GUARANTEEING
+// further 429s on the same instance. The retry layer was
+// amplifying the very problem it was meant to absorb.
+//
+// 3 attempts is enough for transient blips (network jitter,
+// cold-start TCP) but not so many that we make sustained
+// throttle worse. The client circuit breaker (#101) opens after
+// the 3rd consecutive failure and pauses requests entirely —
+// that's the right response to a hot throttle, not "keep
+// retrying".
+//
 // Worst-case sleep ladder (with ±25% jitter):
 //   attempt 1 retry: 500ms
 //   attempt 2 retry: 1s
-//   attempt 3 retry: 2s
-//   attempt 4 retry: 4s
-//   attempt 5 retry: 8s
-//   attempt 6 retry: 16s
-//   attempt 7 retry: 32s
-// Total worst-case ~63s of latency, but the practical case is one or
-// two retries — the doubled ceiling lets a sustained throttle window
-// resolve without surfacing a user-visible error. Combined with the
-// write semaphore below and Retry-After honoring, this is what
-// closes out the auto-reported 429 cluster (Ids 92 / 97 / 98).
-const MAX_ATTEMPTS = 8
+// Total worst-case ~1.5s — single user-perceived hiccup, no
+// retry-storm contribution.
+const MAX_ATTEMPTS = 3
 const BASE_DELAY_MS = 500
 
 function backoffDelay(attempt: number): number {

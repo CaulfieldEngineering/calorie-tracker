@@ -311,30 +311,53 @@ export function ChatPage() {
    * its own no-op-on-noop semantics.
    */
   useEffect(() => {
+    // #109 Phase 1.2 — dedupe + debounce. iOS PWA resume fires
+    // visibilitychange AND focus back-to-back; previously both
+    // triggered a refetchHistorySilent within <100 ms, doubling
+    // the NocoDB load at exactly the worst moment. Now one timer
+    // captures the resume window: whichever event fires first
+    // schedules the refetch, and any subsequent event within
+    // 250 ms is swallowed.
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleRefetch = (reason: string) => {
+      if (pendingTimer != null) {
+        console.log(`[chat-resume] ${reason} — debounced (already pending)`)
+        return
+      }
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null
+        console.log(`[chat-resume] firing refetch (trigger=${reason})`)
+        void refetchHistorySilent()
+      }, 250)
+    }
     const onVisibility = () => {
       console.log('[chat-visibility]', document.visibilityState)
       if (document.visibilityState === 'visible') {
-        void refetchHistorySilent()
+        scheduleRefetch('visibilitychange')
       } else {
         // When iOS opens the native photo picker (or anything else
         // that backgrounds the PWA), the textarea's onBlur often
-        // doesn't fire before the page is hidden — leaving the
-        // module-level composerFocused flag stuck on `true`. Once
-        // stuck, MobileNav was returning null on every route
-        // (#94 route-gated it so the trap only applies on /chat).
-        // Clear the flag on every hide event so the next visible
-        // tick always starts from a clean state (#95). The
-        // textarea will set it back to true if it re-grabs focus.
+        // doesn't fire before the page is hidden (#95). Clear the
+        // composer-focused flag here on every hide so the next
+        // visible tick starts clean.
         setComposerFocused(false)
+        // Cancel any pending refetch — if we're going hidden the
+        // resume burst hasn't completed yet and there's nothing to
+        // refresh.
+        if (pendingTimer != null) {
+          clearTimeout(pendingTimer)
+          pendingTimer = null
+        }
       }
     }
     const onFocus = () => {
       console.log('[chat-focus] window focus')
-      void refetchHistorySilent()
+      scheduleRefetch('focus')
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onFocus)
     return () => {
+      if (pendingTimer != null) clearTimeout(pendingTimer)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('focus', onFocus)
     }
