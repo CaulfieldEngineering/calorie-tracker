@@ -237,16 +237,116 @@ async function request<T>(
   throw lastErr instanceof Error ? lastErr : new Error(`${label}: unknown error`)
 }
 
-export async function postChat(body: ChatRequest): Promise<ChatResponse> {
-  return request<ChatResponse>(
-    '/api/chat',
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-    'chat',
+/**
+ * Stream the chat response, calling onPhase for each phase event
+ * (devnote #103). Resolves to the final ChatResponse on the
+ * stream's `event: final`. Throws on `event: error` or on a
+ * non-2xx response.
+ *
+ * Replaces postChat — the /api/chat endpoint is now SSE-only.
+ * Phase narration ("Reading your diary…", "Logging Chicken
+ * Burrito…") drives the chat composer's live-status indicator
+ * in real time, no NocoDB polling required.
+ *
+ * Timeout is the same 65s as the JSON version (covers the
+ * server's maxDuration=60 with a small grace). Bypasses the
+ * generic request() wrapper because that wrapper assumes a
+ * single JSON response.
+ */
+export async function postChatStream(
+  body: ChatRequest,
+  onPhase: (label: string) => void,
+): Promise<ChatResponse> {
+  // Client circuit breaker check (#101) — fail fast if the
+  // breaker is open.
+  const circuit = getCircuitState()
+  if (circuit.open) throw new CircuitOpenError(circuit.openUntil)
+
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('timeout', 'TimeoutError')),
+    65_000,
   )
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      noteCircuitFailure(res.status, retryAfterMs(res))
+      const text = await res.text()
+      throw new Error(`chat (${res.status}): ${text.slice(0, 500)}`)
+    }
+    if (!res.body) {
+      throw new Error('chat: response had no streaming body')
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let final: ChatResponse | null = null
+    let streamError: string | null = null
+
+    const parseEventChunk = (chunk: string) => {
+      // One SSE event per "\n\n"-separated chunk. Lines are
+      // "event: <type>" and "data: <json>"; we tolerate either
+      // ordering and missing event (defaults to "message").
+      let eventType = 'message'
+      let dataLine = ''
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('event: ')) eventType = line.slice(7).trim()
+        else if (line.startsWith('data: ')) dataLine = line.slice(6)
+      }
+      if (!dataLine) return
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(dataLine)
+      } catch {
+        return
+      }
+      if (eventType === 'phase' && parsed && typeof parsed === 'object') {
+        const label = (parsed as { label?: unknown }).label
+        if (typeof label === 'string') onPhase(label)
+      } else if (eventType === 'final') {
+        final = parsed as ChatResponse
+      } else if (eventType === 'error') {
+        const msg = (parsed as { message?: unknown }).message
+        streamError = typeof msg === 'string' ? msg : 'chat stream error'
+      }
+    }
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      while (true) {
+        const idx = buffer.indexOf('\n\n')
+        if (idx < 0) break
+        const chunk = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        parseEventChunk(chunk)
+      }
+    }
+    // Flush any trailing partial chunk in case the server didn't
+    // terminate with \n\n (e.g. function killed mid-emit).
+    if (buffer.trim()) parseEventChunk(buffer)
+
+    if (streamError) throw new Error(`chat: ${streamError}`)
+    if (!final) throw new Error('chat: stream ended without a final response')
+    noteCircuitSuccess()
+    return final
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new Error('chat: timed out after 65s', { cause: err })
+    }
+    if (err instanceof Error && /Load failed|Failed to fetch|NetworkError/i.test(err.message)) {
+      throw new Error('chat: network error — check your connection', { cause: err })
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Fetch every chat message row in chronological order. */
