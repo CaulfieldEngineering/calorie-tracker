@@ -1,6 +1,9 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { listAllRecords, tableIds } from '../_lib/nocodb.js'
 
+/** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
+export const config = { maxDuration: 30 }
+
 /**
  * GET /api/chathistory
  * Returns every chat message row in chronological order, ready to be
