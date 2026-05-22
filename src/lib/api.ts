@@ -214,17 +214,36 @@ async function request<T>(
       if (isTimeout) {
         // Friendly translation (#104). The raw "timed out after Xs" /
         // "fetch is aborted" message used to surface to Joe verbatim.
+        // #106: terminal timeouts on NocoDB-fronting endpoints feed
+        // the breaker too. Previously the breaker only opened on
+        // explicit 429 responses, so a 15s Diary hard-timeout never
+        // incremented the counter and the breaker stayed closed
+        // while every request hung. Treat timeouts as a 429
+        // equivalent for breaker accounting.
+        noteCircuitFailure(429)
         throw new Error(
           'That took too long — the database might be slow. Please try again.',
           { cause: err },
         )
       }
-      if (isAbort) throw err
+      if (isAbort) {
+        // Same reasoning as the timeout branch (#106). An abort
+        // triggered by our own controller during a NocoDB call
+        // counts as a soft 429 so the breaker tracks failure rate
+        // even when the request never completes.
+        if (!callerSignal?.aborted) noteCircuitFailure(429)
+        throw err
+      }
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, backoffDelay(attempt)))
         continue
       }
       if (err instanceof Error) {
+        // Terminal network failure → also feed the breaker (#106).
+        // Bare fetch failures during throttle storms used to bypass
+        // breaker accounting because they manifested as DOMExceptions
+        // / "Load failed" rather than HTTP 429.
+        noteCircuitFailure(429)
         // Normalise the bare "Load failed" / "Failed to fetch" message so
         // the UI can show the operation that failed, not a one-liner the
         // user can't act on.

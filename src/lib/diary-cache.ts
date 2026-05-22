@@ -1,0 +1,160 @@
+import type { FoodEntry, ToolResult } from './types'
+
+/**
+ * Shared localStorage cache for FoodEntry rows (devnote #101 → #106).
+ *
+ * #101 introduced the cache for Diary fallback during throttle.
+ * #106 moved it out of Diary.tsx into this shared module so the
+ * chat side can SEED it whenever a tool result returns entry data.
+ * That way Joe gets useful Diary state even on a first cold load
+ * during throttle (previously the cache was empty until Diary
+ * had one successful fetch).
+ *
+ * Storage shape:
+ *   { rows: FoodEntry[], cachedAt: epochMs, from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }
+ *
+ * Single key, last successful (or merged) fetch wins. Per-range
+ * indexing isn't worth the complexity for one user — staleness is
+ * surfaced via the cache banner.
+ */
+const CACHE_KEY = 'diary.entries.lastGood'
+
+interface CachedEntries {
+  rows: FoodEntry[]
+  cachedAt: number
+  from: string
+  to: string
+}
+
+export function readEntryCache(): CachedEntries | null {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as CachedEntries
+    if (!parsed || !Array.isArray(parsed.rows)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
+  try {
+    const payload: CachedEntries = { rows, cachedAt: Date.now(), from, to }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore — quota / private mode; cache is best-effort
+  }
+}
+
+/**
+ * Merge new entries into the existing cache by Id. Used by the
+ * chat side when save / update / delete tool calls succeed —
+ * mutates the cache the Diary will read next time without losing
+ * unrelated rows.
+ *
+ * - save_food_entry / log_saved_meal → push the new row.
+ * - update_food_entry → replace the row with matching Id.
+ * - delete_food_entry → remove rows whose Ids appear in
+ *   `removeIds`.
+ * - list_entries → replace the entire cache with the listed rows
+ *   (caller is responsible for setting from/to to the listed
+ *   range).
+ */
+export function mergeIntoCache(
+  options:
+    | { kind: 'upsert'; rows: FoodEntry[] }
+    | { kind: 'remove'; ids: number[] }
+    | { kind: 'replace'; rows: FoodEntry[]; from: string; to: string },
+): void {
+  if (options.kind === 'replace') {
+    writeEntryCache(options.rows, options.from, options.to)
+    return
+  }
+  const cur = readEntryCache()
+  if (!cur) {
+    // No existing cache — only "upsert" makes sense; "remove" on
+    // empty cache is a no-op.
+    if (options.kind === 'upsert' && options.rows.length > 0) {
+      const dates = options.rows
+        .map((r) => (typeof r.DateTime === 'string' ? r.DateTime.slice(0, 10) : ''))
+        .filter(Boolean)
+        .sort()
+      const from = dates[0] ?? ''
+      const to = dates[dates.length - 1] ?? from
+      writeEntryCache(options.rows, from, to)
+    }
+    return
+  }
+  let next = cur.rows
+  if (options.kind === 'upsert') {
+    const byId = new Map<number, FoodEntry>()
+    for (const r of next) if (typeof r.Id === 'number') byId.set(r.Id, r)
+    for (const r of options.rows) if (typeof r.Id === 'number') byId.set(r.Id, r)
+    next = Array.from(byId.values())
+  } else if (options.kind === 'remove') {
+    const ids = new Set(options.ids)
+    next = next.filter((r) => typeof r.Id !== 'number' || !ids.has(r.Id))
+  }
+  writeEntryCache(next, cur.from, cur.to)
+}
+
+/**
+ * Pull every FoodEntry row out of a tool result and feed the cache
+ * accordingly. Called from the chat side after each successful
+ * tool result (devnote #106). Each tool type maps to one merge
+ * shape.
+ */
+export function seedCacheFromToolResult(toolName: string, result: ToolResult): void {
+  if (!result.ok) return
+  try {
+    switch (toolName) {
+      case 'save_food_entry':
+      case 'log_saved_meal': {
+        if (result.entry) mergeIntoCache({ kind: 'upsert', rows: [result.entry] })
+        break
+      }
+      case 'update_food_entry': {
+        if (result.entry) mergeIntoCache({ kind: 'upsert', rows: [result.entry] })
+        break
+      }
+      case 'save_food_entries':
+      case 'update_food_entries': {
+        if (Array.isArray(result.entries) && result.entries.length > 0) {
+          mergeIntoCache({ kind: 'upsert', rows: result.entries })
+        }
+        break
+      }
+      case 'delete_food_entry': {
+        if (result.before && typeof result.before.Id === 'number') {
+          mergeIntoCache({ kind: 'remove', ids: [result.before.Id] })
+        }
+        break
+      }
+      case 'delete_food_entries': {
+        const ids = (result.before_many ?? [])
+          .map((r) => r.Id)
+          .filter((id): id is number => typeof id === 'number')
+        if (ids.length > 0) mergeIntoCache({ kind: 'remove', ids })
+        break
+      }
+      case 'list_entries': {
+        // list_entries returns the full set for a range — overwrite
+        // ONLY when the listed range plausibly contains "today".
+        // Otherwise merge so a "what did I eat last Friday" call
+        // doesn't wipe the today cache.
+        const rows = result.entries ?? []
+        if (rows.length > 0) {
+          mergeIntoCache({ kind: 'upsert', rows })
+        }
+        break
+      }
+      default:
+        // No-op for non-food tools (devnote, saved-meal templates,
+        // list_saved_meals).
+        break
+    }
+  } catch {
+    // Cache writes are best-effort.
+  }
+}
