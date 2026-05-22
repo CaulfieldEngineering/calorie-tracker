@@ -1115,32 +1115,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const fullMessages: ORMessage[] = [...baseHistory, body.message]
 
-    // Today/meals context also guarded (#103). Promise.all-with-
-    // fallback shape — each fetch's failure is contained and the
-    // other still runs.
-    phase("Reading today's diary…")
+    // #109 Phase 1.1 — SKIP context fetches entirely for casual
+    // messages. The previous #105 only gated the prompt strings
+    // but still hit NocoDB for both today's-entries and
+    // saved-meals on every "Hello", contributing to the 5 req/s
+    // throttle storm identified in the #107 audit.
+    //
+    // Now: classify the user message FIRST, and only fire the
+    // Promise.all of context fetches when the message is non-
+    // casual. For a casual message both context strings stay
+    // empty and the system prompt skips those blocks entirely.
+    const messageIsCasual = isCasualUserMessage(currentUserMessage)
     let todayContext = ''
     let savedMealsContext = ''
     let todayDegraded = false
     let mealsDegraded = false
-    await Promise.all([
-      (async () => {
-        try {
-          todayContext = await fetchTodayContext(body.clientNow)
-        } catch (err) {
-          todayDegraded = true
-          console.warn('[chat] fetchTodayContext DEGRADED:', err instanceof Error ? err.message : err)
-        }
-      })(),
-      (async () => {
-        try {
-          savedMealsContext = await fetchSavedMealsContext()
-        } catch (err) {
-          mealsDegraded = true
-          console.warn('[chat] fetchSavedMealsContext DEGRADED:', err instanceof Error ? err.message : err)
-        }
-      })(),
-    ])
+    if (messageIsCasual) {
+      console.log(
+        '[chat] casual message — skipping today/meals NocoDB fetches (saves 2 reqs)',
+      )
+    } else {
+      phase("Reading today's diary…")
+      await Promise.all([
+        (async () => {
+          try {
+            todayContext = await fetchTodayContext(body.clientNow)
+          } catch (err) {
+            todayDegraded = true
+            console.warn(
+              '[chat] fetchTodayContext DEGRADED:',
+              err instanceof Error ? err.message : err,
+            )
+          }
+        })(),
+        (async () => {
+          try {
+            savedMealsContext = await fetchSavedMealsContext()
+          } catch (err) {
+            mealsDegraded = true
+            console.warn(
+              '[chat] fetchSavedMealsContext DEGRADED:',
+              err instanceof Error ? err.message : err,
+            )
+          }
+        })(),
+      ])
+    }
     const { nowText } = inferTodayBounds(body.clientNow)
     // maybeCompact may call OpenRouter (not NocoDB) for the summary
     // — wrap it too so a model hiccup doesn't sink the turn.
@@ -1182,20 +1202,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } else {
       infraStatus = 'All systems normal.'
     }
-    // Casual-message context suppression (#105). When the user's
-    // current message is short and contains no action keywords, the
-    // today's-entries / saved-meals context blocks are dropped from
-    // the prompt. Two reasons:
-    //   1. Those blocks PRIME the AI to act on them — even with the
-    //      TOOL-CALL DISCRETION rule, a "Hello" + visible entry list
-    //      tempts a "let me check progress" tool call.
-    //   2. They're irrelevant when the user is just saying hi.
-    // The discretion rule itself remains in BASE_SYSTEM regardless;
-    // this just removes the visual "stuff to act on".
-    const messageIsCasual = isCasualUserMessage(currentUserMessage)
-    if (messageIsCasual) {
-      console.log('[chat] casual message detected — suppressing today/meals context blocks')
-    }
+    // messageIsCasual + the empty context strings are computed
+    // above (#109 Phase 1.1 — fetches skipped, not just prompt
+    // strings). Just forward into buildSystemPrompt.
     const systemPrompt = buildSystemPrompt(
       messageIsCasual ? '' : todayContext,
       messageIsCasual ? '' : savedMealsContext,
