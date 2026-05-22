@@ -7,6 +7,9 @@ import {
   type NocoAttachmentMeta,
 } from '../_lib/nocodb.js'
 
+/** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
+export const config = { maxDuration: 30 }
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const tableId = tableIds.devNotes()

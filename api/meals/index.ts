@@ -7,6 +7,9 @@ import {
   type NocoAttachmentMeta,
 } from '../_lib/nocodb.js'
 
+/** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
+export const config = { maxDuration: 30 }
+
 /**
  * GET  /api/meals?query=<text>&sort=recent|usage
  *   Returns list of saved meals. Optional `query` does a NocoDB
