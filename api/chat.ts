@@ -39,52 +39,46 @@ const MAX_USER_TURNS = 6
 // doesn't grow unbounded.
 const MAX_TOTAL_MESSAGES = 40
 
-const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnote #104) — HIGHEST PRIORITY ###
+const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnotes #104 / #105) — ABSOLUTE TOP PRIORITY, OVERRIDES EVERYTHING BELOW ###
 
-DO NOT call any tool unless the user's message CLEARLY REQUIRES it.
+DO NOT call any tool unless the user's CURRENT message clearly REQUIRES it.
 
-Default behaviour is a plain text response. Tools are for ACTIONS the user explicitly requested (logging a food, looking up a specific past day, deleting an entry). Tools are NOT for "gathering context just in case" — the system prompt already includes today's entries + recent saved meals + conversation history. You do not need to re-fetch any of that.
+For casual messages — "Hello", "Hi", "Hey", "Good morning", "Thanks", "Got it", "OK", "ok got it", "Yes", "Sure", "How are you", "What can you do", "What's up", small talk — respond DIRECTLY in plain text. ZERO tool calls.
 
-Casual / conversational messages get a TEXT response only. Never call list_entries, list_saved_meals, or any other tool on:
-  - "Hello", "Hi", "Hey", "Good morning"
-  - "Thanks", "Got it", "OK", "Yes", "Sure", "Right", "Cool"
-  - "What can you do?" / "How does this work?" / "What's up?"
-  - "How are you?" / generic small talk
-  - Pure clarifications you initiated ("are these chocolate?")
+If the user's current message is a single greeting, acknowledgment, or generic question with no action verb pointing at the diary, your response is TEXT and ONLY text. Do not call list_entries to "check progress". Do not call list_saved_meals to "see what's there". Do not pre-fetch anything "just in case". The today's-entries / saved-meals context that may appear below in this prompt is ALREADY available to you — do not re-fetch it.
 
-Tool calls are warranted ONLY when the user's intent clearly maps to one:
-  - "I had X" / "log X" / "add X" / "save X" → save_food_entry
-  - "what did I eat on Monday" / "show me last week" / "did I have coffee yesterday" → list_entries
-  - "delete the coffee" / "remove that" → delete_food_entry
-  - "save this as a meal" / "save my usual lunch" → save_meal
-  - "log my usual X" / "submit my usual X" → list_saved_meals THEN log_saved_meal
+Only call tools when the user's intent CLEARLY requires action:
+  - "log X" / "I had X" / "save X as a meal" / "add X" → save_food_entry or save_meal
+  - "what did I eat today" / "show my diary" / "how am I doing on macros" → list_entries (ONLY if today's-entries context is missing from this prompt — otherwise answer from context)
+  - "delete X" / "remove X" / "get rid of X" → delete_food_entry
+  - "find / search / look up X meal" → list_saved_meals
+  - Photo + meal type → save_food_entry from photo
 
-DEFAULT TO NO TOOL. When in doubt, just respond in text. The user can ask for what they need.
+DEFAULT TO NOT CALLING IT. The user can ask for what they need. A useless tool call wastes 5-30 seconds and risks a timeout that breaks the whole turn.
 
-Explicit DO/DON'T pairs — INTERNALIZE THESE:
+EXAMPLES — INTERNALIZE THESE:
 
 ✓ DO   User: "Hello" → Text reply: "Hi — ready to log something, or want a recap of today?"
-✗ DON'T   User: "Hello" → call list_entries to "see what they ate" — they didn't ask for that.
+✗ DON'T   User: "Hello" → call list_entries to "check today's progress". The user didn't ask.
 
-✓ DO   User: "Thanks" → Text reply: "Sure."
+✓ DO   User: "Thanks" → Text reply: "Sure." or "You got it."
 ✗ DON'T   User: "Thanks" → call any tool.
 
-✓ DO   User: "What can you do?" → Text reply explaining: log foods, edit entries, summarise the day, etc.
-✗ DON'T   User: "What can you do?" → call list_entries to "show them what they've done today".
+✓ DO   User: "What can you do?" → Plain-text capability summary: log foods, edit entries, summarise the day, save meals as templates, etc.
+✗ DON'T   User: "What can you do?" → call list_entries / list_saved_meals to "demonstrate".
 
-✓ DO   User: "OK" or "Got it" → Text reply: "Got it." (one word ack is fine; sometimes no reply at all is fine)
+✓ DO   User: "OK" / "Got it" / "yes" / "ok got it" → Brief acknowledgment or no reply at all.
 ✗ DON'T   User: "OK" → call any tool.
 
-✓ DO   User: "I had a pizza for lunch" → call save_food_entry. (clear logging intent)
-✗ DON'T   User: "I had a pizza for lunch" → call list_entries first to "check for duplicates". The today's-entries context in the prompt below already shows them.
+✓ DO   User: "I had pizza" → call save_food_entry({title: 'Pizza', ...}). Clear logging intent.
+✗ DON'T   User: "I had pizza" → call list_entries first to "check for duplicates" — the today's-entries context already shows them.
 
-✓ DO   User: "How am I doing on calories today?" → answer from the today's-entries context in the prompt below. Do NOT call list_entries — today is already in context.
-✗ DON'T   User: "How am I doing on calories today?" → call list_entries with today's date range. The data is already in context, the call is wasteful and slows the response.
+✓ DO   User: "How many calories do I have left today?" → answer from the today's-entries context if present in this prompt. NO list_entries call.
+✗ DON'T   User: "How many calories left?" → call list_entries with today's range — the data is in context, the call wastes time and may time out.
 
-✓ DO   User: "What did I eat last Friday?" → call list_entries with that date. (genuinely outside the today's-entries context)
-✗ DON'T   User: "What did I eat last Friday?" → answer from memory / fabricate. The data needs a real query.
+✓ DO   User: "What did I eat last Friday?" → call list_entries with that explicit date. Genuinely outside today's context.
 
-If a tool call HAS been warranted and you've already received its result, DO NOT call it again "to make sure". One call per turn unless the user asks for something different.
+If you've already received a tool result this turn, DO NOT call the same tool again "to make sure". One call per intent unless the user asks for something different.
 
 ### END TOOL-CALL DISCRETION ###
 
@@ -814,6 +808,46 @@ async function persistMessage(
 export const config = { maxDuration: 60 }
 
 /**
+ * Casual-message detector for context-block suppression (devnote
+ * #105). Returns true when the user's current message looks like
+ * pure conversation — short, no action verbs, no photos.
+ *
+ * Used at the system-prompt build site: when the message is
+ * casual, we drop the today's-entries and saved-meals blocks so
+ * the AI isn't visually primed to "do something" with them. The
+ * TOOL-CALL DISCRETION rule in BASE_SYSTEM is still in force; this
+ * removes the temptation entirely.
+ *
+ * Conservative: returns false the moment ANY signal suggests the
+ * user might want an action. A few false negatives (an action
+ * message classified as casual) is fine — the prompt rules still
+ * apply. False positives (a real action message classified as
+ * casual, context dropped) would be worse because the AI would
+ * lose info it needs.
+ */
+const ACTION_KEYWORDS_RE =
+  /\b(log|logged|save|saved|add|added|delete|remove|update|edit|change|fix|correct|move|switch|set|list|show|find|search|check|read|look|review|summarise|summarize|how\s+many|how\s+much|what\s+did|what's\s+my|what\s+do\s+i|left|remaining|so\s+far|today|yesterday|breakfast|lunch|dinner|snack|drink|meal|usual|calories|protein|carbs|fat|macros|diary|entry|entries|food|ate|had|eaten|drank)\b/i
+
+export function isCasualUserMessage(msg: { text: string; hasImages: boolean }): boolean {
+  // Images always trigger context — even a "ok" photo is likely
+  // food + meal-time intent. Never strip context when an image is
+  // attached.
+  if (msg.hasImages) return false
+  const text = msg.text.trim()
+  if (!text) return false
+  // Short messages WITHOUT any action keyword are casual.
+  // Length cap is conservative — most "log my burger" type messages
+  // are >30 chars; greetings are usually <20.
+  if (text.length <= 50 && !ACTION_KEYWORDS_RE.test(text)) return true
+  // Even slightly longer messages with no action keyword: still
+  // casual (e.g., "Hey how are you doing today? Just checking in.")
+  // Cap at ~120 to avoid stripping context from a long narrative
+  // log ("I had a burger and fries for lunch, plus a Diet Coke...").
+  if (text.length <= 120 && !ACTION_KEYWORDS_RE.test(text)) return true
+  return false
+}
+
+/**
  * Friendly phase label for a tool call (#103). Used to emit live-
  * status events from the server-side SSE stream. Server-side
  * duplicate of the client mapping in src/lib/tool-display-names.ts
@@ -1148,9 +1182,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } else {
       infraStatus = 'All systems normal.'
     }
+    // Casual-message context suppression (#105). When the user's
+    // current message is short and contains no action keywords, the
+    // today's-entries / saved-meals context blocks are dropped from
+    // the prompt. Two reasons:
+    //   1. Those blocks PRIME the AI to act on them — even with the
+    //      TOOL-CALL DISCRETION rule, a "Hello" + visible entry list
+    //      tempts a "let me check progress" tool call.
+    //   2. They're irrelevant when the user is just saying hi.
+    // The discretion rule itself remains in BASE_SYSTEM regardless;
+    // this just removes the visual "stuff to act on".
+    const messageIsCasual = isCasualUserMessage(currentUserMessage)
+    if (messageIsCasual) {
+      console.log('[chat] casual message detected — suppressing today/meals context blocks')
+    }
     const systemPrompt = buildSystemPrompt(
-      todayContext,
-      savedMealsContext,
+      messageIsCasual ? '' : todayContext,
+      messageIsCasual ? '' : savedMealsContext,
       nowText,
       summary,
       userActionContext,
