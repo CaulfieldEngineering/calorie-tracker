@@ -83,7 +83,14 @@ export interface ChatResponse {
  * can render meaningful copy instead of the bare TypeError.
  */
 const TRANSIENT_STATUS = new Set([0, 408, 425, 429, 500, 502, 503, 504])
-const MAX_IDEMPOTENT_ATTEMPTS = 4
+// #109 Phase 1.3 — dropped 4 → 2 for the same reason the server-side
+// MAX_ATTEMPTS dropped 8 → 3. Client × server retry ladders compound:
+// the client's 4 attempts each kick the server's 8 attempts → up to
+// 32 NocoDB hits per "request" on the old setup. With both ladders
+// trimmed (2 × 3 = 6) AND the breaker tripping fast after 3
+// consecutive failures (#101), the storm contribution from retries
+// becomes bounded.
+const MAX_IDEMPOTENT_ATTEMPTS = 2
 const BASE_DELAY_MS = 500
 
 function isTransientStatus(status: number): boolean {
@@ -384,14 +391,50 @@ export async function postChatStream(
   }
 }
 
-/** Fetch every chat message row in chronological order. */
+/**
+ * Fetch every chat message row in chronological order.
+ *
+ * #109 Phase 1.4 — concurrent callers share a single in-flight
+ * request. The Chat component has FOUR places that may trigger
+ * listChatMessages on a single PWA resume (mount effect, visibility
+ * listener, focus listener, placeholder-leak guard). Pre-Phase 1
+ * those could pile up — even with the visibility/focus debounce
+ * from 1.2, mount + post-send + placeholder can still hit within
+ * the same second. The module-level "ongoing" promise lets any
+ * caller arriving while a fetch is in flight subscribe to that
+ * fetch's result instead of starting a new one.
+ *
+ * Caller-supplied AbortSignal is honored on first invocation but
+ * NOT propagated to the shared fetch when piggybacking — aborting
+ * one piggy caller can't cancel the work for others. If you need
+ * an abort-respecting fetch, you'll get the shared one's result;
+ * if the underlying fetch hasn't started yet your signal can still
+ * abort.
+ */
+let inflightChatHistory: Promise<ChatHistoryRow[]> | null = null
+
 export async function listChatMessages(opts: { signal?: AbortSignal } = {}): Promise<ChatHistoryRow[]> {
-  const json = await request<{ list?: ChatHistoryRow[] }>(
-    '/api/chathistory',
-    opts.signal ? { signal: opts.signal } : {},
-    'listChatMessages',
-  )
-  return json.list ?? []
+  if (inflightChatHistory) {
+    // Piggyback. Caller's signal can't cancel the shared fetch,
+    // but they can ignore the result by checking signal.aborted
+    // when the promise resolves.
+    return inflightChatHistory
+  }
+  inflightChatHistory = (async () => {
+    try {
+      const json = await request<{ list?: ChatHistoryRow[] }>(
+        '/api/chathistory',
+        opts.signal ? { signal: opts.signal } : {},
+        'listChatMessages',
+      )
+      return json.list ?? []
+    } finally {
+      // Release the slot when settled so the NEXT call (e.g.
+      // after a chat send) starts a fresh request.
+      inflightChatHistory = null
+    }
+  })()
+  return inflightChatHistory
 }
 
 export async function listEntries(
