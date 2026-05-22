@@ -7,7 +7,7 @@ import type {
   ToolCall,
   ToolResult,
 } from '../lib/types'
-import { listChatMessages, postChat, uploadImage } from '../lib/api'
+import { listChatMessages, postChatStream, uploadImage } from '../lib/api'
 import type { NocoAttachmentMeta } from '../lib/types'
 import { loadSettings } from '../lib/settings'
 import { localIsoNow } from '../lib/time'
@@ -20,8 +20,6 @@ import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '
 import { reportError } from '../lib/errorReporter'
 import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
-import { findInflightTool } from '../lib/inflight-tool'
-import { getToolDisplayName } from '../lib/tool-display-names'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
 import { ImageLightbox } from '../components/ImageLightbox'
@@ -392,38 +390,16 @@ export function ChatPage() {
     return () => clearTimeout(timer)
   }, [pending, setUiError])
 
+  // Live-status polling REMOVED in #103. The chat endpoint now
+  // streams phase events via SSE (see postChatStream in lib/api.ts)
+  // and drives liveStatus directly from the onPhase callback in
+  // fireMessage. The old polling approach broke during NocoDB
+  // throttle because the poll itself depended on NocoDB; the
+  // streamed approach has zero NocoDB dependency for the indicator.
+  // A small effect just clears liveStatus when pending flips false.
   useEffect(() => {
     if (!pending) return
-    let active = true
-    const tick = async () => {
-      try {
-        const rows = await listChatMessages()
-        if (!active) return
-        const tool = findInflightTool(rows)
-        if (tool) {
-          const next = getToolDisplayName(tool.name, tool.args)
-          // Only update when the derived label changed — pointless
-          // re-renders on the same in-flight tool aren't desirable.
-          setLiveStatus((cur) => (cur === next ? cur : next))
-        } else {
-          setLiveStatus((cur) => (cur === null ? cur : null))
-        }
-      } catch {
-        // Ignore — "Thinking…" fallback is fine, and any persistent
-        // failure already surfaces via the chat call itself.
-      }
-    }
-    // First tick after ~800ms so the initial assistant row has time
-    // to land server-side. Subsequent ticks every ~1s. Cleanup
-    // resets liveStatus on pending → false (avoids a synchronous
-    // setState in the effect body, which is the canonical anti-
-    // pattern the lint rule catches).
-    const initial = setTimeout(tick, 800)
-    const interval = setInterval(tick, 1000)
     return () => {
-      active = false
-      clearTimeout(initial)
-      clearInterval(interval)
       setLiveStatus(null)
     }
   }, [pending])
@@ -769,13 +745,22 @@ export function ChatPage() {
       const queuedDeletions = peekDeletions()
       const userActionContext = formatDeletionsForPrompt(queuedDeletions)
 
-      const res = await postChat({
-        message: { role: 'user', content },
-        model,
-        clientNow: localIsoNow(),
-        ...(userActionContext ? { userActionContext } : {}),
-        ...(attachments.length ? { userMessageAttachments: attachments } : {}),
-      })
+      // Streamed chat call (#103). The `onPhase` callback updates the
+      // live-status indicator in real time as the server narrates:
+      // "Looking at your message…", "Reading today's diary…",
+      // "Logging Chicken Burrito…", etc. Replaces the old #96 polling
+      // approach (which broke during NocoDB throttle because the poll
+      // itself depended on NocoDB).
+      const res = await postChatStream(
+        {
+          message: { role: 'user', content },
+          model,
+          clientNow: localIsoNow(),
+          ...(userActionContext ? { userActionContext } : {}),
+          ...(attachments.length ? { userMessageAttachments: attachments } : {}),
+        },
+        (label) => setLiveStatus((cur) => (cur === label ? cur : label)),
+      )
 
       if (queuedDeletions.length > 0) {
         clearDeletions(queuedDeletions.map((q) => q.entryId))

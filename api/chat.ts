@@ -764,10 +764,110 @@ async function persistMessage(
  */
 export const config = { maxDuration: 60 }
 
+/**
+ * Friendly phase label for a tool call (#103). Used to emit live-
+ * status events from the server-side SSE stream. Server-side
+ * duplicate of the client mapping in src/lib/tool-display-names.ts
+ * — kept here so the chat handler doesn't import from src/. Names
+ * intentionally identical so the user sees the same wording across
+ * historic tool cards and live narration.
+ */
+function toolPhaseLabel(toolName: string, rawArgs: string): string {
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(rawArgs)
+    if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
+  } catch {
+    /* ignore — args will be empty */
+  }
+  const s = (v: unknown, fallback: string) =>
+    typeof v === 'string' && v.length > 0 ? v : fallback
+  const n = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null
+  const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+
+  switch (toolName) {
+    case 'save_food_entry':
+      return `Logging ${s(args.title, 'entry')}…`
+    case 'save_food_entries': {
+      const e = arr(args.entries)
+      if (e.length === 1) return `Logging ${s((e[0] as Record<string, unknown>)?.title, 'entry')}…`
+      return `Logging ${e.length} entries…`
+    }
+    case 'update_food_entry': {
+      const id = n(args.entry_id)
+      return id != null ? `Updating entry #${id}…` : 'Updating entry…'
+    }
+    case 'update_food_entries': {
+      const c = arr(args.entries).length
+      return `Updating ${c} ${c === 1 ? 'entry' : 'entries'}…`
+    }
+    case 'delete_food_entry': {
+      const id = n(args.entry_id)
+      return id != null ? `Deleting entry #${id}…` : 'Deleting entry…'
+    }
+    case 'delete_food_entries': {
+      const c = arr(args.entry_ids).length
+      return `Deleting ${c} ${c === 1 ? 'entry' : 'entries'}…`
+    }
+    case 'list_entries':
+      return 'Looking up older entries…'
+    case 'log_devnote':
+      return `Logging dev note: ${s(args.title, 'note')}…`
+    case 'list_saved_meals':
+      return s(args.query, '')
+        ? `Searching saved meals: "${args.query as string}"…`
+        : 'Reading saved meals…'
+    case 'save_meal':
+      return `Saving meal: ${s(args.title, 'meal')}…`
+    case 'log_saved_meal': {
+      const id = n(args.meal_id)
+      return id != null ? `Logging saved meal #${id}…` : 'Logging saved meal…'
+    }
+    default:
+      return `Running ${toolName.replace(/_/g, ' ')}…`
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
     return
+  }
+
+  // P0 (#103): SSE streaming. Emit progressive phase events so the
+  // client can show real-time narration ("Reading your diary…",
+  // "Thinking…", "Logging Chicken Burrito…") instead of a static
+  // "Thinking…" forever. The final event carries the same
+  // newMessages payload the old JSON response used to return — so
+  // the client's downstream handling stays identical.
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no') // some proxies otherwise buffer SSE
+  // flushHeaders is missing on some Vercel runtime versions — guard it.
+  type FlushableRes = VercelResponse & { flushHeaders?: () => void }
+  ;(res as FlushableRes).flushHeaders?.()
+
+  let streamEnded = false
+  const emit = (event: string, data: unknown) => {
+    if (streamEnded) return
+    try {
+      res.write(`event: ${event}\n`)
+      res.write(`data: ${JSON.stringify(data)}\n\n`)
+    } catch (err) {
+      console.warn('[chat-stream] emit failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  const phase = (label: string) => emit('phase', { label })
+  const endStream = () => {
+    if (streamEnded) return
+    streamEnded = true
+    try {
+      res.end()
+    } catch {
+      /* already ended */
+    }
   }
 
   try {
@@ -822,6 +922,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const tableId = tableIds.chatHistory()
     const persistErrors: string[] = []
+
+    phase('Looking at your message…')
 
     // STEP 1: Save the user's message FIRST, before anything else can fail.
     // This guarantees the user's input is never lost — even if OpenRouter is
@@ -880,13 +982,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // and the most recent turns never reached the model. Plausible
     // contributor to the multi-round hallucination saga
     // (#84/#85/#88) where the AI kept re-logging yesterday's items.
-    const historyResult = await listAllRecords<Record<string, unknown>>(tableId, {
-      sort: 'Id',
-    })
-    console.log(
-      `[chat] history fetch: ${historyResult.list.length} rows in ${historyResult.pagesFetched} page(s); totalRows=${historyResult.pageInfo.totalRows}`,
-    )
-    const fromDb = historyResult.list
+    // P0 unstick (devnote #103). EVERY NocoDB read here is now
+    // guarded — when the throttler is hot or the breaker is open,
+    // we fall through with empty defaults and STILL call OpenRouter.
+    // Previously these reads were outside any try/catch, so a single
+    // 429 anywhere here killed the whole turn with a 500 and the
+    // user got no AI response at all. Joe was seeing "Thinking…"
+    // forever because the chat function couldn't even reach the
+    // model call.
+    //
+    // Degraded-mode contract: the AI still produces a response, but
+    // operates on:
+    //   - empty conversation history (no prior turns)
+    //   - empty today-context (no entries to reference)
+    //   - empty saved-meals list
+    // The INFRA STATUS line below tells the AI when context is
+    // degraded so it can acknowledge ("I can't see your prior
+    // entries right now, but here's what I can answer…") instead
+    // of acting surprised.
+    phase('Reading your chat history…')
+    let historyDegraded = false
+    let historyRows: Record<string, unknown>[] = []
+    let historyPages = 0
+    try {
+      const historyResult = await listAllRecords<Record<string, unknown>>(tableId, {
+        sort: 'Id',
+      })
+      historyRows = historyResult.list
+      historyPages = historyResult.pagesFetched
+      console.log(
+        `[chat] history fetch: ${historyRows.length} rows in ${historyPages} page(s); totalRows=${historyResult.pageInfo.totalRows}`,
+      )
+    } catch (err) {
+      historyDegraded = true
+      console.warn('[chat] history fetch DEGRADED — proceeding with empty history:', err instanceof Error ? err.message : err)
+    }
+    const fromDb = historyRows
       .map(rowToMessage)
       .filter((m): m is ORMessage => m !== null)
 
@@ -901,12 +1032,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const fullMessages: ORMessage[] = [...baseHistory, body.message]
 
-    const [todayContext, savedMealsContext] = await Promise.all([
-      fetchTodayContext(body.clientNow),
-      fetchSavedMealsContext(),
+    // Today/meals context also guarded (#103). Promise.all-with-
+    // fallback shape — each fetch's failure is contained and the
+    // other still runs.
+    phase("Reading today's diary…")
+    let todayContext = ''
+    let savedMealsContext = ''
+    let todayDegraded = false
+    let mealsDegraded = false
+    await Promise.all([
+      (async () => {
+        try {
+          todayContext = await fetchTodayContext(body.clientNow)
+        } catch (err) {
+          todayDegraded = true
+          console.warn('[chat] fetchTodayContext DEGRADED:', err instanceof Error ? err.message : err)
+        }
+      })(),
+      (async () => {
+        try {
+          savedMealsContext = await fetchSavedMealsContext()
+        } catch (err) {
+          mealsDegraded = true
+          console.warn('[chat] fetchSavedMealsContext DEGRADED:', err instanceof Error ? err.message : err)
+        }
+      })(),
     ])
     const { nowText } = inferTodayBounds(body.clientNow)
-    const { summary, recent } = await maybeCompact(fullMessages, model)
+    // maybeCompact may call OpenRouter (not NocoDB) for the summary
+    // — wrap it too so a model hiccup doesn't sink the turn.
+    let summary: string | null = null
+    let recent: ORMessage[] = fullMessages
+    try {
+      const compacted = await maybeCompact(fullMessages, model)
+      summary = compacted.summary
+      recent = compacted.recent
+    } catch (err) {
+      console.warn('[chat] maybeCompact DEGRADED — using full history:', err instanceof Error ? err.message : err)
+    }
     const userActionContext =
       typeof body.userActionContext === 'string' && body.userActionContext.trim()
         ? body.userActionContext.trim()
@@ -914,15 +1077,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Stale-history line (#76). Uses raw NocoDB rows for CreatedAt
     // since the rowToMessage projection drops it. Returns null when
     // the gap is short and no hint is needed.
-    const staleSinceText = buildStaleSinceText(historyResult.list, body.clientNow)
+    const staleSinceText = buildStaleSinceText(historyRows, body.clientNow)
     // Server-side circuit breaker state (#102). When open, the
     // system prompt warns the AI that NocoDB writes will fail so it
     // doesn't even attempt them — saves 1-2 tool rounds of futile
     // calls per turn during a throttle storm.
     const serverCircuit = getServerCircuitState()
-    const infraStatus = serverCircuit.open
-      ? `Database is rate-limited (circuit open until ${new Date(serverCircuit.openUntil).toISOString()}). DO NOT attempt save/update/delete/list NocoDB tools — they will fail. Acknowledge to the user that the database is throttled and ask them to retry shortly.`
-      : 'All systems normal.'
+    const anyDegraded = historyDegraded || todayDegraded || mealsDegraded
+    let infraStatus: string
+    if (serverCircuit.open) {
+      infraStatus = `Database is rate-limited (circuit open until ${new Date(serverCircuit.openUntil).toISOString()}). DO NOT attempt save/update/delete/list NocoDB tools — they will fail. Acknowledge to the user that the database is throttled and ask them to retry shortly.`
+    } else if (anyDegraded) {
+      // #103 degraded mode — we still get to respond, but with
+      // empty context. Tell the AI what's missing so it can frame
+      // its reply honestly.
+      const missing: string[] = []
+      if (historyDegraded) missing.push('conversation history')
+      if (todayDegraded) missing.push("today's diary entries")
+      if (mealsDegraded) missing.push('saved meals')
+      infraStatus = `Database degraded — missing context: ${missing.join(', ')}. Acknowledge to the user that you can't see their ${missing.join(' / ')} right now and ask them to repeat any specifics. DO NOT attempt save/update/delete tools — they will likely fail too.`
+    } else {
+      infraStatus = 'All systems normal.'
+    }
     const systemPrompt = buildSystemPrompt(
       todayContext,
       savedMealsContext,
@@ -1058,6 +1234,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        phase(round === 0 ? 'Thinking…' : 'Working out the next step…')
         const result = await callOpenRouter({
           model,
           messages: conversation,
@@ -1084,6 +1261,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!choice.message.tool_calls?.length) break
 
         for (const tc of choice.message.tool_calls) {
+          // Per-tool narration phase (#103). Reuses the same display-
+          // name mapping the client-side live-status used in #96.
+          phase(toolPhaseLabel(tc.function.name, tc.function.arguments))
           const toolName = tc.function.name
           let toolResult
           if (infraStopReason) {
@@ -1195,20 +1375,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? 'Hit a rate limit — please try again in a moment.'
         : modelError
 
-    res.status(200).json({
+    emit('final', {
       newMessages,
-      // Echo back the user message with hosted URLs so the client can swap
-      // its in-memory data URLs for the smaller URL-backed version.
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
     })
+    endStream()
   } catch (err) {
     const rawMessage = err instanceof Error ? err.message : String(err)
     // Same friendly remap for the catch-all error path (#99).
     const message = /429|throttler|too many requests/i.test(rawMessage)
       ? 'Hit a rate limit — please try again in a moment.'
       : rawMessage
-    res.status(500).json({ error: message })
+    // The stream is already open at this point — emit an error event
+    // and end the stream. Any client that's still reading will see
+    // the error and surface it. Don't try to switch back to a JSON
+    // 500 here — headers are committed.
+    emit('error', { message })
+    endStream()
   }
 }
