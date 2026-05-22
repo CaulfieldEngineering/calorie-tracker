@@ -143,6 +143,99 @@ function backoffDelay(attempt: number): number {
 const WRITE_GAP_MS = 150
 let writeChain: Promise<void> = Promise.resolve()
 
+/**
+ * Hard rate-limiter for ALL NocoDB requests (devnote #110).
+ *
+ * NocoDB Cloud free tier caps at 5 req/s per IP. The #107 audit
+ * found this by inspecting response headers. Joe's decision: stay
+ * on the free tier and rate-limit our own traffic.
+ *
+ * This limiter sits in front of every nocoFetch call (reads AND
+ * writes — the write semaphore above only paces writes; reads
+ * could still burst). Sliding-window algorithm: track timestamps
+ * of the last N requests; if N are already inside the 1s window,
+ * sleep until the oldest exits.
+ *
+ * Limit = 4 (not 5) on purpose — leaves 1 rps headroom for
+ * latency jitter and concurrent-instance bursts. A single Vercel
+ * function instance staying at 4 req/s plus another cold-start
+ * instance briefly issuing a request keeps the bucket from
+ * tripping at 5.
+ *
+ * Acquisitions are serialised through a promise chain so
+ * concurrent callers can't all pass the "window has room" check
+ * simultaneously. The first 4 requests in a fresh window each
+ * await the chain (cheap microtask) and pass immediately; the
+ * 5th waits ~250ms for the first to exit the window.
+ *
+ * Telemetry: only log when a caller actually waits (waitMs > 0),
+ * so a normal idle burst stays quiet.
+ */
+const RL_LIMIT = 4
+const RL_WINDOW_MS = 1000
+const rlTimestamps: number[] = []
+let rlChain: Promise<void> = Promise.resolve()
+// Snapshot of queued waiters at acquisition time, used only for
+// the [noco] log line so we can see how deep the queue gets in
+// production traces.
+let rlPendingDepth = 0
+
+async function acquireRateLimit(label: string): Promise<void> {
+  rlPendingDepth++
+  const queuedAt = rlPendingDepth
+  const prev = rlChain
+  let release!: () => void
+  rlChain = new Promise<void>((r) => {
+    release = r
+  })
+  try {
+    await prev.catch(() => {
+      /* predecessor's error is its own problem */
+    })
+    const now = Date.now()
+    // Drop expired timestamps off the front of the window.
+    while (rlTimestamps.length > 0 && rlTimestamps[0] <= now - RL_WINDOW_MS) {
+      rlTimestamps.shift()
+    }
+    if (rlTimestamps.length < RL_LIMIT) {
+      rlTimestamps.push(now)
+      return
+    }
+    // Window full — sleep until the oldest entry exits.
+    const waitMs = Math.max(0, rlTimestamps[0] + RL_WINDOW_MS - now)
+    if (waitMs > 0) {
+      console.log(
+        `[noco] rate-limit wait: label=${label} queued at ${queuedAt} items, waiting ${waitMs}ms`,
+      )
+      await new Promise((r) => setTimeout(r, waitMs))
+    }
+    // Re-drop any timestamps that aged out while we slept, then push.
+    const t = Date.now()
+    while (rlTimestamps.length > 0 && rlTimestamps[0] <= t - RL_WINDOW_MS) {
+      rlTimestamps.shift()
+    }
+    rlTimestamps.push(t)
+  } finally {
+    rlPendingDepth--
+    release()
+  }
+}
+
+/**
+ * Test-only hook: reset rate-limiter state between vitest runs.
+ * NOT used in production code paths.
+ */
+export function __resetRateLimitForTests(): void {
+  rlTimestamps.length = 0
+  rlChain = Promise.resolve()
+  rlPendingDepth = 0
+}
+
+/** Test-only hook for the smoke test. */
+export function __acquireRateLimitForTests(label: string): Promise<void> {
+  return acquireRateLimit(label)
+}
+
 function serialiseWrite<T>(fn: () => Promise<T>): Promise<T> {
   const prev = writeChain
   let release!: () => void
@@ -181,8 +274,15 @@ async function nocoFetch(url: string, init: RequestInit): Promise<Response> {
   // next iteration sees the throttled error_type and tells the user
   // instead of burning the function's 60s budget on retry storms.
   checkServerCircuit()
+  // Hard rate-limit gate (#110). Every NocoDB request waits for a
+  // token before issuing. Limit is 4 req/s sustained / 4 burst,
+  // leaving 1 rps headroom under NocoDB Cloud free's 5 rps cap.
+  // Acquired BEFORE the retry loop so each retry separately
+  // re-acquires (a retry IS another NocoDB hit).
+  const labelForRL = init.method ?? 'GET'
   let lastErr: unknown
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    await acquireRateLimit(labelForRL)
     try {
       const res = await fetch(url, init)
       if (!res.ok && NOCODB_TRANSIENT.has(res.status) && attempt < MAX_ATTEMPTS) {
