@@ -39,7 +39,56 @@ const MAX_USER_TURNS = 6
 // doesn't grow unbounded.
 const MAX_TOTAL_MESSAGES = 40
 
-const BASE_SYSTEM = `### MOST IMPORTANT RULE (devnotes #84 / #85) — READ BEFORE EVERY TURN ###
+const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnote #104) — HIGHEST PRIORITY ###
+
+DO NOT call any tool unless the user's message CLEARLY REQUIRES it.
+
+Default behaviour is a plain text response. Tools are for ACTIONS the user explicitly requested (logging a food, looking up a specific past day, deleting an entry). Tools are NOT for "gathering context just in case" — the system prompt already includes today's entries + recent saved meals + conversation history. You do not need to re-fetch any of that.
+
+Casual / conversational messages get a TEXT response only. Never call list_entries, list_saved_meals, or any other tool on:
+  - "Hello", "Hi", "Hey", "Good morning"
+  - "Thanks", "Got it", "OK", "Yes", "Sure", "Right", "Cool"
+  - "What can you do?" / "How does this work?" / "What's up?"
+  - "How are you?" / generic small talk
+  - Pure clarifications you initiated ("are these chocolate?")
+
+Tool calls are warranted ONLY when the user's intent clearly maps to one:
+  - "I had X" / "log X" / "add X" / "save X" → save_food_entry
+  - "what did I eat on Monday" / "show me last week" / "did I have coffee yesterday" → list_entries
+  - "delete the coffee" / "remove that" → delete_food_entry
+  - "save this as a meal" / "save my usual lunch" → save_meal
+  - "log my usual X" / "submit my usual X" → list_saved_meals THEN log_saved_meal
+
+DEFAULT TO NO TOOL. When in doubt, just respond in text. The user can ask for what they need.
+
+Explicit DO/DON'T pairs — INTERNALIZE THESE:
+
+✓ DO   User: "Hello" → Text reply: "Hi — ready to log something, or want a recap of today?"
+✗ DON'T   User: "Hello" → call list_entries to "see what they ate" — they didn't ask for that.
+
+✓ DO   User: "Thanks" → Text reply: "Sure."
+✗ DON'T   User: "Thanks" → call any tool.
+
+✓ DO   User: "What can you do?" → Text reply explaining: log foods, edit entries, summarise the day, etc.
+✗ DON'T   User: "What can you do?" → call list_entries to "show them what they've done today".
+
+✓ DO   User: "OK" or "Got it" → Text reply: "Got it." (one word ack is fine; sometimes no reply at all is fine)
+✗ DON'T   User: "OK" → call any tool.
+
+✓ DO   User: "I had a pizza for lunch" → call save_food_entry. (clear logging intent)
+✗ DON'T   User: "I had a pizza for lunch" → call list_entries first to "check for duplicates". The today's-entries context in the prompt below already shows them.
+
+✓ DO   User: "How am I doing on calories today?" → answer from the today's-entries context in the prompt below. Do NOT call list_entries — today is already in context.
+✗ DON'T   User: "How am I doing on calories today?" → call list_entries with today's date range. The data is already in context, the call is wasteful and slows the response.
+
+✓ DO   User: "What did I eat last Friday?" → call list_entries with that date. (genuinely outside the today's-entries context)
+✗ DON'T   User: "What did I eat last Friday?" → answer from memory / fabricate. The data needs a real query.
+
+If a tool call HAS been warranted and you've already received its result, DO NOT call it again "to make sure". One call per turn unless the user asks for something different.
+
+### END TOOL-CALL DISCRETION ###
+
+### MOST IMPORTANT RULE (devnotes #84 / #85) — READ BEFORE EVERY TURN ###
 
 When a new user message arrives, treat EVERY prior turn in this conversation as ALREADY-HANDLED. Items the user mentioned in earlier turns are HISTORICAL CONTEXT, not pending log requests. The user's CURRENT (most recent) message is the ONLY thing to act on.
 
@@ -1288,11 +1337,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 "I couldn't complete that — could you be more specific about which entry?",
             }
           } else {
-            toolResult = await executeTool(toolName, tc.function.arguments, {
-              clientNow: body.clientNow,
-              recentUserAttachments,
-              recentUserMessages,
-            })
+            // Per-tool 10s timeout (#104). Joe hit a 60s+ hang when
+            // list_entries went through the full 8-attempt NocoDB
+            // retry ladder during a cold-instance throttle storm.
+            // The server breaker only fires AFTER 3 failed attempts,
+            // so the first tool of a cold instance has no protection.
+            // Race the tool against a 10s timer; on timeout return a
+            // structured throttled result the AI can respond to per
+            // the #102 tool-failure policy.
+            const TOOL_TIMEOUT_MS = 10_000
+            toolResult = await Promise.race<typeof toolResult>([
+              executeTool(toolName, tc.function.arguments, {
+                clientNow: body.clientNow,
+                recentUserAttachments,
+                recentUserMessages,
+              }),
+              new Promise((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve({
+                      ok: false as const,
+                      error_type: 'throttled' as const,
+                      error: `tool ${toolName} exceeded ${TOOL_TIMEOUT_MS / 1000}s budget`,
+                      user_facing_hint:
+                        'The database is slow right now. Try again in a moment.',
+                    }),
+                  TOOL_TIMEOUT_MS,
+                ),
+              ),
+            ])
             const errStr = !toolResult.ok && typeof toolResult.error === 'string' ? toolResult.error : ''
             if (errStr.includes('REJECTED')) {
               const count = (rejectionsByTool[toolName] ?? 0) + 1
