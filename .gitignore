@@ -30,3 +30,7 @@ dist-ssr
 
 # Vercel
 .vercel
+
+# NocoDB → Supabase migration snapshots (#111). Contains
+# personal food + chat history; never commit.
+data/

@@ -1006,8 +1006,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const tableId = tableIds.chatHistory()
     const persistErrors: string[] = []
 
-    phase('Looking at your message…')
-
+    // #111 — phase events ONLY for actual AI actions (tool calls).
+    // Plumbing/setup work happens silently; the client's default
+    // "Thinking…" remains visible until a tool actually fires.
+    //
     // STEP 1: Save the user's message FIRST, before anything else can fail.
     // This guarantees the user's input is never lost — even if OpenRouter is
     // down, the rate limiter trips, or the model selection is bad. The model
@@ -1083,7 +1085,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // degraded so it can acknowledge ("I can't see your prior
     // entries right now, but here's what I can answer…") instead
     // of acting surprised.
-    phase('Reading your chat history…')
     let historyDegraded = false
     let historyRows: Record<string, unknown>[] = []
     let historyPages = 0
@@ -1135,7 +1136,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         '[chat] casual message — skipping today/meals NocoDB fetches (saves 2 reqs)',
       )
     } else {
-      phase("Reading today's diary…")
       await Promise.all([
         (async () => {
           try {
@@ -1340,7 +1340,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        phase(round === 0 ? 'Thinking…' : 'Working out the next step…')
+        // #111 — silent between AI iterations. The previous tool's
+        // label lingers briefly until the next tool phase fires;
+        // emitting a "Thinking…" / "Working out next step" plumbing
+        // label here was conflating real AI actions with internal
+        // flow. The client's default fallback handles the no-tool
+        // state.
         const result = await callOpenRouter({
           model,
           messages: conversation,
