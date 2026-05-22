@@ -20,6 +20,7 @@ import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '
 import { reportError } from '../lib/errorReporter'
 import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
+import { seedCacheFromToolResult } from '../lib/diary-cache'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
 import { ImageLightbox } from '../components/ImageLightbox'
@@ -774,6 +775,33 @@ export function ChatPage() {
         tool_calls: m.tool_calls,
         createdAt: Date.now(),
       }))
+
+      // Seed the Diary cache from any successful food-entry tool
+      // results (devnote #106). Joe's Diary stays empty during
+      // throttle storms if he's never had a successful list_entries
+      // call; by feeding the cache here, every chat-side save /
+      // update / delete keeps the Diary cache fresh enough to show
+      // SOMETHING on the next open. Need to find the matching
+      // assistant tool_call to pair each tool result with its name.
+      const callNamesById = new Map<string, string>()
+      for (const m of res.newMessages) {
+        if (m.role === 'assistant' && m.tool_calls) {
+          for (const tc of m.tool_calls) callNamesById.set(tc.id, tc.function.name)
+        }
+      }
+      for (const m of res.newMessages) {
+        if (m.role !== 'tool' || !m.tool_call_id) continue
+        const toolName = callNamesById.get(m.tool_call_id)
+        if (!toolName) continue
+        try {
+          const parsed = JSON.parse(
+            typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          ) as ToolResult
+          seedCacheFromToolResult(toolName, parsed)
+        } catch {
+          // ignore — malformed tool result
+        }
+      }
       setMessages((cur) => {
         const next = res.userMessage
           ? cur.map((m) =>
