@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
-import { deleteEntry, listEntries, recordManualDeletionEvent } from '../lib/api'
+import { deleteEntry, listChatMessages, listEntries, recordManualDeletionEvent } from '../lib/api'
+import { readEntryCache, writeEntryCache } from '../lib/diary-cache'
+import { reconstructDiaryFromChatHistory } from '../lib/diary-reconstruct'
 import { reportError } from '../lib/errorReporter'
 import { loadSettings } from '../lib/settings'
 import { queueDeletion } from '../lib/deletion-queue'
@@ -144,46 +146,10 @@ function formatNavLabel(d: Date): string {
 }
 
 /**
- * LocalStorage cache for the most-recent successful entries fetch
- * (devnote #101). When the NocoDB throttle storm is active and
- * listEntries fails, we render the cached entries with a "showing
- * cached data" banner instead of an empty diary. Better than
- * blank-with-skeleton-spinner.
- *
- * Cached under a single key (last successful fetch wins) — we
- * don't need a per-range index because the user is almost always
- * looking at "today" and the staleness of last-good data is
- * acceptable when the server is down. The banner makes the
- * staleness explicit.
+ * Cache helpers moved to src/lib/diary-cache.ts (#106) so the
+ * chat side can SEED it from successful tool results. See that
+ * module for the full rationale.
  */
-const CACHE_KEY = 'diary.entries.lastGood'
-interface CachedEntries {
-  rows: FoodEntry[]
-  cachedAt: number
-  from: string
-  to: string
-}
-
-function readEntryCache(): CachedEntries | null {
-  try {
-    const raw = localStorage.getItem(CACHE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as CachedEntries
-    if (!parsed || !Array.isArray(parsed.rows)) return null
-    return parsed
-  } catch {
-    return null
-  }
-}
-
-function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
-  try {
-    const payload: CachedEntries = { rows, cachedAt: Date.now(), from, to }
-    localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
-  } catch {
-    // ignore — quota or private mode; cache is best-effort
-  }
-}
 
 export function DiaryPage() {
   const [range, setRange] = useState<Range>('day')
@@ -198,6 +164,14 @@ export function DiaryPage() {
    * banner. Null when entries came from a fresh fetch.
    */
   const [cachedFrom, setCachedFrom] = useState<number | null>(null)
+  /**
+   * True when the active `entries` were reconstructed from
+   * ChatHistory tool_results because both the live fetch and the
+   * localStorage cache failed (#106). The cached-data banner shifts
+   * its wording to "partial — built from your chat log" so users
+   * understand it may be incomplete.
+   */
+  const [reconstructed, setReconstructed] = useState(false)
   const [settings] = useState(() => loadSettings())
   /** Currently-open detail modal entry, or null when closed. Lifted to the
    *  page level so the modal renders above the page chrome regardless of
@@ -264,10 +238,11 @@ export function DiaryPage() {
           console.log(`[diary] fetched ${rows.length} rows`)
           setEntries(rows)
           setCachedFrom(null)
+          setReconstructed(false)
           writeEntryCache(rows, bounds.from, bounds.to)
         }
       })
-      .catch((e) => {
+      .catch(async (e) => {
         if (cancelled) return
         const aborted = e instanceof DOMException && e.name === 'AbortError'
         // Our hard-timeout abort still needs to surface to the user
@@ -284,26 +259,43 @@ export function DiaryPage() {
         console.warn(
           `[diary] error path: circuit=${isCircuitOpen} throttle=${looksLikeThrottle} hardTimeout=${isHardTimeout} msg=${e instanceof Error ? e.message : String(e)}`,
         )
-        // Cache fallback (#101, broadened in #103 follow-up).
-        // Now fires for ALL throttle-shaped failures even when
-        // the cache is empty — better to show an explicit
-        // "server unreachable, no cached data yet" message than
-        // a red 429 error block the user can't act on.
+        // Three-tier fallback for throttle-shape failures (#101 →
+        // #103 → #106). In order:
+        //   1) localStorage cache from a prior successful fetch OR
+        //      seeded by chat-side tool results (#106).
+        //   2) Reconstruction from ChatHistory tool_result rows
+        //      (#106 last-resort) — for users who've never had a
+        //      successful Diary fetch but DO have chat-side logs.
+        //   3) Friendly "throttled, try Retry" banner.
         if (looksLikeThrottle) {
           const cache = readEntryCache()
           if (cache && cache.rows.length > 0) {
             setEntries(cache.rows)
             setCachedFrom(cache.cachedAt)
+            setReconstructed(false)
             return
           }
-          // No usable cache — set a friendly throttle error
-          // instead of the raw provider message. The Retry
-          // button in the existing error banner gives the user
-          // an action.
+          // Cache empty — try reconstructing from chat history
+          // (#106). We pull the cached chat history rows, then
+          // walk tool_result payloads for FoodEntry data.
+          try {
+            const chatRows = await listChatMessages({ signal: ctrl.signal })
+            if (cancelled) return
+            const recon = reconstructDiaryFromChatHistory(chatRows, local.from, local.to)
+            if (recon.entries.length > 0) {
+              setEntries(recon.entries)
+              setCachedFrom(recon.newestEventAt ?? Date.now())
+              setReconstructed(true)
+              return
+            }
+          } catch {
+            // chat history also unreachable — fall through to
+            // the friendly error banner.
+          }
           setError(
             isHardTimeout
               ? 'Server is slow — request timed out. Tap Retry to try again.'
-              : 'Server is throttled. Tap Retry to try again, or wait a moment.',
+              : 'Database is currently unavailable. Your most recent logs may be missing. Please try again in a few minutes.',
           )
           return
         }
@@ -470,21 +462,29 @@ export function DiaryPage() {
       )}
 
       {cachedFrom != null && (
-        // Cached-data banner (#101). Shown when the listEntries
-        // fetch failed and we fell back to the last-known-good
-        // localStorage cache. Tells the user explicitly what
-        // they're looking at, with a manual retry. The global
-        // CircuitBanner above also signals the throttle state,
-        // but THIS banner specifically tells them "the numbers
-        // below might be slightly stale".
+        // Cached-data banner (#101 → #106). Three modes:
+        //   - cachedFrom + !reconstructed: localStorage cache from
+        //     a prior successful Diary fetch or chat-seeded entry.
+        //   - cachedFrom + reconstructed: built from ChatHistory
+        //     tool_results because both fetch AND cache failed.
+        //     This is partial by definition — explicit warning.
+        // Both modes offer a Retry button.
         <div className="mx-auto mt-3 flex max-w-3xl items-center justify-between gap-3 rounded-md border border-slate-700/60 bg-slate-800/40 px-3 py-2 text-xs text-slate-300">
           <span>
-            Showing cached entries (server unavailable). Saved{' '}
-            {new Date(cachedFrom).toLocaleTimeString(undefined, {
-              hour: 'numeric',
-              minute: '2-digit',
-            })}
-            .
+            {reconstructed ? (
+              <>
+                Showing entries rebuilt from your chat log (server unavailable, may be partial).
+              </>
+            ) : (
+              <>
+                Showing cached entries (server unavailable). Saved{' '}
+                {new Date(cachedFrom).toLocaleTimeString(undefined, {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+                .
+              </>
+            )}
           </span>
           <button
             type="button"
