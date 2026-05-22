@@ -1,6 +1,16 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createRecord, listAllRecords, tableIds } from '../../_lib/nocodb.js'
 
+/**
+ * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
+ * NocoDB's retry layer (up to 8 attempts × exponential backoff) plus
+ * pagination for date ranges can easily exceed 10s. Without this, the
+ * Hobby tier would kill the function mid-retry, the client would see
+ * a dropped connection, and the Diary skeleton state would hang
+ * until the client's own 20s timeout fires.
+ */
+export const config = { maxDuration: 30 }
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const tableId = tableIds.foodEntries()
