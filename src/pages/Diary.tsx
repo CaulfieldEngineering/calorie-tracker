@@ -231,27 +231,37 @@ export function DiaryPage() {
 
   useEffect(() => {
     let cancelled = false
-    // AbortController (#100) — when the effect re-runs or the page
-    // unmounts mid-fetch, we abort the request so it doesn't hang
-    // around setting state on an unmounted/stale component. The new
-    // 20s timeout in src/lib/api.ts is the other half of this; the
-    // controller fires whichever comes first.
     const ctrl = new AbortController()
-    // The synchronous setLoading / setError on entry are intentional: we
-    // mark the request in-flight before handing off to fetch, whose
-    // resolution updates state asynchronously. This is the canonical
-    // request-on-prop-change pattern, not a render loop.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
     setStale(false)
     setError(null)
+    const bounds = fetchBounds(local.from, local.to)
+    // Diagnostic logs (#103 follow-up). Joe was seeing skeletons
+    // with no banner and no error — log entry-to-fetch and
+    // fetch-result so the next bad report has trace evidence.
+    console.log(`[diary] fetching from=${bounds.from} to=${bounds.to}`)
+    // 5s stale hint (was 10s, #103 follow-up). The auto-refresh
+    // banner shows sooner so Joe knows something is wrong and
+    // has a Retry within 5s instead of staring at skeletons for
+    // 10. The hard 15s timeout below is the final safety net.
     const staleTimer = setTimeout(() => {
       if (!cancelled) setStale(true)
-    }, 10_000)
-    const bounds = fetchBounds(local.from, local.to)
+    }, 5_000)
+    // Hard local timeout (#103 follow-up). Even if request()'s
+    // 20s timeout + the 4-attempt retry layer somehow doesn't
+    // settle (Vercel function killed mid-stream, fetch hung),
+    // this controller-abort guarantees the catch handler runs
+    // within 15s and the UI exits the skeleton state.
+    const hardTimer = setTimeout(() => {
+      if (cancelled) return
+      console.warn('[diary] hard 15s timeout — aborting fetch')
+      ctrl.abort(new DOMException('diary hard timeout', 'TimeoutError'))
+    }, 15_000)
     listEntries(bounds, { signal: ctrl.signal })
       .then((rows) => {
         if (!cancelled) {
+          console.log(`[diary] fetched ${rows.length} rows`)
           setEntries(rows)
           setCachedFrom(null)
           writeEntryCache(rows, bounds.from, bounds.to)
@@ -260,31 +270,45 @@ export function DiaryPage() {
       .catch((e) => {
         if (cancelled) return
         const aborted = e instanceof DOMException && e.name === 'AbortError'
-        if (aborted) return
-        // Cache fallback (#101). When the throttle storm is active
-        // and the request either failed fast (CircuitOpenError) or
-        // exhausted retries (429), surface the last-known-good
-        // entries with an explicit "cached data" banner. Better
-        // than an empty diary or just an error banner.
+        // Our hard-timeout abort still needs to surface to the user
+        // (vs. an effect-cleanup abort, which is silent). Detect by
+        // looking at the reason we attached.
+        const isHardTimeout =
+          aborted && ctrl.signal.reason instanceof DOMException && ctrl.signal.reason.name === 'TimeoutError'
+        if (aborted && !isHardTimeout) return
         const isCircuitOpen = e instanceof Error && e.name === 'CircuitOpenError'
         const looksLikeThrottle =
+          isHardTimeout ||
           isCircuitOpen ||
           (e instanceof Error && /\b429\b|throttler|too many requests|timed out/i.test(e.message))
+        console.warn(
+          `[diary] error path: circuit=${isCircuitOpen} throttle=${looksLikeThrottle} hardTimeout=${isHardTimeout} msg=${e instanceof Error ? e.message : String(e)}`,
+        )
+        // Cache fallback (#101, broadened in #103 follow-up).
+        // Now fires for ALL throttle-shaped failures even when
+        // the cache is empty — better to show an explicit
+        // "server unreachable, no cached data yet" message than
+        // a red 429 error block the user can't act on.
         if (looksLikeThrottle) {
           const cache = readEntryCache()
           if (cache && cache.rows.length > 0) {
             setEntries(cache.rows)
             setCachedFrom(cache.cachedAt)
-            // Don't set the red error banner — the amber cache
-            // banner + global circuit banner already communicate
-            // the state without overcrowding.
             return
           }
+          // No usable cache — set a friendly throttle error
+          // instead of the raw provider message. The Retry
+          // button in the existing error banner gives the user
+          // an action.
+          setError(
+            isHardTimeout
+              ? 'Server is slow — request timed out. Tap Retry to try again.'
+              : 'Server is throttled. Tap Retry to try again, or wait a moment.',
+          )
+          return
         }
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg)
-        // Don't auto-report CircuitOpenError — the breaker is
-        // working as intended, not a real bug to file.
         if (!isCircuitOpen) {
           void reportError(msg, {
             component: 'diary',
@@ -302,6 +326,7 @@ export function DiaryPage() {
       cancelled = true
       ctrl.abort()
       clearTimeout(staleTimer)
+      clearTimeout(hardTimer)
     }
   }, [local, refetchTick])
 
