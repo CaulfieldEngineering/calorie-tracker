@@ -212,7 +212,12 @@ async function request<T>(
         continue
       }
       if (isTimeout) {
-        throw new Error(`${label}: timed out after ${Math.round(timeoutMs / 1000)}s`, { cause: err })
+        // Friendly translation (#104). The raw "timed out after Xs" /
+        // "fetch is aborted" message used to surface to Joe verbatim.
+        throw new Error(
+          'That took too long — the database might be slow. Please try again.',
+          { cause: err },
+        )
       }
       if (isAbort) throw err
       if (attempt < maxAttempts) {
@@ -337,11 +342,22 @@ export async function postChatStream(
     noteCircuitSuccess()
     return final
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'TimeoutError') {
-      throw new Error('chat: timed out after 65s', { cause: err })
+    // Friendlier timeout/abort messages (#104). Joe was seeing
+    // raw "fetch is aborted" / "TimeoutError" surface in the
+    // chat error banner. Translate to actionable English.
+    if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error(
+        'That took too long — the database might be slow. Please try again.',
+        { cause: err },
+      )
     }
-    if (err instanceof Error && /Load failed|Failed to fetch|NetworkError/i.test(err.message)) {
-      throw new Error('chat: network error — check your connection', { cause: err })
+    if (err instanceof Error && /Load failed|Failed to fetch|NetworkError|fetch.*abort/i.test(err.message)) {
+      throw new Error(
+        err.message.toLowerCase().includes('abort')
+          ? 'That took too long — the database might be slow. Please try again.'
+          : 'Network error — check your connection.',
+        { cause: err },
+      )
     }
     throw err
   } finally {
