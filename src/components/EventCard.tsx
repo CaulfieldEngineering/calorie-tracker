@@ -65,20 +65,29 @@ export function EventCard({ toolName, result }: Props) {
     const { query, results } = result.web_search
     const first = results[0]
     return (
-      <div className="rounded-md border border-slate-800/60 border-l-2 border-l-sky-500 bg-slate-900/60 px-3 py-2">
+      // min-w-0 max-w-full (#124) — without these the outer div grows
+      // to its widest child (the result-title link), and the link's
+      // `truncate` never kicks in because its containing block has no
+      // width cap. min-w-0 lets flex parents shrink the card below
+      // its content's natural width; max-w-full caps it at 100% of
+      // the chat column.
+      <div className="min-w-0 max-w-full rounded-md border border-slate-800/60 border-l-2 border-l-sky-500 bg-slate-900/60 px-3 py-2">
         <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
           <ExternalLink size={12} strokeWidth={1.75} className="text-sky-400" />
           <span>Web search</span>
           <span className="text-slate-700">·</span>
           <span>{results.length} result{results.length === 1 ? '' : 's'}</span>
         </div>
-        <div className="mt-1 text-sm text-slate-100">{query}</div>
+        {/* Query text — allow wrapping. break-words keeps a long
+            unspaced query (e.g. a single long phrase) from busting
+            the card width on mobile. */}
+        <div className="mt-1 break-words text-sm text-slate-100">{query}</div>
         {first && (
           <a
             href={first.url}
             target="_blank"
             rel="noreferrer"
-            className="mt-0.5 block truncate text-[11px] text-sky-400 underline decoration-slate-700 hover:decoration-sky-400"
+            className="mt-0.5 block max-w-full truncate text-[11px] text-sky-400 underline decoration-slate-700 hover:decoration-sky-400"
           >
             {first.title}
           </a>
@@ -147,7 +156,10 @@ export function EventCard({ toolName, result }: Props) {
     const n = result.devnote as DevNote
     const Icon = DEVNOTE_ICON[n.Type] ?? FileText
     return (
-      <div className="rounded-md border border-slate-800/60 border-l-2 border-l-sky-500 bg-slate-900/60 px-3 py-2">
+      // #124 — min-w-0 max-w-full so long devnote titles can't bust
+      // the card width. break-words on the title body lets long
+      // single words wrap.
+      <div className="min-w-0 max-w-full rounded-md border border-slate-800/60 border-l-2 border-l-sky-500 bg-slate-900/60 px-3 py-2">
         <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
           <Icon size={12} strokeWidth={1.75} className="text-sky-400" />
           <span>Logged dev note</span>
@@ -156,7 +168,7 @@ export function EventCard({ toolName, result }: Props) {
           <span className="text-slate-700">·</span>
           <span>{n.Severity}</span>
         </div>
-        <div className="mt-1 text-sm text-slate-100">{n.Title}</div>
+        <div className="mt-1 break-words text-sm text-slate-100">{n.Title}</div>
       </div>
     )
   }
@@ -172,9 +184,14 @@ export function EventCard({ toolName, result }: Props) {
   const citations = parseCitations(entry.Citations)
 
   return (
-    <div className={`rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
-      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
-        <span className="flex items-center gap-2">
+    // #124 — min-w-0 max-w-full so the card can't bust the chat
+    // column width when an entry has a long Title or Description.
+    <div className={`min-w-0 max-w-full rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
+      <div className="flex items-center justify-between gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+        {/* min-w-0 on the inner spans so the kcal pill stays right-
+            aligned even when a chain of label + time + meal would
+            otherwise push it off. */}
+        <span className="flex min-w-0 items-center gap-2">
           <style.Icon size={12} strokeWidth={1.75} className={style.iconColor} />
           <span>{style.label}</span>
           <span className="text-slate-700">·</span>
@@ -182,7 +199,7 @@ export function EventCard({ toolName, result }: Props) {
           <span className="text-slate-700">·</span>
           <span>{entry.Meal}</span>
         </span>
-        <span className="font-mono text-xs tabular-nums text-slate-300">
+        <span className="shrink-0 font-mono text-xs tabular-nums text-slate-300">
           {calsChanged && before ? (
             <>
               <span className="text-slate-600 line-through">{Math.round(before.Calories ?? 0)}</span>{' '}
@@ -244,14 +261,16 @@ function ToolErrorCard({ toolName, result }: { toolName: string; result: ToolRes
   const style = ERROR_STYLE[type]
   const hint = result.user_facing_hint
   return (
-    <div className={`rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
+    // #124 — min-w-0 max-w-full + break-words on the hint so a long
+    // failure message can't push the card past the chat column.
+    <div className={`min-w-0 max-w-full rounded-md border border-slate-800/60 ${style.ring} border-l-2 bg-slate-900/60 px-3 py-2`}>
       <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
         <style.Icon size={12} strokeWidth={1.75} className={style.iconColor} />
         <span>{style.label}</span>
         <span className="text-slate-700">·</span>
         <span className="font-mono text-[10px] text-slate-600">{toolName}</span>
       </div>
-      {hint && <div className="mt-1 text-sm text-slate-200">{hint}</div>}
+      {hint && <div className="mt-1 break-words text-sm text-slate-200">{hint}</div>}
     </div>
   )
 }
@@ -271,16 +290,19 @@ function DeletedManyCard({ result }: { result: ToolResult }) {
   if (count === 0 && failedIds.length === 0 && !result.error) return null
   const totalCals = removed.reduce((acc, e) => acc + (e.Calories ?? 0), 0)
   return (
-    <div className="rounded-md border border-slate-800/60 border-l-2 border-l-rose-500 bg-slate-900/60 px-3 py-2">
-      <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
-        <span className="flex items-center gap-2">
+    // #124 — min-w-0 max-w-full so the card can't bust the chat
+    // column. shrink-0 on the kcal pill so it stays right-aligned
+    // when the label row is constrained.
+    <div className="min-w-0 max-w-full rounded-md border border-slate-800/60 border-l-2 border-l-rose-500 bg-slate-900/60 px-3 py-2">
+      <div className="flex items-center justify-between gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+        <span className="flex min-w-0 items-center gap-2">
           <Trash2 size={12} strokeWidth={1.75} className="text-rose-500" />
           <span>Deleted</span>
           <span className="text-slate-700">·</span>
           <span>{count} {count === 1 ? 'entry' : 'entries'}</span>
         </span>
         {totalCals > 0 && (
-          <span className="font-mono text-xs tabular-nums text-slate-600 line-through">
+          <span className="shrink-0 font-mono text-xs tabular-nums text-slate-600 line-through">
             {Math.round(totalCals)} kcal
           </span>
         )}
@@ -328,7 +350,10 @@ function EntryTitleAndDescription({
   return (
     <>
       <div
-        className={`mt-1 text-sm font-medium ${
+        // break-words (#124) — title is capped at 50 chars by the AI
+        // schema, but a long word like a brand name could still bust
+        // the card width on mobile.
+        className={`mt-1 break-words text-sm font-medium ${
           struck ? 'text-slate-500 line-through' : 'text-slate-100'
         }`}
       >
