@@ -202,6 +202,20 @@ export function ChatPage() {
    * round begins (see the assistant_start handler in fireMessage).
    */
   const [streamingText, setStreamingText] = useState<string>('')
+  /**
+   * Desktop = hover-capable + fine pointer (#114). On desktop plain
+   * Enter sends and Shift+Enter inserts a newline — the iMessage /
+   * Slack / Discord convention. Mobile (touch) keeps Enter = newline
+   * because Shift+Enter on a soft keyboard is awkward and the Send
+   * button is the canonical submit there.
+   *
+   * Read once on mount; we re-evaluate on media-query change so a
+   * Chromebook-style touch-to-mouse switch updates the binding.
+   */
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+    return window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  })
   const [error, setError] = useState<string | null>(null)
   /**
    * NocoDB devnote ID for the most-recently auto-reported error
@@ -438,6 +452,17 @@ export function ChatPage() {
       setStreamingText('')
     }
   }, [pending])
+
+  // Keep isDesktop in sync with media-query changes (#114). Mostly
+  // matters on Chromebooks and devices that flip between touch and
+  // mouse modes (e.g., Surface tablet docked vs. tablet).
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(hover: hover) and (pointer: fine)')
+    const update = () => setIsDesktop(mql.matches)
+    mql.addEventListener?.('change', update)
+    return () => mql.removeEventListener?.('change', update)
+  }, [])
 
   /**
    * Placeholder-leak guard (devnote #87). The `__cached_image__`
@@ -1305,13 +1330,27 @@ export function ChatPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                // Plain Enter ALWAYS inserts a newline — never submits.
-                // iOS soft keyboards fire keydown Enter for the return
-                // key, and Joe wanted to add a line break mid-message
-                // without the chat submitting. Cmd/Ctrl+Enter remains
-                // a desktop submit shortcut. The Send button is the
-                // canonical submit affordance on mobile (#78 iteration).
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                // Enter behavior (#114):
+                //
+                //   Desktop (hover + fine pointer):
+                //     Enter           → SEND
+                //     Shift+Enter     → newline
+                //     Cmd/Ctrl+Enter  → SEND (still works for muscle memory)
+                //
+                //   Mobile/iOS (touch):
+                //     Enter           → newline (default, untouched)
+                //     Cmd/Ctrl+Enter  → SEND (rare external-keyboard case)
+                //
+                // Mobile keeps Enter=newline because Shift+Enter on a
+                // soft keyboard is awkward and the Send button is the
+                // canonical submit affordance.
+                if (e.key !== 'Enter') return
+                if (e.metaKey || e.ctrlKey) {
+                  e.preventDefault()
+                  void send()
+                  return
+                }
+                if (isDesktop && !e.shiftKey) {
                   e.preventDefault()
                   void send()
                 }
