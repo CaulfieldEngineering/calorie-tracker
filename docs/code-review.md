@@ -168,3 +168,47 @@ the MULTI-TOOL REASONING section (~50 lines) for a real net add but
 each new line earns its keep with concrete composition examples.
 
 Pipeline: tsc / lint / build / 101 tests — all green.
+
+### #117 follow-up — ASK FOLLOW-UP discipline
+
+Joe's clarification on the prompt work: he wants stronger
+"log without asking" discipline plus an explicit hook for
+when the AI SHOULD ask one focused question.
+
+Replaced the existing 7-line "Auto-save vs ask:" section with
+a full `### ASK FOLLOW-UP — ONLY IF NECESSARY ###` block. The
+new section:
+
+- States DEFAULT: log without asking.
+- Specifies a 3-condition test for when an ASK is justified
+  (material >25% calorie swing AND can't be inferred AND a
+  single answer lifts confidence low→medium+).
+- Enumerates DO-NOT-ASK cases (meal type from time, time
+  ever, standard portions, confirmation, brand for generic
+  estimates, anything visible in photo/context, anything
+  resolvable by one web_search).
+- Enumerates DO-ASK examples (smoothie components, slice
+  count, fries size, diet vs regular, oil vs dry prep,
+  dressing presence).
+- Adds explicit follow-up-reply handling: "When the user
+  answers a clarifying question, treat their reply as the
+  actionable content for the SAVE — combine with prior
+  context. Do NOT lose the prior context."
+- Keeps the reasonable-default rules that were already there
+  (portion / prep / brand defaults).
+
+Audit:
+- Old "Auto-save vs ask:" section: SUPERSEDED, replaced
+  inline. -7 lines.
+- Photo flows `DO NOT ask "should I log this?"`: KEPT —
+  focused photo-flow reminder, reinforces the umbrella
+  rule.
+- MOST IMPORTANT RULE: unaffected (the user's reply is the
+  current message in scope).
+- Guardrail #88/#97: unaffected — the smoothie example
+  user-reply tokens land in the last-5-messages window.
+
+Net: -7 old lines, +~40 new lines. Stronger spec, no
+contradictions.
+
+Pipeline: tsc / lint / build / 101 tests — all green.
