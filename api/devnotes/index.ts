@@ -5,7 +5,7 @@ import {
   tableIds,
   uploadDataUrl,
   type NocoAttachmentMeta,
-} from '../_lib/nocodb.js'
+} from '../_lib/supabase.js'
 
 /** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
 export const config = { maxDuration: 30 }
