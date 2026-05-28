@@ -7,19 +7,19 @@ import { createRecord, listAllRecords, tableIds } from '../../_lib/supabase.js'
 export const config = { maxDuration: 30 }
 
 /**
- * Server-side in-memory cache (devnote #106). Module state on the
- * warm Vercel instance — keyed by from/to range. TTL keeps the
- * cache hot for typical poll-back-quickly scenarios (Diary mount
- * + manual retry) without serving truly stale data.
+ * Server-side in-memory cache (#106, simplified in #115).
  *
- * When NocoDB throws (throttle, network), we serve the cached
- * result instead of bubbling the error to the client. The
- * response includes a `cached: true` flag + cachedAt so the
- * client knows what it's looking at.
+ * Module state on the warm Vercel instance — keyed by from/to
+ * range. 30s TTL covers the typical Diary-mount-then-retry
+ * pattern without serving truly stale data.
  *
- * Per-instance only — different warm instances have independent
- * caches. That's fine for a single-user app; cross-instance
- * coherence isn't worth the complexity.
+ * Stale-on-error fallback REMOVED (#115): with Supabase as the
+ * backend, terminal errors are rare and serving stale data
+ * silently is confusing. If the live read fails, the client's
+ * own localStorage cache fallback handles it.
+ *
+ * Per-instance only — different warm Vercel instances have
+ * independent caches. Acceptable for a single-user app.
  */
 interface CacheEntry {
   payload: { list: unknown[]; pageInfo: unknown }
@@ -61,36 +61,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         to ? `(DateTime,le,exactDate,${to})` : null,
       ].filter(Boolean).join('~and')
 
-      try {
-        // Paginate (devnote #90) — date ranges can return >100 rows
-        // for a busy month/week view; NocoDB caps single-page at 100.
-        const result = await listAllRecords(tableId, {
-          where: where || undefined,
-          sort: '-DateTime',
-        })
-        const payload = { list: result.list, pageInfo: result.pageInfo }
-        cache.set(key, { payload, cachedAt: now })
-        res.status(200).json(payload)
-        return
-      } catch (err) {
-        // #106 — NocoDB unavailable. Serve last-known cache for
-        // THIS range if we have one, even if past TTL. Better
-        // than a 500.
-        if (cached) {
-          console.warn(
-            `[entries] NocoDB failed; serving stale cache (age ${Math.round((now - cached.cachedAt) / 1000)}s):`,
-            err instanceof Error ? err.message : err,
-          )
-          res.status(200).json({
-            ...cached.payload,
-            cached: true,
-            cachedAt: cached.cachedAt,
-            stale: true,
-          })
-          return
-        }
-        throw err
-      }
+      // Paginate — date ranges can return >100 rows for a busy
+      // month/week view.
+      const result = await listAllRecords(tableId, {
+        where: where || undefined,
+        sort: '-DateTime',
+      })
+      const payload = { list: result.list, pageInfo: result.pageInfo }
+      cache.set(key, { payload, cachedAt: now })
+      res.status(200).json(payload)
+      return
     }
 
     if (req.method === 'POST') {
