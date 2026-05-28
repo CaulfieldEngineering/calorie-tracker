@@ -209,6 +209,7 @@ export interface ToolResult {
     | 'deleted_many'
     | 'listed'
     | 'devnote'
+    | 'web_search'
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]
@@ -226,6 +227,12 @@ export interface ToolResult {
   /** delete_food_entries: per-id failure detail, if any. */
   failed_ids?: number[]
   devnote?: DevNote
+  /** web_search (#116) — Tavily result snippet. */
+  web_search?: {
+    query: string
+    answer?: string
+    results: Array<{ title: string; url: string; content: string }>
+  }
   error?: string
 }
 

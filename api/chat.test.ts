@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isCasualUserMessage } from './chat'
+import { friendlyifyModelError, isCasualUserMessage } from './chat'
 
 /**
  * Regression coverage for the #105 casual-message detector.
@@ -77,5 +77,40 @@ describe('isCasualUserMessage', () => {
         'I had a burger and fries for lunch at the diner downtown plus a Diet Coke and a small side salad with ranch',
       ),
     ).toBe(false)
+  })
+})
+
+describe('friendlyifyModelError (#116)', () => {
+  it('sanitises ReferenceError-shaped messages', () => {
+    expect(friendlyifyModelError('choice is not defined')).toBe(
+      'the AI service returned an unexpected response.',
+    )
+    expect(friendlyifyModelError('x is not defined')).toBe(
+      'the AI service returned an unexpected response.',
+    )
+  })
+
+  it('sanitises TypeError-shaped messages', () => {
+    expect(
+      friendlyifyModelError("Cannot read properties of undefined (reading 'foo')"),
+    ).toBe('the AI service returned an unexpected response.')
+    expect(friendlyifyModelError('foo is not a function')).toBe(
+      'the AI service returned an unexpected response.',
+    )
+  })
+
+  it('sanitises SyntaxError-shaped messages', () => {
+    expect(friendlyifyModelError('Unexpected token < in JSON at position 0')).toBe(
+      'the AI service returned an unexpected response.',
+    )
+  })
+
+  it('passes legitimate AI errors through (with trailing period)', () => {
+    expect(friendlyifyModelError('OpenRouter 503 — model unavailable')).toBe(
+      'OpenRouter 503 — model unavailable.',
+    )
+    expect(friendlyifyModelError('Bedrock prefill 400 error.')).toBe(
+      'Bedrock prefill 400 error.',
+    )
   })
 })

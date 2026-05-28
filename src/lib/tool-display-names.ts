@@ -57,6 +57,11 @@ export function getToolDisplayName(toolName: string, rawArgs: unknown): string {
     case 'log_devnote':
       return `Logging dev note: ${stringOr(args.title, 'note')}`
 
+    case 'web_search': {
+      const q = stringOr(args.query, '')
+      return q ? `Searching the web for "${q}"` : 'Searching the web'
+    }
+
     case 'list_saved_meals': {
       const query = stringOr(args.query, '')
       return query ? `Searching saved meals: "${query}"` : 'Reading saved meals'
