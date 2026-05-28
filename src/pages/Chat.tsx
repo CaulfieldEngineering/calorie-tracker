@@ -1190,7 +1190,12 @@ export function ChatPage() {
         // overscroll-contain stops scroll-chaining into the body when the
         // user reaches the top/bottom — the parent body has its own
         // overscroll-none, but iOS PWAs need the scroller to opt-in too.
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 md:px-6"
+        // overflow-x-hidden (#121) — belt-and-suspenders against children
+        // that try to push horizontally (long URLs, wide markdown tables,
+        // unwrapped code spans). Specific elements get intrinsic wrapping
+        // in MarkdownImpl so content still looks right inside bubbles;
+        // this catches anything else.
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-6 md:px-6"
         style={{ WebkitOverflowScrolling: 'touch' }}
         role="log"
         aria-live="polite"
