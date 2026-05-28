@@ -145,3 +145,26 @@ error (`ReferenceError`, `TypeError`, `SyntaxError`) gets translated
 to "the AI service returned an unexpected response" instead of
 leaking developer-language verbatim to the user. Covered by 4 new
 vitest cases.
+
+---
+
+## #117 review pass (chained with the multi-tool reasoning section)
+
+`BASE_SYSTEM` audit while adding the MULTI-TOOL REASONING umbrella
+section.
+
+| Audit item | Verdict |
+|---|---|
+| Existing WEB SEARCH section's "USE web_search when" list | **Trimmed** — those cases now live in the multi-tool composition patterns. Kept the DON'Ts, "How to use the result", and the not-configured fallback. |
+| Photo flows: "Photo + brand/name → identify, look up brand standard, save" | **Removed** — covered by MULTI-TOOL pattern (3)/(4). |
+| Photo flows: "Photo of a nutrition label → highest-tier citation; use the label's numbers directly" | **Removed** — covered by MULTI-TOOL pattern (2). |
+| Photo flows: DO NOT-ask rules + DateTime + Meal-from-time | **Kept** — UX rules, not multi-tool composition. |
+| Auto-save vs ask: portion/prep/brand defaults | **Kept** — about when to skip clarifying questions, not about source composition. |
+| Modifying past entries section | **Kept** — entry_id semantics, no overlap. |
+| Bulk deletions section | **Kept** — distinct concern. |
+
+Net file change: `api/chat.ts` lost 4 redundant prompt lines, gained
+the MULTI-TOOL REASONING section (~50 lines) for a real net add but
+each new line earns its keep with concrete composition examples.
+
+Pipeline: tsc / lint / build / 101 tests — all green.
