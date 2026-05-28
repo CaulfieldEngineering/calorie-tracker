@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
+import { denormalizeEscapes, stripMarkdownMarkers } from '../lib/markdown-normalize'
 
 /**
  * Lazy wrapper around the actual markdown renderer (devnote #83 batch 1).
@@ -14,13 +15,27 @@ import { lazy, Suspense } from 'react'
  *
  * Public API (`<Markdown text=… />`) is unchanged so every caller
  * continues to import { Markdown } from this module.
+ *
+ * #122: run text through denormalizeEscapes before rendering so legacy
+ * rows that were persisted with literal `\n` characters (the AI tool
+ * call double-escape symptom) render with the intended newlines.
+ * Live AI-generated streaming text contains real newlines and is
+ * unaffected — the helper only rewrites the literal escape sequences.
  */
 const MarkdownImpl = lazy(() => import('./MarkdownImpl'))
 
 export function Markdown({ text }: { text: string }) {
+  const normalized = useMemo(() => denormalizeEscapes(text), [text])
+  // Fallback (#122) — strip markdown markers so the user sees clean
+  // text while the lazy chunk loads and, more importantly, when it
+  // FAILS to load (auto-bug "Failed to fetch dynamically imported
+  // module" — common right after deploys when the cached index.js
+  // references a chunk hash that no longer exists). whitespace-pre-wrap
+  // preserves real newlines so paragraph structure stays intact.
+  const stripped = useMemo(() => stripMarkdownMarkers(normalized), [normalized])
   return (
-    <Suspense fallback={<span className="whitespace-pre-wrap">{text}</span>}>
-      <MarkdownImpl text={text} />
+    <Suspense fallback={<span className="whitespace-pre-wrap">{stripped}</span>}>
+      <MarkdownImpl text={normalized} />
     </Suspense>
   )
 }
