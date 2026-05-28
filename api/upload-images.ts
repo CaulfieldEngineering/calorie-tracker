@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { uploadDataUrl } from './_lib/nocodb.js'
+import { uploadDataUrl } from './_lib/supabase.js'
 
 /**
  * POST /api/upload-images

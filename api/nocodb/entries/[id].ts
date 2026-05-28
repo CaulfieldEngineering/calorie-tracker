@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { deleteRecord, tableIds, updateRecord } from '../../_lib/nocodb.js'
+import { deleteRecord, tableIds, updateRecord } from '../../_lib/supabase.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const id = Number(req.query.id)

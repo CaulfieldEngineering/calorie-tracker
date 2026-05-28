@@ -6,7 +6,7 @@ import {
   updateRecord,
   uploadDataUrl,
   type NocoAttachmentMeta,
-} from '../_lib/nocodb.js'
+} from '../_lib/supabase.js'
 
 /**
  * GET    /api/meals/:id  — single meal row.

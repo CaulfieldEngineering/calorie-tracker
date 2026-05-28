@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, listAllRecords, tableIds } from '../../_lib/nocodb.js'
+import { createRecord, listAllRecords, tableIds } from '../../_lib/supabase.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
