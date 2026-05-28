@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, tableIds } from './_lib/nocodb.js'
+import { createRecord, tableIds } from './_lib/supabase.js'
 
 /**
  * POST /api/chat-event
