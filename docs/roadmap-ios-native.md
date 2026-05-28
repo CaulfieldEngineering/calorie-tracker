@@ -2,7 +2,7 @@
 
 Status: **planned, not started.** Roadmap doc only — no code yet.
 
-Filed: 2026-05-28. Rescoped 2026-05-28 (sideload-only — see "Distribution" below). Devnote: #119 (Type=feature, Severity=medium, Status=open). Supersedes legacy devnotes #1 (iOS wrapper) and #2 (Apple Health).
+Filed: 2026-05-28. Rescoped 2026-05-28 (sideload-only — see "Distribution" below). Widgets added 2026-05-28 (see "iOS widgets" below). Devnote: #119 (Type=feature, Severity=medium, Status=open). Supersedes legacy devnotes #1 (iOS wrapper) and #2 (Apple Health).
 
 ---
 
@@ -120,7 +120,7 @@ Codemagic free tier: 500 minutes/month — enough for ~30-50 builds, comfortably
 
 ## Implementation outline
 
-Roughly **3-5 days effort** for sideload-only delivery (revised down from the original 1-2 weeks, which included App Store submission + Apple review). Phases are sequential.
+Roughly **3-5 days effort** for sideload-only delivery of Phases 1-4 (Capacitor shell + HealthKit + sideload install), revised down from the original 1-2 weeks which included App Store submission + Apple review. Widgets (Phase 5, added 2026-05-28) add 2-4 more days — see the "iOS widgets" section below for the per-widget breakdown. Phases are sequential.
 
 ### Phase 1 — Capacitor shell (1-2 days)
 
@@ -180,13 +180,68 @@ The AI can reference this in chat: "You've eaten 1,420 today and burned 412 acti
 
 If Joe later wants OTA distribution to his wife, graduate Phase 4 to **TestFlight Internal Testing**: upload the same build to App Store Connect's TestFlight tab, add her email as an internal tester, she installs via the TestFlight app. Lightweight Apple review (typically <24h) the first build only; subsequent builds in the same testing group ship without review.
 
+## iOS widgets (added 2026-05-28)
+
+Joe added widgets to the scope after the initial filing. Widgets get their own phase (Phase 5) so the Capacitor + HealthKit core can ship first and Joe can dogfood it while widgets are built.
+
+### Widget concepts (refine before building)
+
+| Widget | Surface | Data | Update trigger |
+|---|---|---|---|
+| **Daily progress** | Home screen, small/medium | Circular calorie gauge (eaten / target / remaining) | Every log via `WidgetCenter.shared.reloadAllTimelines()` + 5-min timeline refresh |
+| **Macros** | Home screen, medium | P / C / F bars vs targets for today | Same as above |
+| **Last logged** | Home screen, small | Most recent FoodEntry: title, time, kcal | After every save |
+| **Quick log** | Home screen, small | Tap-to-open-Chat tile that lands focus on the composer | None — pure deep link |
+| **Lock screen Live Activity** *(optional, fancier)* | Lock screen + Dynamic Island | Running "calories left today" auto-updating on each log | Live Activity push via ActivityKit |
+
+Joe will refine which of these ship in v1 — the safe minimum is Daily progress + Quick log; everything else can iterate later.
+
+### Technical notes
+
+- **Capacitor does NOT bundle widget support.** Widgets are pure native iOS Swift extensions built against Apple's WidgetKit framework. Capacitor's JS bridge can't reach into widget code, and widgets can't run our React bundle — they're a separate process with their own bundle and entitlements.
+- **Implementation:** in the Capacitor iOS project, add a **Widget Extension target** in Xcode (`File → New → Target → Widget Extension`). Each widget is ~100–200 lines of SwiftUI.
+- **Data sharing between main app and widget:** use **App Group UserDefaults**. The App Group entitlement (`group.com.caulfieldengineering.calorietracker`) gets enabled on both the main app and the widget extension; both can read/write `UserDefaults(suiteName: "group.…")`. The main app writes the current day's totals + last meal payload after each successful save; the widget reads on every timeline refresh.
+- **Update cadence:** WidgetKit refreshes timelines on its own schedule (typically every 5–15 minutes, throttled by iOS based on widget usage). For instant updates after a log action, call `WidgetCenter.shared.reloadAllTimelines()` from the main app via a small Swift bridge plugin. Capacitor doesn't expose this directly so it's a custom plugin (~30 lines).
+- **Deep linking from widget to app:** the Quick Log tile uses SwiftUI's `widgetURL(URL(string: "calorietracker://chat?focus=composer")!)`. The Capacitor app handles the custom scheme via `CapacitorAppDelegate.application(_:open:options:)` and routes to `/chat`. Auto-focus the textarea on arrival.
+- **Lock Screen Live Activity** (if Joe wants it later): separate framework (ActivityKit, iOS 16.1+). Activity state pushes from main app or from a server-side APNs token. More involved — defer past v1.
+
+### Effort estimate update
+
+Previously (Phase 1-4 only): 3-5 days.
+
+With widgets added:
+
+| Phase | Effort |
+|---|---|
+| 1-4 (Capacitor shell + HealthKit + sideload) | 3-5 days |
+| 5a — Daily Progress widget + App Group plumbing | 1-2 days |
+| 5b — Quick Log widget + custom URL-scheme plugin | 1 day |
+| 5c — Macros + Last Logged widgets | 1 day (mostly SwiftUI reuse) |
+| 5d (optional) — Lock Screen Live Activity | 1-2 days |
+
+**Total:** **5-8 days** for basic widget pack, +1-2 if Joe wants Live Activity.
+
+### Widget-specific prereqs
+
+All Phase 1 prereqs unchanged. New ones:
+
+- App Group identifier reserved at Apple Developer portal (one extra config step alongside the App ID).
+- App Group entitlement enabled in Xcode for both targets.
+- Joe needs to register a custom URL scheme (`calorietracker://`) in `Info.plist` for deep-linking from Quick Log widget.
+
+### Cross-references for the widget work
+
+- WidgetKit docs: https://developer.apple.com/documentation/widgetkit
+- App Groups guide: https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/EnablingAppSandbox.html#//apple_ref/doc/uid/TP40011195-CH4-SW19
+- ActivityKit (for Live Activity): https://developer.apple.com/documentation/activitykit
+
 ## What this devnote does NOT cover
 
-- Native UI components (everything stays React-rendered for now)
+- Native UI components for the main app (everything stays React-rendered)
 - Push notifications (separate devnote, depends on HealthKit landing)
-- Native widgets (separate, way later)
-- Android wrapper (Capacitor supports it but Joe is iOS-only for now)
+- Android wrapper (Capacitor supports it but Joe is iOS-only)
 - Apple Watch app (separate; Watch HealthKit data flows through phone anyway)
+- watchOS complications (related to widgets but a separate API surface)
 
 ## Risks / open questions
 
