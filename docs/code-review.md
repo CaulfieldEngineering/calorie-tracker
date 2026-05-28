@@ -123,3 +123,25 @@ NOT doing this turn:
 | Lines deleted vs added | — | net deletion | favored deletion |
 
 Pipeline: tsc / lint / build / 97 tests — all green throughout.
+
+---
+
+## #116 review pass (chained with the bug fix + web search feature)
+
+The streaming-path bug at line 1454 (`choice.message.tool_calls`)
+prompted a fresh sweep for similar unsafe destructures.
+
+| Site | Verdict |
+|---|---|
+| `chunk.choices?.[0]` in streaming loop | Already guarded with `?.[0]` + `if (!c) continue`. Safe. |
+| `result.choices[0]?.message.content` in `maybeCompact` | Optional-chained. Safe. |
+| OpenRouter SSE parser | JSON.parse wrapped in try/catch; `[DONE]` filtered before parse. Safe. |
+| Tool-call delta accumulator | Guarded on `tc.id` + `tc.function?.name` before use; skipped if missing. Safe. |
+
+Only the one straggler. Fixed and shipped with #116.
+
+Additionally: added `friendlyifyModelError` so any future JS-shape
+error (`ReferenceError`, `TypeError`, `SyntaxError`) gets translated
+to "the AI service returned an unexpected response" instead of
+leaking developer-language verbatim to the user. Covered by 4 new
+vitest cases.

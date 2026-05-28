@@ -56,6 +56,37 @@ export function EventCard({ toolName, result }: Props) {
   const action = result.action
   if (action === 'listed') return null
 
+  if (action === 'web_search' && result.web_search) {
+    // #116 — compact web-search card. Just the query + result
+    // count + first-result title as a link; the AI's reply text
+    // is where the actual nutrition info ends up. The card is a
+    // breadcrumb that says "I looked this up", not a fully-
+    // rendered SERP.
+    const { query, results } = result.web_search
+    const first = results[0]
+    return (
+      <div className="rounded-md border border-slate-800/60 border-l-2 border-l-sky-500 bg-slate-900/60 px-3 py-2">
+        <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+          <ExternalLink size={12} strokeWidth={1.75} className="text-sky-400" />
+          <span>Web search</span>
+          <span className="text-slate-700">·</span>
+          <span>{results.length} result{results.length === 1 ? '' : 's'}</span>
+        </div>
+        <div className="mt-1 text-sm text-slate-100">{query}</div>
+        {first && (
+          <a
+            href={first.url}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-0.5 block truncate text-[11px] text-sky-400 underline decoration-slate-700 hover:decoration-sky-400"
+          >
+            {first.title}
+          </a>
+        )}
+      </div>
+    )
+  }
+
   if (action === 'deleted_many') {
     return <DeletedManyCard result={result} />
   }
