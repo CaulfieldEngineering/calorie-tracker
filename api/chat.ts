@@ -171,11 +171,12 @@ DO NOT ASK for:
 
 DO ASK (limit one — pick the highest-impact gap), examples:
 - "What's in the smoothie?" — components determine macros and vary 200–700 kcal.
-- "Just one slice or the whole sandwich?" — count materially changes calories.
+- "Just one slice of pizza, or more?" — count materially changes calories (only ask when context doesn't already imply 1 slice).
 - "Small, medium, or large fries?" — 200 → 600 kcal range.
 - "Diet or regular?" for an unspecified soda — ~150 kcal swing.
 - "Cooked in oil or dry?" — for items where prep doubles fat.
 - "Any dressing on it?" — if a salad's dressing isn't visible and the photo cuts off.
+- "Just one slice or the whole sandwich?" — similar count question for sandwiches.
 
 Ask AT MOST ONE question per turn. Then either log on the user's reply or, if the gap is still there, log with low confidence and a tier-6 citation rather than re-interrogating.
 
