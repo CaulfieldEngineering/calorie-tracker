@@ -284,10 +284,35 @@ async function request<T>(
  * generic request() wrapper because that wrapper assumes a
  * single JSON response.
  */
+/**
+ * Callbacks for the streaming chat call (#103 + #113).
+ *   - onPhase(label) — narration label updates ("Logging Chicken
+ *     Burrito…"). Drives the live-status indicator.
+ *   - onToken(text) — incremental content tokens from the AI's
+ *     reply. Drives the progressive assistant bubble (#113).
+ *   - onAssistantBoundary(kind) — 'start' when a new assistant
+ *     message begins, 'end' when one ends. Lets the client reset
+ *     the streaming buffer between tool-round iterations so each
+ *     bubble accumulates independently.
+ */
+export interface ChatStreamCallbacks {
+  onPhase: (label: string) => void
+  onToken?: (text: string) => void
+  onAssistantBoundary?: (kind: 'start' | 'end') => void
+}
+
 export async function postChatStream(
   body: ChatRequest,
-  onPhase: (label: string) => void,
+  callbacksOrOnPhase:
+    | ChatStreamCallbacks
+    | ((label: string) => void),
 ): Promise<ChatResponse> {
+  // Accept the legacy single-callback shape for backwards compat —
+  // older call sites pass just onPhase as a positional arg.
+  const callbacks: ChatStreamCallbacks =
+    typeof callbacksOrOnPhase === 'function'
+      ? { onPhase: callbacksOrOnPhase }
+      : callbacksOrOnPhase
   // Client circuit breaker check (#101) — fail fast if the
   // breaker is open.
   const circuit = getCircuitState()
@@ -338,7 +363,14 @@ export async function postChatStream(
       }
       if (eventType === 'phase' && parsed && typeof parsed === 'object') {
         const label = (parsed as { label?: unknown }).label
-        if (typeof label === 'string') onPhase(label)
+        if (typeof label === 'string') callbacks.onPhase(label)
+      } else if (eventType === 'token' && parsed && typeof parsed === 'object') {
+        const text = (parsed as { text?: unknown }).text
+        if (typeof text === 'string' && callbacks.onToken) callbacks.onToken(text)
+      } else if (eventType === 'assistant_start') {
+        callbacks.onAssistantBoundary?.('start')
+      } else if (eventType === 'assistant_end') {
+        callbacks.onAssistantBoundary?.('end')
       } else if (eventType === 'final') {
         final = parsed as ChatResponse
       } else if (eventType === 'error') {
