@@ -9,6 +9,7 @@ import {
 } from './supabase.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
 import { isWebSearchConfigured, tavilySearch, type TavilySearchResponse } from './web-search.js'
+import { denormalizeEscapes } from './markdown-normalize.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
 const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
@@ -31,7 +32,25 @@ export const TOOLS = [
           description: {
             type: 'string',
             description:
-              'Markdown description. SHAPE depends on whether the dish has 2+ identifiable components (#114).\n\nSIMPLE (1 component): one sentence. **bold the dish**, mention any calorie-meaningful specifics.\n  Example: "**Two scrambled eggs**, cooked with butter."\n\nMULTI-COMPONENT (smoothie, salad, sandwich, bowl, plate): lead sentence + Components: list with per-component macros. Macros sum to the entry totals.\n  Example:\n    "**FlavCity chocolate protein powder shake** — 1 scoop mixed with 400 ml Silk Coconut Milk.\\n\\n**Components:**\\n- **FlavCity Chocolate Protein Powder** (1 scoop, 35 g) — 130 kcal · P25 C2 F2\\n- **Silk Coconut Milk** (400 ml) — 150 kcal · P2 C14 F9"',
+              // #122 — example MUST use real newlines (not the \\n\\n
+              // escape sequence we used before). The previous string
+              // taught the model to copy the literal `\n` chars into
+              // its JSON output, which then persisted as backslash + n
+              // and rendered as the literal text "\n" in markdown.
+              `Markdown description. SHAPE depends on whether the dish has 2+ identifiable components (#114).
+
+SIMPLE (1 component): one sentence. **bold the dish**, mention any calorie-meaningful specifics.
+  Example: "**Two scrambled eggs**, cooked with butter."
+
+MULTI-COMPONENT (smoothie, salad, sandwich, bowl, plate): lead sentence + Components: list with per-component macros. Macros sum to the entry totals.
+  Example:
+    "**FlavCity chocolate protein powder shake** — 1 scoop mixed with 400 ml Silk Coconut Milk.
+
+**Components:**
+- **FlavCity Chocolate Protein Powder** (1 scoop, 35 g) — 130 kcal · P25 C2 F2
+- **Silk Coconut Milk** (400 ml) — 150 kcal · P2 C14 F9"
+
+Use ACTUAL newline characters in your JSON output (not the literal characters backslash + n).`,
           },
           datetime: {
             type: 'string',
@@ -583,10 +602,16 @@ function normalizeArgs(
     fat_g: 'Fat_g',
     ai_confidence: 'AI_Confidence',
   }
+  // Fields the model authors as markdown — strip literal escape sequences
+  // before persistence (#122). Title is plain text but the AI sometimes
+  // sneaks `\n` into it (rare but seen) so it's covered too.
+  const MARKDOWN_FIELDS = new Set(['Title', 'Description'])
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(args)) {
     const key = map[k]
-    if (key && v !== undefined) out[key] = v
+    if (key && v !== undefined) {
+      out[key] = typeof v === 'string' && MARKDOWN_FIELDS.has(key) ? denormalizeEscapes(v) : v
+    }
   }
   // DateTime: always parse + emit UTC when present; only fall back to
   // clientNow when the caller asked us to default (save_food_entry).
@@ -1299,8 +1324,10 @@ export async function executeTool(
     if (name === 'log_devnote') {
       const devNoteTable = tableIds.devNotes()
       const fields: Record<string, unknown> = {
-        Title: String(args.title ?? '').slice(0, 200) || 'Untitled',
-        Description: String(args.description ?? ''),
+        // #122 — strip literal `\n` / `\t` escape sequences from
+        // markdown fields before persistence.
+        Title: denormalizeEscapes(String(args.title ?? '')).slice(0, 200) || 'Untitled',
+        Description: denormalizeEscapes(String(args.description ?? '')),
         Type: ['bug', 'feature', 'note'].includes(String(args.type)) ? args.type : 'note',
         Severity: ['low', 'medium', 'high'].includes(String(args.severity)) ? args.severity : 'medium',
         Status: 'open',
@@ -1360,8 +1387,12 @@ export async function executeTool(
         }
       }
       const fields: Record<string, unknown> = {
-        Title: pickString(args.title, seed.Title) || 'Untitled',
-        Description: pickString(args.description, seed.Description) ?? '',
+        // #122 — strip literal `\n` from markdown fields. Seed value
+        // (when cloning from a FoodEntry) is already normalised on
+        // its own write path, but we re-normalise defensively in
+        // case the seed predates the fix.
+        Title: denormalizeEscapes(pickString(args.title, seed.Title) || 'Untitled'),
+        Description: denormalizeEscapes(pickString(args.description, seed.Description) ?? ''),
         Calories: pickNumber(args.kcal, seed.Calories) ?? 0,
         Protein: pickNumber(args.p, seed.Protein) ?? 0,
         Carbs: pickNumber(args.c, seed.Carbs) ?? 0,
@@ -1402,8 +1433,9 @@ export async function executeTool(
       // the one doing the math now (devnote #55 spec change). When the
       // modifier is absent, every override is absent too and we fall back
       // to the saved-meal's values verbatim — pure as-is copy.
-      const title = pickString(args.title, meal.Title) ?? 'Untitled'
-      let description = pickString(args.description, meal.Description) ?? ''
+      // #122 — strip literal `\n` from markdown fields.
+      const title = denormalizeEscapes(pickString(args.title, meal.Title) ?? 'Untitled')
+      let description = denormalizeEscapes(pickString(args.description, meal.Description) ?? '')
       const kcal = pickNumber(args.calories, meal.Calories) ?? 0
       const p = pickNumber(args.protein_g, meal.Protein) ?? 0
       const c = pickNumber(args.carbs_g, meal.Carbs) ?? 0
