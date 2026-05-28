@@ -18,6 +18,12 @@ import {
 } from '../lib/deletion-queue'
 import { getComposerFocused, setComposerFocused, subscribeComposerFocus } from '../lib/composer-focus'
 import { reportError } from '../lib/errorReporter'
+import {
+  clearPersistedChatError,
+  loadPersistedChatError,
+  savePersistedChatError,
+  type QueuedChatMessage,
+} from '../lib/chat-error'
 import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
 import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
 import { seedCacheFromToolResult } from '../lib/diary-cache'
@@ -216,13 +222,34 @@ export function ChatPage() {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
     return window.matchMedia('(hover: hover) and (pointer: fine)').matches
   })
-  const [error, setError] = useState<string | null>(null)
+  /**
+   * Error + queue + paused all hydrate from sessionStorage on mount
+   * (devnote #118). Without this, a tab-switch away from Chat
+   * unmounts the page and resets the banner — Joe used to lose
+   * "AI failed: …" the moment he checked Diary. The persisted
+   * snapshot also restores the queue and the paused flag so the
+   * "Send next anyway" / "Cancel N queued" recovery buttons remain
+   * available.
+   *
+   * Read the snapshot exactly once via useState's lazy initializer
+   * so the read happens at mount and never re-runs on subsequent
+   * renders. The setter is unused — only the initial value matters
+   * here; live persistence updates flow through the sync useEffect
+   * below.
+   */
+  const [initialPersistedError] = useState(() => loadPersistedChatError())
+  const [error, setError] = useState<string | null>(
+    initialPersistedError?.message ?? null,
+  )
   /**
    * NocoDB devnote ID for the most-recently auto-reported error
    * (#79). Surfaced as a muted "(reported automatically · bug #N)"
    * line under the red banner. Cleared whenever `error` clears.
+   * Hydrated from persistence so the bug id survives tab-switch.
    */
-  const [reportedBugId, setReportedBugId] = useState<number | null>(null)
+  const [reportedBugId, setReportedBugId] = useState<number | null>(
+    initialPersistedError?.bugId ?? null,
+  )
   /**
    * setError wrapper that ALSO files an auto-bug to NocoDB so Joe
    * doesn't have to screenshot + manually report (#79). Passing null
@@ -243,17 +270,12 @@ export function ChatPage() {
    * instead of firing immediately. A drain effect below pops one item
    * at a time after the in-flight call finishes. Image attachments are
    * uploaded at queue time (not drain time) so the drain step is a
-   * single fast chat call per message.
+   * single fast chat call per message. Shape lives in lib/chat-error
+   * so persistence + restore use the same type.
    */
-  interface QueuedMessage {
-    id: string
-    content: ChatMessage['content']
-    attachments: NocoAttachmentMeta[]
-    /** Plain-text preview used in the queue chip — derived from content. */
-    preview: string
-    queuedAt: number
-  }
-  const [queue, setQueue] = useState<QueuedMessage[]>([])
+  const [queue, setQueue] = useState<QueuedChatMessage[]>(
+    initialPersistedError?.queue ?? [],
+  )
   /** True while a queue add is in progress (uploads in flight). */
   const [isQueuing, setIsQueuing] = useState(false)
   /**
@@ -261,7 +283,42 @@ export function ChatPage() {
    * next. The user picks "Send next anyway" or "Cancel queued". Lifted
    * out of the drain effect so the UI can reflect it.
    */
-  const [paused, setPaused] = useState(false)
+  const [paused, setPaused] = useState(initialPersistedError?.paused ?? false)
+
+  /**
+   * Persist (or clear) the error+queue+paused snapshot whenever any
+   * of the four inputs change (devnote #118). Single source of truth
+   * — no setError site needs to know about sessionStorage. When
+   * `error` is null we wipe the persisted record entirely so a
+   * remount starts clean (consistent with "successful send clears
+   * the banner").
+   */
+  useEffect(() => {
+    if (!error) {
+      clearPersistedChatError()
+      return
+    }
+    savePersistedChatError({
+      message: error,
+      bugId: reportedBugId,
+      paused,
+      queue,
+    })
+  }, [error, reportedBugId, paused, queue])
+
+  /**
+   * Manual dismiss for the red banner (devnote #118 — Joe's #4).
+   * Tapping × clears the error, the persisted snapshot, AND any
+   * queued/paused state. The recovery buttons inside the banner
+   * ("Send next anyway" / "Cancel N queued") are the dedicated paths
+   * for keeping the queue — pressing × is the "fresh start" exit,
+   * so we wipe everything that was tied to the failed send.
+   */
+  const dismissError = useCallback(() => {
+    setUiError(null)
+    setPaused(false)
+    setQueue([])
+  }, [setUiError])
   /** Mutex preventing the drain effect from double-firing while a
    *  drained chat call is mid-flight (React batches setPending so the
    *  effect can otherwise re-trigger before the pending=true commits). */
@@ -1193,7 +1250,25 @@ export function ChatPage() {
               role="alert"
               className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
             >
-              <div>{error}</div>
+              {/* × dismiss button (#118). The banner now persists across
+                  tab switches via sessionStorage, so Joe needs an
+                  explicit way to clear it once he's seen it. Pressing
+                  × ALSO wipes the queue + paused state since the
+                  recovery buttons inside this banner are the dedicated
+                  paths for those — × is "fresh start, drop everything
+                  from the failed turn." */}
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">{error}</div>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={dismissError}
+                  aria-label="Dismiss error"
+                  className="-mr-1 -mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rose-400 hover:bg-rose-900/40 hover:text-rose-200"
+                >
+                  ×
+                </button>
+              </div>
               {reportedBugId != null && (
                 // Passive log-entry indicator (#79). Muted italics so it
                 // doesn't compete with the error itself — the goal is
