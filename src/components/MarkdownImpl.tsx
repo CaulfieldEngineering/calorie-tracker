@@ -26,15 +26,23 @@ export default function MarkdownImpl({ text }: { text: string }) {
           h2: ({ children }) => <h3 className="my-1 text-base font-semibold">{children}</h3>,
           h3: ({ children }) => <h3 className="my-1 text-sm font-semibold">{children}</h3>,
           a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noreferrer" className="text-sky-400 underline">
+            // break-all so a 200-char auto-bug-reported URL wraps inside
+            // the bubble instead of pushing the bubble (and the whole
+            // chat scroll container) horizontally (#121).
+            <a href={href} target="_blank" rel="noreferrer" className="break-all text-sky-400 underline">
               {children}
             </a>
           ),
           code: ({ children }) => (
-            <code className="rounded bg-slate-700 px-1 py-0.5 text-[0.85em]">{children}</code>
+            // break-words for inline code so a long identifier or path
+            // doesn't push the bubble width (#121).
+            <code className="break-words rounded bg-slate-700 px-1 py-0.5 text-[0.85em]">{children}</code>
           ),
           pre: ({ children }) => (
-            <pre className="my-1 overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs">{children}</pre>
+            // max-w-full keeps a wide code block contained to the
+            // bubble; the existing overflow-x-auto then scrolls inside
+            // the pre rather than letting it push the parent (#121).
+            <pre className="my-1 max-w-full overflow-x-auto rounded-lg bg-slate-950 p-2 text-xs">{children}</pre>
           ),
           hr: () => <hr className="my-2 border-slate-700" />,
           blockquote: ({ children }) => (
@@ -42,7 +50,14 @@ export default function MarkdownImpl({ text }: { text: string }) {
               {children}
             </blockquote>
           ),
-          table: ({ children }) => <table className="my-1 border-collapse text-xs">{children}</table>,
+          table: ({ children }) => (
+            // Wrap the table in an overflow-x-auto + max-w-full container
+            // so a wide markdown table scrolls internally instead of
+            // pushing the bubble's width (#121).
+            <div className="my-1 max-w-full overflow-x-auto">
+              <table className="border-collapse text-xs">{children}</table>
+            </div>
+          ),
           th: ({ children }) => (
             <th className="border border-slate-700 px-2 py-1 text-left">{children}</th>
           ),
