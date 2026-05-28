@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { callOpenRouter, type ORMessage } from './_lib/openrouter.js'
+import { callOpenRouter, callOpenRouterStream, type ORMessage } from './_lib/openrouter.js'
 import {
   createRecord,
   getServerCircuitState,
@@ -1340,36 +1340,71 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        // #111 — silent between AI iterations. The previous tool's
-        // label lingers briefly until the next tool phase fires;
-        // emitting a "Thinking…" / "Working out next step" plumbing
-        // label here was conflating real AI actions with internal
-        // flow. The client's default fallback handles the no-tool
-        // state.
-        const result = await callOpenRouter({
+        // #113 Phase 3 — token streaming. Each round opens a stream
+        // from OpenRouter; content deltas emit as `event: token` SSE
+        // events so the client renders them progressively. Tool-call
+        // deltas accumulate by index and we reconstruct the
+        // tool_calls array when the stream ends.
+        const stream = await callOpenRouterStream({
           model,
           messages: conversation,
           tools: TOOLS,
           temperature: 0.3,
         })
-        const choice = result.choices[0]
-        if (!choice) {
-          modelError = 'OpenRouter returned no choices'
+        // Signal to the client that a fresh assistant message is
+        // starting — round 0 wipes any prior in-progress buffer,
+        // round 1+ starts a new bubble after the tool result above.
+        emit('assistant_start', { round })
+        let assistantContent = ''
+        let finishReason: string | null = null
+        const toolCallsByIdx = new Map<
+          number,
+          { id: string; type: 'function'; function: { name: string; arguments: string } }
+        >()
+        try {
+          for await (const chunk of stream) {
+            const c = chunk.choices?.[0]
+            if (!c) continue
+            const d = c.delta
+            if (d?.content) {
+              assistantContent += d.content
+              emit('token', { text: d.content })
+            }
+            if (d?.tool_calls) {
+              for (const tc of d.tool_calls) {
+                const idx = tc.index
+                let acc = toolCallsByIdx.get(idx)
+                if (!acc) {
+                  acc = { id: '', type: 'function', function: { name: '', arguments: '' } }
+                  toolCallsByIdx.set(idx, acc)
+                }
+                if (tc.id) acc.id = tc.id
+                if (tc.function?.name) acc.function.name = tc.function.name
+                if (tc.function?.arguments) acc.function.arguments += tc.function.arguments
+              }
+            }
+            if (c.finish_reason) finishReason = c.finish_reason
+          }
+        } catch (streamErr) {
+          modelError = streamErr instanceof Error ? streamErr.message : String(streamErr)
           break
         }
-
+        const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
+          (t) => t.id && t.function.name,
+        )
         const assistantMsg: ORMessage = {
           role: 'assistant',
-          content: choice.message.content ?? null,
-          ...(choice.message.tool_calls?.length
-            ? { tool_calls: choice.message.tool_calls }
+          content: assistantContent || null,
+          ...(reconstructedToolCalls.length
+            ? { tool_calls: reconstructedToolCalls }
             : {}),
         }
         conversation.push(assistantMsg)
         newMessages.push(assistantMsg)
+        emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
         await persistInline(assistantMsg)
 
-        if (!choice.message.tool_calls?.length) break
+        if (finishReason === 'stop' || reconstructedToolCalls.length === 0) break
 
         for (const tc of choice.message.tool_calls) {
           // Per-tool narration phase (#103). Reuses the same display-
