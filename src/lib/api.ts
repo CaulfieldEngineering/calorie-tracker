@@ -477,7 +477,7 @@ export async function listEntries(
   if (params.from) search.set('from', params.from)
   if (params.to) search.set('to', params.to)
   const json = await request<{ list?: FoodEntry[] }>(
-    `/api/nocodb/entries?${search}`,
+    `/api/entries?${search}`,
     opts.signal ? { signal: opts.signal } : {},
     'listEntries',
   )
@@ -486,7 +486,7 @@ export async function listEntries(
 
 export async function createEntry(entry: Omit<FoodEntry, 'Id'>): Promise<FoodEntry> {
   return request<FoodEntry>(
-    '/api/nocodb/entries',
+    '/api/entries',
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -498,7 +498,7 @@ export async function createEntry(entry: Omit<FoodEntry, 'Id'>): Promise<FoodEnt
 
 export async function updateEntry(id: number, patch: Partial<FoodEntry>): Promise<FoodEntry> {
   return request<FoodEntry>(
-    `/api/nocodb/entries/${id}`,
+    `/api/entries/${id}`,
     {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -509,7 +509,7 @@ export async function updateEntry(id: number, patch: Partial<FoodEntry>): Promis
 }
 
 export async function deleteEntry(id: number): Promise<void> {
-  await request<void>(`/api/nocodb/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
+  await request<void>(`/api/entries/${id}`, { method: 'DELETE' }, 'deleteEntry')
 }
 
 /**
