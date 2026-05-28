@@ -18,7 +18,7 @@ export const TOOLS = [
     function: {
       name: 'save_food_entry',
       description:
-        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this. ALWAYS include at least one citation backing the estimate. SERVER GUARDRAIL (devnote #88): the server REJECTS this call if the title does not have meaningful token overlap with the user\'s MOST RECENT message text. Only log items the user explicitly named in their current message. Items from earlier turns are NOT allowed unless the user said "log all those" or similar.',
+        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this.\n\nMANDATORY (#114): every call MUST include at least one entry in the `citations` array. NO EXCEPTIONS — a call without citations is rejected.\n\nMULTI-COMPONENT meals (smoothie, salad, sandwich, bowl): the `description` MUST itemize each component with its own macros in the format documented in BASE_SYSTEM (Components: bulleted list, **Name** (portion) — kcal · PX CY FZ). Component macros sum to the entry totals within ±5 kcal / ±1g per macro. Simple single-item entries (banana, plain coffee) skip itemization.\n\nSERVER GUARDRAIL (devnote #88): the server REJECTS this call if the title does not have meaningful token overlap with the user\'s MOST RECENT message text. Only log items the user explicitly named in their current message. Items from earlier turns are NOT allowed unless the user said "log all those" or similar.',
       parameters: {
         type: 'object',
         properties: {
@@ -30,7 +30,7 @@ export const TOOLS = [
           description: {
             type: 'string',
             description:
-              'Light markdown for readability — NOT bloat. Lead with a sentence that bolds the dish name; bold key proportions or specifics that carry calorie-meaningful info. For multi-component meals, use a short bulleted list. Simple entries stay one sentence. Examples:\n  • "**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~3 tbsp** blue-cheese dressing."\n  • "**Two scrambled eggs**, cooked with butter."\n  • "**Uber Eats chicken burrito** *(Burrito de Pollo)* — regular size:\\n- white rice + black beans\\n- chicken (~5 oz)\\n- cheese, sour cream, mild salsa\\n- flour tortilla"',
+              'Markdown description. SHAPE depends on whether the dish has 2+ identifiable components (#114).\n\nSIMPLE (1 component): one sentence. **bold the dish**, mention any calorie-meaningful specifics.\n  Example: "**Two scrambled eggs**, cooked with butter."\n\nMULTI-COMPONENT (smoothie, salad, sandwich, bowl, plate): lead sentence + Components: list with per-component macros. Macros sum to the entry totals.\n  Example:\n    "**FlavCity chocolate protein powder shake** — 1 scoop mixed with 400 ml Silk Coconut Milk.\\n\\n**Components:**\\n- **FlavCity Chocolate Protein Powder** (1 scoop, 35 g) — 130 kcal · P25 C2 F2\\n- **Silk Coconut Milk** (400 ml) — 150 kcal · P2 C14 F9"',
           },
           datetime: {
             type: 'string',
@@ -50,7 +50,7 @@ export const TOOLS = [
           citations: {
             type: 'array',
             description:
-              'Sources backing the calorie/macro estimate, ordered by quality. Tier 1 (photographed nutrition label) is highest, tier 6 (AI training knowledge alone) is lowest. ALWAYS include at least one. If only tier 6 is available, set ai_confidence to "low".',
+              'MANDATORY (#114) — at least one citation per call. NO EXCEPTIONS. Sources backing the calorie/macro estimate, ordered by quality. Tier 1 (photographed nutrition label) is highest, tier 6 (AI training knowledge alone) is lowest. If only tier 6 is available, set ai_confidence to "low" AND still include a citation entry with title "AI training knowledge" and tier 6.',
             items: {
               type: 'object',
               properties: {
@@ -80,7 +80,7 @@ export const TOOLS = [
     function: {
       name: 'save_food_entries',
       description:
-        'Log MULTIPLE food/drink entries in a single tool call. ONLY use when the user\'s MOST RECENT message names 2+ items co-mentioned in that one message (e.g., "I had a burger and fries"). NEVER use to bundle items from earlier conversation turns — that is the failure mode that produced phantom entries (devnotes #84/#88). SERVER GUARDRAIL: if MORE than 1 of the proposed entries doesn\'t have token overlap with the user\'s current message text, the WHOLE batch is REJECTED. Server writes the (valid) entries serially with a short delay between each so a batch of 4-5 lands cleanly. Each item in `entries` follows the same shape as save_food_entry\'s parameters.',
+        'Log MULTIPLE food/drink entries in a single tool call. ONLY use when the user\'s MOST RECENT message names 2+ items co-mentioned in that one message (e.g., "I had a burger and fries"). NEVER use to bundle items from earlier conversation turns — that is the failure mode that produced phantom entries (devnotes #84/#88).\n\nMANDATORY (#114) per entry: at least one `citations` entry AND component-itemized `description` for any multi-component dish. Same rules as save_food_entry, applied per entry.\n\nSERVER GUARDRAIL: if MORE than 1 of the proposed entries doesn\'t have token overlap with the user\'s current message text, the WHOLE batch is REJECTED. Server writes the (valid) entries serially with a short delay between each so a batch of 4-5 lands cleanly.',
       parameters: {
         type: 'object',
         properties: {
@@ -133,7 +133,7 @@ export const TOOLS = [
     function: {
       name: 'update_food_entry',
       description:
-        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change. SERVER GUARDRAIL (devnote #88): if the user is RENAMING the title, the new title must have token overlap with their current message — the same scope rule as save_food_entry applies. For TWO OR MORE updates in one user message ("move these to yesterday", "change all of these to lunch"), prefer update_food_entries.',
+        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change.\n\n#114: if you change Calories / Protein_g / Carbs_g / Fat_g, you MUST include fresh `citations` backing the new values. If you change `description` for a multi-component dish, follow the Components: itemization shape from BASE_SYSTEM.\n\nSERVER GUARDRAIL (devnote #88): if you are RENAMING the title, the new title must have token overlap with the user\'s current message — the same scope rule as save_food_entry applies. For TWO OR MORE updates in one user message ("move these to yesterday", "change all of these to lunch"), prefer update_food_entries.',
       parameters: {
         type: 'object',
         properties: {
@@ -147,6 +147,11 @@ export const TOOLS = [
           carbs_g: { type: 'number' },
           fat_g: { type: 'number' },
           ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+          citations: {
+            type: 'array',
+            description:
+              'REQUIRED when changing any macro field (#114). Same shape as save_food_entry.citations. Omit only on pure meal/time/title-rename updates that leave macros untouched.',
+          },
         },
         required: ['entry_id'],
       },
@@ -157,7 +162,7 @@ export const TOOLS = [
     function: {
       name: 'update_food_entries',
       description:
-        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change. Server writes them sequentially with a short pacing delay so NocoDB\'s rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied. SERVER GUARDRAIL (devnote #88): if you\'re renaming titles, the same current-message-only rule applies as save_food_entries — invented titles from prior turns will be REJECTED.',
+        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change.\n\n#114: if you change Calories / Protein_g / Carbs_g / Fat_g on an item, you MUST include fresh `citations` on that item. Description changes on multi-component dishes must use the Components: itemization shape from BASE_SYSTEM.\n\nServer writes them sequentially with a short pacing delay so the rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied. SERVER GUARDRAIL (devnote #88): if you\'re renaming titles, the same current-message-only rule applies as save_food_entries — invented titles from prior turns will be REJECTED.',
       parameters: {
         type: 'object',
         properties: {
@@ -177,6 +182,10 @@ export const TOOLS = [
                 carbs_g: { type: 'number' },
                 fat_g: { type: 'number' },
                 ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
+                citations: {
+                  type: 'array',
+                  description: 'REQUIRED when this item changes any macro field (#114). Same shape as save_food_entry.citations.',
+                },
               },
               required: ['entry_id'],
             },
