@@ -2,7 +2,7 @@
 
 Status: **planned, not started.** Roadmap doc only — no code yet.
 
-Filed: 2026-05-28. Devnote: #119 (Type=feature, Severity=medium, Status=open). Supersedes legacy devnotes #1 (iOS wrapper) and #2 (Apple Health).
+Filed: 2026-05-28. Rescoped 2026-05-28 (sideload-only — see "Distribution" below). Devnote: #119 (Type=feature, Severity=medium, Status=open). Supersedes legacy devnotes #1 (iOS wrapper) and #2 (Apple Health).
 
 ---
 
@@ -56,21 +56,48 @@ Plugin: [`@capacitor-community/health-kit`](https://github.com/capacitor-communi
 
 Write trigger: every `save_food_entry` / `save_food_entries` server response causes the iOS client to write the corresponding HealthKit sample(s). Idempotent — HealthKit's own dedupe on (source, timestamp, value) handles re-writes if the client retries.
 
+## Distribution: sideload only (rescoped 2026-05-28)
+
+**Original plan was App Store submission. Joe changed the scope to sideload-only** — no App Store, no Apple review, no public listing, no privacy-policy URL. Builds get signed with Joe's developer cert and installed directly onto registered devices.
+
+This matters because:
+- Apple HealthKit review (typically 3-5 days extra scrutiny) is no longer on the critical path.
+- No privacy-policy URL needed — App Store requires one for HealthKit-using apps; sideload doesn't.
+- App icon / launch screen polish can wait — there's no review screenshot or marketing copy to prepare.
+- App Store Connect setup is skipped entirely.
+
+Three sideload options, in increasing order of convenience for getting builds to Joe's wife later:
+
+1. **Developer-signed install via Xcode/Apple Configurator** — Joe builds on a Mac, plugs in the iPhone over USB, hits run. Signed with his Apple Dev cert; profile lasts 1 year (paid account benefit). Works today, but each install requires physical connection. Good for Joe; awkward for his wife.
+2. **Ad-hoc distribution** — register each tester device's UDID with the developer profile, build a signed `.ipa`, distribute via direct link / Diawi / similar. Up to 100 devices per provisioning profile. No Apple review, no Mac connection per install.
+3. **TestFlight Internal Testing** — OTA distribution to up to 100 internal testers. Builds expire after 90 days; light review (typically <24h) the first time per build pipeline change. Good middle ground if Joe wants his wife to get OTA updates without physical install.
+
+Recommend starting with option 1 for Joe's own dogfooding, then graduate to option 3 if his wife joins testing.
+
 ## Prerequisites Joe owns
 
 | Item | Status |
 |---|---|
-| Apple Developer Program membership ($99/year) | Active |
-| App Store Connect access | Active (same account) |
-| App ID / bundle identifier (e.g. `com.caulfieldengineering.calorietracker`) | Reserve when implementing |
-| Distribution certificate + provisioning profile | Created at submit time |
-| Privacy policy URL (App Store requirement once HealthKit is involved) | Needs writing — short and specific |
+| Apple Developer Program membership ($99/year) | **Confirmed active** — no signup needed when we start |
+| App ID / bundle identifier (e.g. `com.caulfieldengineering.calorietracker`) | Reserve at start |
+| iOS device(s) registered to the developer account | Joe's iPhone — add at start |
+| Development / ad-hoc distribution provisioning profile | Created at start; covers sideload |
 | Mac for Xcode build, OR Codemagic / Bitrise / GitHub Actions macOS runner for cloud build | TBD — see Build pipeline |
 
-User prefers minimal direct iOS-dev exposure per `memory/user_profile.md`. Codemagic gives Joe a Mac in the cloud for builds + signing — pay-per-build, no Xcode learning curve required for normal release work. Initial setup (entitlements, capabilities) is a one-time cost.
+Joe prefers minimal direct iOS-dev exposure per `memory/user_profile.md`. If Joe doesn't already have a Mac handy: Codemagic gives him one in the cloud for builds + signing — pay-per-build, no Xcode learning curve required for normal release work. Sideload-only means cert + profile management is the only iOS-specific setup; the build itself is `vite build` + `npx cap sync ios` + `xcodebuild`.
 
 ## Build pipeline
 
+Two paths depending on whether Joe wants a Mac or not.
+
+**Local (Mac available):**
+```text
+git pull main → npm run build → npx cap copy ios → xcodebuild → install
+```
+
+The Xcode "Devices and Simulators" window can install signed builds onto connected iPhones in a few clicks.
+
+**Cloud (Codemagic, no Mac):**
 ```text
 git push main
   ↓
@@ -83,18 +110,19 @@ Codemagic:
   - vite build               (same as web)
   - npx cap copy ios         (push web build into iOS shell)
   - xcodebuild + sign        (using stored cert + profile)
-  - upload to TestFlight
+  - emit signed .ipa
   ↓
-TestFlight push to Joe's phone
+Joe downloads + installs via Apple Configurator (or distributes
+ad-hoc / TestFlight if he wants OTA)
 ```
 
-Codemagic free tier: 500 minutes/month — enough for ~30-50 builds, comfortably more than the field-test cadence.
+Codemagic free tier: 500 minutes/month — enough for ~30-50 builds, comfortably more than the dogfood cadence.
 
 ## Implementation outline
 
-Roughly 1-2 weeks effort. Phases are sequential.
+Roughly **3-5 days effort** for sideload-only delivery (revised down from the original 1-2 weeks, which included App Store submission + Apple review). Phases are sequential.
 
-### Phase 1 — Capacitor shell (2-3 days)
+### Phase 1 — Capacitor shell (1-2 days)
 
 ```bash
 npm install @capacitor/core @capacitor/cli @capacitor/ios
@@ -106,7 +134,7 @@ npx cap open ios
 ```
 
 Then in Xcode:
-- App icon (1024×1024 master, auto-generates the rest)
+- App icon (1024×1024 master, auto-generates the rest) — minimum viable; can polish later since there's no review
 - Launch screen storyboard (or static image)
 - Set deployment target to iOS 16 (covers ~95% of installs; HealthKit APIs we want are all pre-16)
 
@@ -143,12 +171,14 @@ Apple exercise minutes: 22
 
 The AI can reference this in chat: "You've eaten 1,420 today and burned 412 active + ~1,650 BMR; you're at a ~600 kcal deficit."
 
-### Phase 4 — TestFlight + App Store submission (2-3 days)
+### Phase 4 — Sideload install (half a day)
 
-- TestFlight beta upload (Joe + wife as internal testers)
-- Submit for App Store review
-- Privacy policy URL (short — explain that food data is stored in Joe's Supabase, HealthKit data stays on device, no third-party analytics)
-- Apple review takes 1-3 days; HealthKit-using apps get extra scrutiny but the use case is textbook
+- Plug iPhone into the build Mac (or use Apple Configurator 2 with a `.ipa` from Codemagic).
+- Trust Joe's developer cert on the device once (Settings → General → VPN & Device Management).
+- Install the build; verify HealthKit permission sheet fires on first toggle in Settings.
+- Re-install on every build for now. Builds signed by a paid Apple Developer account last a full year on-device (the 7-day expiry is a free-account limitation that doesn't apply here).
+
+If Joe later wants OTA distribution to his wife, graduate Phase 4 to **TestFlight Internal Testing**: upload the same build to App Store Connect's TestFlight tab, add her email as an internal tester, she installs via the TestFlight app. Lightweight Apple review (typically <24h) the first build only; subsequent builds in the same testing group ship without review.
 
 ## What this devnote does NOT cover
 
@@ -160,10 +190,11 @@ The AI can reference this in chat: "You've eaten 1,420 today and burned 412 acti
 
 ## Risks / open questions
 
-- **App Store review with HealthKit**: Apple wants a "clear and obvious" health benefit and a working privacy policy. Calorie tracking with HealthKit write is exactly the textbook case so this should sail through, but allow 3-5 days buffer the first time.
 - **PWA → Capacitor URL handling**: existing PWA service worker, `manifest.webmanifest`, etc. work inside Capacitor unchanged, but make sure the deep-link routing doesn't conflict with native scheme handling.
 - **HealthKit on simulator is limited** — most useful testing requires a real device.
-- **Two distribution channels**: web users (Vercel) still get every build; iOS users only get App Store releases. Use feature flags for anything that's iOS-only so the web build doesn't break.
+- **Two distribution channels**: web users (Vercel) still get every build automatically; iOS users only get builds when Joe explicitly sideloads. Avoid drift by using feature flags for anything that's iOS-only so the web build doesn't break, and pushing iOS sideloads at the same cadence as web ships.
+- **Sideload re-install friction**: paid Dev account avoids the 7-day re-sign trap, but the wife (if added later) would need her UDID added to the provisioning profile OR a TestFlight invite. Plan for TestFlight if she joins.
+- **No App Store ≠ no privacy hygiene**: even without a public privacy policy, the in-app Settings panel should still surface what HealthKit data we read and write — Joe should be able to see "this app is reading my body weight" without digging into iOS Settings.
 
 ## Cross-references
 
