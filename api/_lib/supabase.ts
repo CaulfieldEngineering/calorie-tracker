@@ -101,10 +101,12 @@ function parseRetryAfter(res: Response): number {
   return Math.min(seconds * 1000, 30_000)
 }
 
-// ─── Rate limiter (preserved shape, raised limit) ────────────────────
-// Supabase free tier has much higher limits than NocoDB free's 5/s.
-// We keep the limiter for burst defense but raise the ceiling to 50/s.
-const RL_LIMIT = 50
+// ─── Rate limiter (preserved shape, raised again #113) ──────────────
+// Supabase free tier handles 500+ rps. We keep the limiter as
+// defense-in-depth against runaway loops but raise the ceiling
+// generously: at 100 rps a stuck loop is bounded but normal usage
+// never touches the limiter.
+const RL_LIMIT = 100
 const RL_WINDOW_MS = 1000
 const rlTimestamps: number[] = []
 let rlChain: Promise<void> = Promise.resolve()
