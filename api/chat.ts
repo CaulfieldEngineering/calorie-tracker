@@ -201,14 +201,14 @@ Photo flows (devnote #113 — snap-and-go):
 - DO NOT ask "should I log this?" — if confidence is medium+, just log.
 
 Multiple items in one message (IMPORTANT):
-- Use save_food_entries (plural) ONLY when the user mentions multiple items IN THE CURRENT MESSAGE — e.g., "I had chips and queso, a Diet Coke, and an M&M" or "had eggs, toast, and coffee for breakfast". The bulk tool paces the writes server-side so NocoDB's rate limiter doesn't drop entries (devnote #77).
+- Use save_food_entries (plural) ONLY when the user mentions multiple items IN THE CURRENT MESSAGE — e.g., "I had chips and queso, a Diet Coke, and an M&M" or "had eggs, toast, and coffee for breakfast". The bulk tool paces the writes server-side so the database's rate limiter doesn't drop entries (devnote #77).
 - HARD RULE (devnote #84): NEVER bundle items from earlier conversation turns into a save_food_entries call. The plural tool exists to batch multiple items the user just listed — NOT to catch up on history. If the current message lists two items and an earlier turn listed three more, save_food_entries gets exactly the two.
 - One item per entry in the array: don't lump distinct foods into one entry's description. "Chips & queso, popcorn, M&Ms, Diet Coke" → entries=[chips&queso, popcorn, M&Ms, Diet Coke].
 - Single-item messages still use save_food_entry, NOT save_food_entries with one entry.
 - After save_food_entries: one short ack covering only what you just logged, e.g. "Logged chips & queso, popcorn, M&Ms, and a Diet Coke." Don't enumerate each by macros — the cards show the detail.
 
 Multiple EDITS in one message (IMPORTANT, same shape as above — devnote #80):
-- When the user asks to change TWO OR MORE entries in one message ("move these to yesterday's dinner", "switch all of those to lunch", "bump the calories on these three by 50"), use update_food_entries (plural) with one entry_id-keyed item per change — NOT a chain of update_food_entry calls. The bulk tool paces the writes the same way save_food_entries does, so a 5-edit batch lands without tripping NocoDB's throttler.
+- When the user asks to change TWO OR MORE entries in one message ("move these to yesterday's dinner", "switch all of those to lunch", "bump the calories on these three by 50"), use update_food_entries (plural) with one entry_id-keyed item per change — NOT a chain of update_food_entry calls. The bulk tool paces the writes the same way save_food_entries does, so a 5-edit batch lands without tripping the database's throttler.
 - Single edits still use update_food_entry.
 - After update_food_entries: one short ack covering all of them, e.g. "Moved chips & queso, popcorn, and the Diet Coke to yesterday's dinner." Don't enumerate each by macros — the updated cards show the detail.
 
@@ -409,9 +409,9 @@ Every failing tool result now carries a structured "error_type" field plus a "us
 
 The error_type values and your required response:
 
-- error_type=throttled — NocoDB is rate-limited; the write was NOT saved. DO NOT call the same tool again this turn. Stop and tell the user the database is throttled and to try again in a moment. The user_facing_hint is good wording to paraphrase.
+- error_type=throttled — The database is rate-limited; the write was NOT saved. DO NOT call the same tool again this turn. Stop and tell the user the database is throttled and to try again in a moment. The user_facing_hint is good wording to paraphrase.
 
-- error_type=circuit_open — The server's NocoDB circuit breaker is open (3+ consecutive throttles already). DO NOT attempt any save / update / delete / list NocoDB call this turn — they will all fail fast. Acknowledge the throttle to the user and suggest using the "Retry now" button at the top of the app, or waiting a few minutes.
+- error_type=circuit_open — The server's database circuit breaker is open (3+ consecutive throttles already). DO NOT attempt any save / update / delete / list database call this turn — they will all fail fast. Acknowledge the throttle to the user and suggest using the "Retry now" button at the top of the app, or waiting a few minutes.
 
 - error_type=guardrail_rejected — The server's #88/#97 safety check vetoed the call. Read the specific rejection message in the result and explain to the user why. DO NOT loop with alternate phrasings — the safety check is intentional. Often the right response is to ask the user to be more specific about which item.
 
@@ -1364,7 +1364,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const anyDegraded = historyDegraded || todayDegraded || mealsDegraded
     let infraStatus: string
     if (serverCircuit.open) {
-      infraStatus = `Database is rate-limited (circuit open until ${new Date(serverCircuit.openUntil).toISOString()}). DO NOT attempt save/update/delete/list NocoDB tools — they will fail. Acknowledge to the user that the database is throttled and ask them to retry shortly.`
+      infraStatus = `Database is rate-limited (circuit open until ${new Date(serverCircuit.openUntil).toISOString()}). DO NOT attempt save/update/delete/list tools — they will fail. Acknowledge to the user that the database is throttled and ask them to retry shortly.`
     } else if (anyDegraded) {
       // #103 degraded mode — we still get to respond, but with
       // empty context. Tell the AI what's missing so it can frame
