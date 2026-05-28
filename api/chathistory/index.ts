@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { listAllRecords, tableIds } from '../_lib/nocodb.js'
+import { listAllRecords, tableIds } from '../_lib/supabase.js'
 
 /** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
 export const config = { maxDuration: 30 }

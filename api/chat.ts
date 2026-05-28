@@ -8,7 +8,7 @@ import {
   tableIds,
   uploadDataUrl,
   type NocoAttachmentMeta,
-} from './_lib/nocodb.js'
+} from './_lib/supabase.js'
 import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
 

@@ -6,7 +6,7 @@ import {
   tableIds,
   updateRecord,
   type NocoAttachmentMeta,
-} from './nocodb.js'
+} from './supabase.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
