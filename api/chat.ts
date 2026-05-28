@@ -51,7 +51,8 @@ Only call tools when the user's intent CLEARLY requires action:
   - "log X" / "I had X" / "save X as a meal" / "add X" → save_food_entry or save_meal
   - "what did I eat today" / "show my diary" / "how am I doing on macros" → list_entries (ONLY if today's-entries context is missing from this prompt — otherwise answer from context)
   - "delete X" / "remove X" / "get rid of X" → delete_food_entry
-  - "find / search / look up X meal" → list_saved_meals
+  - "find / search / look up X meal" (saved meal) → list_saved_meals
+  - You need authoritative nutrition data you don't have (restaurant menu item, packaged-food brand label, "look it up") → web_search FIRST, then save_food_entry citing the URL
   - Photo + meal type → save_food_entry from photo
 
 DEFAULT TO NOT CALLING IT. The user can ask for what they need. A useless tool call wastes 5-30 seconds and risks a timeout that breaks the whole turn.
@@ -223,6 +224,29 @@ Citation rules:
 - Don't invent URLs. If you don't recall a specific URL, omit the url field — title alone is fine.
 - The Citations column is structured (JSON array); the citations array on the tool call goes there directly. DO NOT also write a "Sources:" markdown block in the Description — that duplicates.
 - Never mention citations conversationally in chat ("Sources: ..."). The UI surfaces them.
+
+### WEB SEARCH (devnote #116) ###
+
+You have a web_search tool backed by Tavily. Use it for AUTHORITATIVE NUTRITION DATA you don't have in training. The intent is to ground macro estimates in current real sources — not as a general search engine.
+
+USE web_search when:
+- A restaurant menu item the user names isn't a chain you know well (regional spots, new/seasonal items, "the new burger").
+- A packaged-food brand the user names isn't a household name (FlavCity, Tru Fru, niche supplements, regional snacks).
+- The user explicitly says "look it up" / "search for" / "find the nutrition info for".
+- You'd otherwise have to estimate from "general knowledge of similar items" and confidence would be low.
+
+DO NOT use web_search for:
+- USDA basics (raw eggs, plain rice, banana) — training knowledge is fine, tier-4 USDA citation.
+- Common chain items you know well (a McDonald's Big Mac, a Chipotle bowl basic) — training is fine, tier-3 brand citation.
+- Multiple searches for the same query in one turn — one search is enough. If the first didn't find it, tell the user.
+- Image identification — you can SEE the photo; search isn't a vision tool.
+
+How to use the result:
+- web_search returns up to 5 results with title/url/content snippet plus an optional answer summary. Read them, extract the macros (or component macros), and proceed to save_food_entry.
+- ALWAYS include the URL(s) you used as citation entries — tier 3 (brand site) or tier 5 (database like Cronometer / verywellfit) per the SOURCES section above. The whole point of the search was to get a real source.
+- If web_search returns no usable nutrition data (results don't include macros), tell the user "I couldn't find authoritative numbers — here's my best estimate from training" and save with ai_confidence: low and a tier-6 citation.
+
+If web_search returns an error_type='not_found' with "TAVILY_API_KEY missing", web search isn't configured. Estimate from training and tell the user search isn't set up.
 
 Modifying past entries:
 - Today's entries are listed below. Use entry_id to identify rows when calling update_food_entry, delete_food_entry, or delete_food_entries.
@@ -900,6 +924,36 @@ export function isCasualUserMessage(msg: { text: string; hasImages: boolean }): 
  * intentionally identical so the user sees the same wording across
  * historic tool cards and live narration.
  */
+/**
+ * Translate JS-shaped error messages to a friendly chat-bubble
+ * sentence (devnote #116). The raw `choice is not defined` and
+ * similar developer-language errors used to leak verbatim into
+ * the user's chat ("AI Failed: choice is not defined"). They
+ * look like bugs to a user because they ARE bugs — but we still
+ * want a recoverable UX while we fix them.
+ *
+ * Patterns covered:
+ *   - "X is not defined" (ReferenceError)
+ *   - "Cannot read properties of undefined" / "of null"
+ *   - "X is not a function" (TypeError on wrong call)
+ *   - "Unexpected token" / "Invalid JSON" (SyntaxError)
+ *
+ * Anything else passes through with a trailing period if missing
+ * — those are legitimate AI / OpenRouter error messages that the
+ * user can act on (e.g., "OpenRouter 503").
+ */
+export function friendlyifyModelError(raw: string): string {
+  const looksLikeJsError =
+    /\bis not defined\b|cannot read propert(y|ies)|is not a function\b|unexpected token|invalid json|undefined is not/i.test(
+      raw,
+    )
+  if (looksLikeJsError) {
+    console.warn(`[chat] sanitised JS error from user-facing message: ${raw}`)
+    return 'the AI service returned an unexpected response.'
+  }
+  return raw.endsWith('.') || raw.endsWith('!') ? raw : `${raw}.`
+}
+
 function toolPhaseLabel(toolName: string, rawArgs: string): string {
   let args: Record<string, unknown> = {}
   try {
@@ -942,6 +996,10 @@ function toolPhaseLabel(toolName: string, rawArgs: string): string {
       return 'Looking up older entries…'
     case 'log_devnote':
       return `Logging dev note: ${s(args.title, 'note')}…`
+    case 'web_search': {
+      const q = s(args.query, '')
+      return q ? `Searching the web for "${q}"…` : 'Searching the web…'
+    }
     case 'list_saved_meals':
       return s(args.query, '')
         ? `Searching saved meals: "${args.query as string}"…`
@@ -1451,7 +1509,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         if (finishReason === 'stop' || reconstructedToolCalls.length === 0) break
 
-        for (const tc of choice.message.tool_calls) {
+        // #116: was `choice.message.tool_calls` — that variable
+        // was a leftover from the pre-streaming code path and
+        // crashed at runtime ("choice is not defined") whenever
+        // the model returned tool calls. Iterate the
+        // reconstructed list we built above from the SSE
+        // accumulation.
+        for (const tc of reconstructedToolCalls) {
           // Per-tool narration phase (#103). Reuses the same display-
           // name mapping the client-side live-status used in #96.
           phase(toolPhaseLabel(tc.function.name, tc.function.arguments))
@@ -1563,8 +1627,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       tail.content.trim().length > 0 &&
       !(tail.tool_calls && tail.tool_calls.length > 0)
     if (!tailIsAssistantText) {
+      // #116 — never leak raw JS errors ("X is not defined",
+      // "Cannot read properties of undefined", etc.) into the
+      // user-facing fallback. Those should look like a bug, not
+      // a chat message. Use the friendly sanitiser below and
+      // log the raw error for triage.
       const fallbackContent = modelError
-        ? `Something went wrong on my end — ${modelError}. Your message is saved; try again in a moment.`
+        ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
         : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
       const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
       conversation.push(fallback)
@@ -1585,10 +1654,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? 'Hit a rate limit — please try again in a moment.'
         : persistErrors.join('; ')
       : undefined
-    const friendlyModelError =
-      modelError && /429|throttler|too many requests/i.test(modelError)
+    const friendlyModelError = modelError
+      ? /429|throttler|too many requests/i.test(modelError)
         ? 'Hit a rate limit — please try again in a moment.'
-        : modelError
+        : friendlyifyModelError(modelError)
+      : modelError
 
     emit('final', {
       newMessages,
@@ -1599,10 +1669,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     endStream()
   } catch (err) {
     const rawMessage = err instanceof Error ? err.message : String(err)
-    // Same friendly remap for the catch-all error path (#99).
+    // Same friendly remap for the catch-all error path (#99 +
+    // #116). Throttle gets one message; raw JS errors get a
+    // different one; everything else passes through.
     const message = /429|throttler|too many requests/i.test(rawMessage)
       ? 'Hit a rate limit — please try again in a moment.'
-      : rawMessage
+      : friendlyifyModelError(rawMessage)
     // The stream is already open at this point — emit an error event
     // and end the stream. Any client that's still reading will see
     // the error and surface it. Don't try to switch back to a JSON

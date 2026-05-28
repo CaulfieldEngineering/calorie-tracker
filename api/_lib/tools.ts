@@ -8,6 +8,7 @@ import {
   type NocoAttachmentMeta,
 } from './supabase.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
+import { isWebSearchConfigured, tavilySearch, type TavilySearchResponse } from './web-search.js'
 
 const MEAL_VALUES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink'] as const
 const CONFIDENCE_VALUES = ['low', 'medium', 'high'] as const
@@ -389,6 +390,29 @@ export const TOOLS = [
       },
     },
   },
+  // ───── web_search (devnote #116) ──────────────────────────────────
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the web (Tavily) for current information backing a calorie/macro estimate. Use this when you need authoritative nutrition data you don\'t have in training: restaurant menu items, packaged food labels by brand, "look it up" requests from the user. Returns title/url/snippet for up to 5 results plus a short AI-summary answer when Tavily provides one. ALWAYS cite the URLs you use in the resulting save_food_entry / update_food_entry citations array.\n\nDo NOT use for general food questions you can answer from training (USDA-style basics, common ingredients). Do NOT chain multiple searches for the same query in one turn.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Search query. Be specific — include the brand and "nutrition" or "calories" for nutrition lookups. Examples: "FlavCity Chocolate Protein Powder nutrition", "Chick-fil-A grilled chicken sandwich calories", "Tru Fru frozen strawberries dark chocolate nutrition".',
+          },
+          max_results: {
+            type: 'integer',
+            description: 'Max results to return (1-5). Default 5.',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ]
 
 /**
@@ -429,6 +453,7 @@ export interface ToolResult {
     | 'meal_saved'
     | 'meal_logged'
     | 'meals_listed'
+    | 'web_search'
   entry?: Record<string, unknown>
   before?: Record<string, unknown>
   entries?: Record<string, unknown>[]
@@ -453,6 +478,8 @@ export interface ToolResult {
   meals?: Record<string, unknown>[]
   /** Free-form note surfaced to the chat (e.g. "scaled by 1.5x"). */
   note?: string
+  /** web_search result (devnote #116). */
+  web_search?: TavilySearchResponse
   error?: string
 }
 
@@ -1447,6 +1474,37 @@ export async function executeTool(
         entry: entryFetched.list[0] ?? { Id: created.Id, ...fields },
         meal,
         ...(modifier ? { note: `modifier: ${modifier}` } : {}),
+      }
+    }
+
+    if (name === 'web_search') {
+      // #116 — Tavily-backed web search. Gated on TAVILY_API_KEY
+      // presence so the tool is dormant until Joe configures it
+      // in Vercel env vars. Returns a not_found-shaped failure
+      // when unconfigured so the AI's #102 policy tells the user
+      // gracefully ("search isn't set up — best estimate from
+      // training").
+      if (!isWebSearchConfigured()) {
+        return failure(
+          'not_found',
+          'TAVILY_API_KEY not configured on the server.',
+          "Web search isn't set up yet. I'll estimate from training data and tell you the confidence is low.",
+        )
+      }
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      if (!query) {
+        return failure(
+          'invalid_args',
+          'web_search: query required',
+          "I tried to search the web but didn't give the right query — could you re-state what you wanted me to look up?",
+        )
+      }
+      const maxResults = typeof args.max_results === 'number' ? args.max_results : undefined
+      const result = await tavilySearch(query, { maxResults })
+      return {
+        ok: true,
+        action: 'web_search',
+        web_search: result,
       }
     }
 
