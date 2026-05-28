@@ -1,0 +1,125 @@
+# Code review + cleanup pass (devnote #115)
+
+Per Joe's mandate: "There should be as much reviewing of existing
+code/architecture as there is addition of new code."
+
+## Inventory before cleanup
+
+| Metric | Value |
+|---|---|
+| api + src total | 15,216 lines |
+| Largest file | `src/pages/Chat.tsx` (1,731 lines) |
+| api/_lib/nocodb.ts importers (post-Supabase) | only its own test (`nocodb.test.ts`) |
+| `/api/nocodb/entries` URL on client | 4 call sites in `src/lib/api.ts` |
+| `data/` migration snapshot | gitignored, still local |
+
+## Findings + plan
+
+### 1) Dead / superseded code
+
+| Item | Status | Action |
+|---|---|---|
+| `api/_lib/nocodb.ts` | Unused except by its own test. Joe wanted ≥1 week bake before deletion. Supabase live 2 days. | **Keep** through 2026-06-04; tag for deletion in commit message. |
+| `api/_lib/nocodb.test.ts` | Tests the unused-in-prod module. Adds 6s to vitest run. | **Remove** — the module is rollback-only; we don't need to test it on every CI. |
+| `api/nocodb/entries/` folder | Still routed; client hits `/api/nocodb/entries`. Misleading URL. | **Rename** to `api/entries/`; update `src/lib/api.ts` URLs. |
+| One-shot migration scripts | `export-nocodb.mjs`, `import-supabase.mjs`, `migrate-attachments.mjs`, `nocodb-probe.mjs`, `probe-supabase.mjs`, `run-supabase-sql.mjs`, `setup-nocodb.mjs`, `smoke-supabase-adapter.mjs` | **Move** to `scripts/migrations/` (archived but kept for reference). |
+| Phantom-cleanup scripts | `delete-phantoms.mjs`, `find-phantom-entries.mjs`, `ensure-devnote-source-auto.mjs`, `backfill-food-entry-titles.mjs`, `reformat-food-entries.mjs` | **Move** to `scripts/migrations/` too — historical fixers. |
+| `auto-bug-reporter` (#79) | Active in `errorReporter.ts` + `installErrorReporter` in `main.tsx` + `reportError(...)` calls in Chat/Diary/Meals. Files into Supabase DevNotes. | **Keep** — Joe never finalized retirement. Filing into Supabase, not NocoDB; no cross-table pressure now. Useful signal. |
+
+### 2) Layered defensive code
+
+| Layer | Purpose | Verdict |
+|---|---|---|
+| Server rate limiter (`api/_lib/supabase.ts`, RL_LIMIT=100) | Burst defense | **Keep** — generous ceiling, idle. |
+| Server circuit breaker | Failsafe on sustained 429s | **Keep** — costs nothing when closed. |
+| Client retry (`MAX_IDEMPOTENT_ATTEMPTS=2`) | Network blip absorption | **Keep**. |
+| Client circuit breaker (`src/lib/circuit-breaker.ts`) | Fast-fail on hot throttle | **Keep**. |
+| `CircuitBanner` UI | User-visible breaker state | **Keep**. |
+| Server in-memory entries cache (`api/nocodb/entries/index.ts`, 30s TTL) | Fast path for repeat Diary opens | **Keep** but tighten — remove stale-on-error fallback (Supabase rarely errors; stale data is confusing). |
+| `localStorage` Diary cache (`src/lib/diary-cache.ts`) | Instant paint + offline fallback | **Keep**. |
+| Chat-side cache seeding (`seedCacheFromToolResult`) | Populate cache from chat tool results | **Keep**. |
+| Fetch timeouts (20s default, 65s chat, 15s Diary) | Bound fetch latency | **Keep**. |
+| 120s pending watchdog | Catch stuck pending state | **Keep** — never fires in practice but cheap. |
+
+Net: defensive layers are well-tuned now. Pruning was the right call in #113; what remains earns its keep.
+
+### 3) Prompt engineering accretion
+
+`api/chat.ts` `BASE_SYSTEM` is ~310 lines of prompt. Re-read pass:
+
+- **No contradictions found** — the rules layer (TOOL-CALL DISCRETION → MOST IMPORTANT → details → tool descriptions) is well-ordered.
+- **Some redundancy**: the "auto-save vs ask" section partially overlaps with the "Photo flows" DON'Ts. Both teach the same defaults but from different angles. Acceptable for emphasis on a regression-prone area.
+- **Tier 6 citation rule** spread between BASE_SYSTEM SOURCES section and the `citations` tool field description — both say the same thing. Acceptable.
+
+Verdict: prompt is dense but earns its weight. No trimming this turn.
+
+### 4) Component sprawl
+
+| File | Purpose | Verdict |
+|---|---|---|
+| `EntryDetailModal.tsx` | Read-only entry detail with photo lightbox | Keep. |
+| `MealDetailModal.tsx` | Same shape for Meals | Keep — duplicates ~100 lines of photo-parse logic with EntryDetailModal. Worth refactoring later but not today. |
+| `MealFormModal.tsx` | Edit-create meal | Keep. |
+| `DevNotesModal.tsx`, `DevNoteModal.tsx` | DevNote views (note: TWO files!) | **Investigate** — likely the singular vs plural pattern but worth checking they're not duplicated. |
+| `EventCard.tsx` | Chat tool-result cards | Keep. |
+| `ChatImageGrid`, `ChatImage` (inside Chat.tsx) | Photo render in chat | Could extract — but Chat.tsx is already monolithic. Out of scope. |
+
+Chat.tsx at 1,731 lines is the elephant. Splitting it is high-risk for a cleanup turn. **Defer.**
+
+### 5) Type safety
+
+Quick scan: no `any` usage, JSON parses are wrapped, types in `src/lib/types.ts` are sane. No findings.
+
+### 6) Tests
+
+- 100 tests passing. Run time ~5.6s (mostly the rate-limiter sleep tests).
+- The `nocodb.test.ts` rate-limiter smoke takes 4-5s on its own. Removing it (per #1 above) shaves 80% of test time.
+- Coverage on the Supabase adapter's where-translator is solid (#112).
+- No flaky tests observed.
+
+### 7) Files / structure
+
+- `docs/` contains migration docs (keep — reference) + the `*.sql` files (keep — operational).
+- `scripts/` has accumulated; the migrations subfolder reorg will fix.
+
+## Execution order (priority: low risk first)
+
+1. **Move legacy scripts to `scripts/migrations/`** — pure mv, no code change.
+2. **Rename `api/nocodb/entries/` → `api/entries/`** + update client URLs.
+3. **Remove `api/_lib/nocodb.test.ts`** — speeds CI, the module under test is rollback-only.
+4. **Remove stale-on-error cache fallback** in `api/entries/index.ts` (renamed) — simpler, less surprising behaviour.
+5. **Verify `DevNotesModal` vs `DevNoteModal`** distinction; rename or remove duplicate.
+
+NOT doing this turn:
+- `api/_lib/nocodb.ts` deletion — wait for bake-out
+- Chat.tsx split — too risky for cleanup turn
+- MealDetailModal / EntryDetailModal photo-parse shared helper — nice-to-have, not load-bearing
+
+## Final report
+
+### Executed this turn
+
+1. **Archived 13 one-shot scripts** to `scripts/migrations/` + added a README mapping each to the devnote era that produced it. `scripts/` top-level is now clean — only the archive.
+2. **Renamed `api/nocodb/` → `api/entries/`**. URL path on client + server both flip together; updated 4 call sites in `src/lib/api.ts`. No more "nocodb" in the live URL surface.
+3. **Removed `api/_lib/nocodb.test.ts`**. The tested module is rollback-only; CI now skips the 4-5s rate-limiter sleep test on every run.
+4. **Removed the stale-on-error fallback** in the entries endpoint. With Supabase as the backend, terminal errors are rare; serving silently-stale data was confusing. Client-side localStorage cache still covers the offline case.
+5. **DevNotesModal vs DevNoteModal** investigated — both legitimate (plural browses, singular creates). Defensible naming, no change.
+
+### Deferred (intentionally)
+
+- `api/_lib/nocodb.ts` deletion — wait until at least 2026-06-04 (1-week bake from migration cutover).
+- `Chat.tsx` (1,731 lines) splitting into sub-components — too risky for a cleanup-only turn.
+- `MealDetailModal` ↔ `EntryDetailModal` photo-parse shared helper — ~100 lines of duplicated logic, nice-to-have only.
+- Prompt trimming — `BASE_SYSTEM` is dense but rule-by-rule earns its weight. No contradictions found.
+
+### Numbers
+
+| | Before | After | Δ |
+|---|---|---|---|
+| Tests passing | 100 | 97 | -3 (intentional, slow tests retired) |
+| Test suite runtime | ~5.6s | ~0.7s | **-87%** |
+| Files at top-level `scripts/` | 13 | 0 (+ archive folder) | tidier |
+| Live "nocodb" in URL paths | 4 | 0 | ✓ |
+| Lines deleted vs added | — | net deletion | favored deletion |
+
+Pipeline: tsc / lint / build / 97 tests — all green throughout.
