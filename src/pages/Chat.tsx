@@ -195,6 +195,13 @@ export function ChatPage() {
    * to "Thinking…" in that case.
    */
   const [liveStatus, setLiveStatus] = useState<string | null>(null)
+  /**
+   * In-progress assistant content streamed token-by-token (#113).
+   * Renders below the message list while `pending` is true. Cleared
+   * automatically when pending flips false or when a new assistant
+   * round begins (see the assistant_start handler in fireMessage).
+   */
+  const [streamingText, setStreamingText] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   /**
    * NocoDB devnote ID for the most-recently auto-reported error
@@ -425,6 +432,10 @@ export function ChatPage() {
     if (!pending) return
     return () => {
       setLiveStatus(null)
+      // #113 — clear the streaming buffer once the canonical
+      // assistant message(s) are in `messages`. Avoids a flash of
+      // the streamed text below the final bubble.
+      setStreamingText('')
     }
   }, [pending])
 
@@ -783,7 +794,25 @@ export function ChatPage() {
           ...(userActionContext ? { userActionContext } : {}),
           ...(attachments.length ? { userMessageAttachments: attachments } : {}),
         },
-        (label) => setLiveStatus((cur) => (cur === label ? cur : label)),
+        {
+          onPhase: (label) =>
+            setLiveStatus((cur) => (cur === label ? cur : label)),
+          // #113 Phase 3 — progressive token rendering. Append each
+          // content token to the in-progress assistant bubble so the
+          // user sees the reply build live instead of one final blob.
+          onToken: (text) => {
+            setStreamingText((cur) => cur + text)
+          },
+          // assistant_start fires at the BEGINNING of each AI round.
+          // We reset the streaming buffer here so multi-tool turns
+          // don't pile prior-round text into the next bubble. The
+          // final newMessages array (which the model produced) is
+          // the authoritative render once the stream ends — the
+          // streaming buffer is just for the during-stream UX.
+          onAssistantBoundary: (kind) => {
+            if (kind === 'start') setStreamingText('')
+          },
+        },
       )
 
       if (queuedDeletions.length > 0) {
@@ -1109,13 +1138,22 @@ export function ChatPage() {
               />
             ),
           )}
+          {pending && streamingText.length > 0 && (
+            // #113 Phase 3 — progressive assistant bubble. Renders the
+            // tokens streamed from /api/chat as they arrive. When the
+            // final event lands, fireMessage replaces this with the
+            // canonical assistant message(s) from newMessages.
+            <div className="flex flex-col items-start gap-2">
+              <div className="max-w-[85%] text-sm leading-relaxed text-slate-200 lg:text-[17px] lg:leading-[1.6]">
+                <Markdown text={streamingText} />
+              </div>
+            </div>
+          )}
           {pending && (
-            // Live tool-call status (#96). liveStatus is set by the
-            // polling effect when the AI is mid-tool ("Logging Chicken
-            // Burrito", "Reading today's diary", etc.); we fall back
-            // to "Thinking…" when between tools / generating text.
-            // Suffix the queued-count when relevant — same shape as
-            // the pre-#96 indicator so the layout doesn't shift.
+            // Live tool-call status. liveStatus is updated by phase
+            // events from the SSE stream ("Logging Chicken Burrito…",
+            // "Reading today's diary…"). Falls back to "Thinking…"
+            // when no tool is mid-run.
             <div className="text-xs text-slate-500" aria-live="polite">
               {(() => {
                 const base = liveStatus ?? 'Thinking…'
