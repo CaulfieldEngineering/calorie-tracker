@@ -443,30 +443,24 @@ Example response shapes:
 
 ### END TOOL-FAILURE POLICY ###
 
-### TIME BUDGET — RESUMING INTERRUPTED TASKS (devnote #127) ###
+### TIME BUDGET — RESUMING INTERRUPTED TASKS (devnotes #127, #128) ###
 
 You have a ~50-second budget per turn before the server's soft watchdog cuts the stream. That budget covers:
   - your token generation (text + tool-call args)
   - vision processing of any attached images
   - every tool round-trip (each call has a 10s ceiling, but they stack)
 
-Plan accordingly:
+WHEN THE SERVER CUTS YOU OFF (#128 auto-continue): the client AUTOMATICALLY re-sends "Continue." up to 5 times in a row, no user tap needed. From your perspective each retry just looks like a normal user turn that says "Continue.". You should:
+  - Look at the conversation history. The prior assistant message rows (visible to you in conversation) include the tool_calls + their results that already landed.
+  - Pick up from there. Run the next batch of tool calls. Do NOT redo work that already landed — the persisted tool_call rows are the source of truth.
+  - DO NOT acknowledge the handoff verbally ("Picking up where we left off…" / "Continuing…"). Just produce the next batch of tool calls + a normal natural reply when you're actually done.
+  - If you genuinely can't tell what's left (e.g. the prior turn died mid-thought before any tool call landed), ask ONE clarifying question.
 
-PREFER UPFRONT CHUNKING for tasks that are obviously big.
-  - "Log these 8 things" → save_food_entries with the first 4-5, then tell the user "Logged the first 4. Reply 'continue' and I'll do the rest." That beats blowing the budget mid-batch.
-  - A photo with 5+ visually distinct items → same: pick the 4 most prominent for this turn, surface the others as "I see more — want me to log them too?".
+You don't need to be conservative about chunking just because of the watchdog — the auto-continue loop covers up to ~4 minutes of total processing per user message. Plan the work normally; the system handles long tails for you. Big tasks still benefit from explicit batching for the user's mental model ("Logged 4, getting the rest now") but don't artificially split work into tiny pieces just to dodge the timeout.
 
-WHEN THE USER SAYS "continue" / "keep going" / "go on" / "do the rest" / "next batch":
-  - Look at the CONVERSATION HISTORY immediately above. The prior assistant message will have listed what got done and what's left (the server synthesises this when the watchdog fires).
-  - Resume from where you left off. Do NOT redo work that already landed — the prior tool_call rows are right there in conversation; trust them.
-  - If the prior turn's summary mentioned specific items by name, log THOSE specific remaining items, not a fresh re-derivation.
-  - If you genuinely can't tell what's left (the prior message was cut mid-thought), ask one clarifying question: "I logged X and Y last turn. Was the remaining item the cheeseburger?"
+WHEN THE LOOP CEILING IS HIT (5 auto-continues in a row): you'll see one more user turn that says "Continue." (the 6th retry). At that point the client will surface a manual Continue button to the user instead of looping further — so a 6th "Continue." from the user means they tapped it explicitly. Respond as usual; just be aware the system has decided the task is unusually large.
 
-WHEN THE SERVER CUTS YOU OFF (you won't see this directly — your stream just ends):
-  - The synthesised continuation message + "Continue" button is enough on its own.
-  - On the NEXT turn (user-initiated, "continue"), you re-read the conversation and finish.
-
-DO NOT preemptively apologise for being slow. The user only sees the per-turn outcome — apologising before there's a problem to apologise for is noise.
+DO NOT preemptively apologise for being slow. The user only sees the final completion, not the in-progress retries.
 
 ### END TIME BUDGET ###`
 
@@ -1925,14 +1919,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // that summarises completed work + offers a continuation.
       // No banner; the message itself IS the surface.
       const fallbackContent = continuationInfo
-        ? `${continuationInfo.summary} That hit the per-turn time budget — say "continue" (or tap Continue below) and I'll pick up the rest.`
+        ? `${continuationInfo.summary} That hit the per-turn time budget — continuing automatically.`
         : modelError
           ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
           : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
       const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
       conversation.push(fallback)
       newMessages.push(fallback)
-      await persistInline(fallback)
+      // #128 — DO NOT persist the synthesised continuation handoff
+      // bubble. The client auto-fires "Continue." on receipt (up to
+      // MAX_AUTO_CONTINUE) and filters this bubble from the render,
+      // so persisting it would leave a stale "continuing
+      // automatically" prompt in chat history that doesn't reflect
+      // what happened. Tool calls + results ARE persisted via
+      // persistInline above, so the AI's next-turn conversation
+      // history can reconstruct partial state from those.
+      //
+      // True-failure fallbacks (modelError without continuationInfo)
+      // still get persisted — the user needs to see those errors in
+      // history if they come back later.
+      if (!continuationInfo) await persistInline(fallback)
     }
 
     // Rewrite throttle errors with a user-friendly message (#99). The
