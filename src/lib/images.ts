@@ -8,6 +8,23 @@
 const MAX_DIM = 1280
 const JPEG_QUALITY = 0.8
 
+/**
+ * Hard cap on images per chat send (devnote #126).
+ *
+ * Multi-modal vision + the AI's subsequent tool calls consume real
+ * processing budget per image. Joe's #133 stream-cutoff with 7
+ * photos blew past Vercel's 60s function ceiling; #134 added a
+ * soft watchdog so the user gets a clean error, this is the
+ * upstream fix — prevent the user from landing in that situation
+ * at all. Five fits the typical "plate + label + receipt + side
+ * dish" use case comfortably.
+ *
+ * Mirrored on the server side in api/chat.ts (no cross-package
+ * imports between src/ and api/). If you change the number here,
+ * update BOTH spots.
+ */
+export const MAX_IMAGES_PER_SEND = 5
+
 export interface ImageAttachment {
   id: string
   dataUrl: string
