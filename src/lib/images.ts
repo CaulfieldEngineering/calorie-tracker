@@ -16,14 +16,14 @@ const JPEG_QUALITY = 0.8
  * photos blew past Vercel's 60s function ceiling; #134 added a
  * soft watchdog so the user gets a clean error, this is the
  * upstream fix — prevent the user from landing in that situation
- * at all. Five fits the typical "plate + label + receipt + side
- * dish" use case comfortably.
+ * at all. Tightened to 4 (was 5) so we keep more headroom for the
+ * tool-call rounds that typically follow a multi-image turn.
  *
  * Mirrored on the server side in api/chat.ts (no cross-package
  * imports between src/ and api/). If you change the number here,
  * update BOTH spots.
  */
-export const MAX_IMAGES_PER_SEND = 5
+export const MAX_IMAGES_PER_SEND = 4
 
 export interface ImageAttachment {
   id: string
