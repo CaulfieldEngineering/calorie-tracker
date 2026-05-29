@@ -103,10 +103,16 @@ export interface ORStreamChunk {
  */
 export async function callOpenRouterStream(
   req: ORChatRequest,
+  options: { signal?: AbortSignal } = {},
 ): Promise<AsyncIterable<ORStreamChunk>> {
   const key = process.env.OPENROUTER_API_KEY
   if (!key) throw new Error('OPENROUTER_API_KEY not configured')
 
+  // signal (#134) — when the chat handler's soft watchdog fires, it
+  // aborts this fetch so the underlying socket is released and the
+  // for-await loop on the caller side throws (caught + reported via
+  // the modelError fallback path) instead of hanging until Vercel
+  // hard-kills the function.
   const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -116,6 +122,7 @@ export async function callOpenRouterStream(
       'X-Title': 'Calorie Tracker',
     },
     body: JSON.stringify({ ...req, stream: true }),
+    signal: options.signal,
   })
 
   if (!res.ok) {

@@ -396,7 +396,16 @@ export async function postChatStream(
     if (buffer.trim()) parseEventChunk(buffer)
 
     if (streamError) throw new Error(`chat: ${streamError}`)
-    if (!final) throw new Error('chat: stream ended without a final response')
+    if (!final) {
+      // #134 — when the server's soft watchdog doesn't fire in time
+      // (network blip, Vercel runtime kill, mid-stream socket reset)
+      // the stream closes without `final` OR `error`. Translate the
+      // raw symptom to a user-actionable sentence here so the chat
+      // banner reads like a recoverable hiccup, not a developer log.
+      throw new Error(
+        'AI response was interrupted. Your message is saved — try again, or break it into smaller asks.',
+      )
+    }
     noteCircuitSuccess()
     return final
   } catch (err) {
