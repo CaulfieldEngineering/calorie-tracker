@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { deleteRecord, tableIds, updateRecord } from '../_lib/supabase.js'
+import { deleteRecord, getAuthHeadersFromRequest, tableIds, updateRecord } from '../_lib/supabase.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const id = Number(req.query.id)
@@ -10,16 +10,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const tableId = tableIds.foodEntries()
+    const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'PATCH') {
       const body = req.body as Record<string, unknown>
-      const updated = await updateRecord(tableId, id, body)
+      const updated = await updateRecord(tableId, id, body, auth)
       res.status(200).json(updated)
       return
     }
 
     if (req.method === 'DELETE') {
-      await deleteRecord(tableId, id)
+      await deleteRecord(tableId, id, auth)
       res.status(204).end()
       return
     }

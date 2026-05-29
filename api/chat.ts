@@ -2,12 +2,14 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, callOpenRouterStream, type ORMessage } from './_lib/openrouter.js'
 import {
   createRecord,
+  getAuthHeadersFromRequest,
   getServerCircuitState,
   listAllRecords,
   listRecords,
   tableIds,
   uploadDataUrl,
   type NocoAttachmentMeta,
+  type SupaAuth,
 } from './_lib/supabase.js'
 import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
 import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
@@ -472,7 +474,7 @@ function inferTodayBounds(clientNowIso: string | undefined): {
   return { from: day, to: day, nowText, offsetMinutes: 0 }
 }
 
-async function fetchTodayContext(clientNowIso: string | undefined): Promise<string> {
+async function fetchTodayContext(clientNowIso: string | undefined, auth: SupaAuth): Promise<string> {
   try {
     const tableId = tableIds.foodEntries()
     const { from, to, offsetMinutes } = inferTodayBounds(clientNowIso)
@@ -483,7 +485,7 @@ async function fetchTodayContext(clientNowIso: string | undefined): Promise<stri
       where: `(DateTime,ge,exactDate,${shiftDateString(from, -1)})~and(DateTime,le,exactDate,${shiftDateString(to, 1)})`,
       sort: 'DateTime',
       limit: 100,
-    })
+    }, auth)
     const today = result.list.filter((e) => {
       const dt = typeof e.DateTime === 'string' ? e.DateTime : ''
       return entryLocalDate(dt, offsetMinutes) === from
@@ -505,12 +507,12 @@ async function fetchTodayContext(clientNowIso: string | undefined): Promise<stri
  * AI can resolve "my usual X" without first calling list_saved_meals.
  * Capped at 25 most-used + recent so the prompt stays tight.
  */
-async function fetchSavedMealsContext(): Promise<string> {
+async function fetchSavedMealsContext(auth: SupaAuth): Promise<string> {
   try {
     const result = await listRecords<Record<string, unknown>>(tableIds.meals(), {
       sort: '-UsageCount,-CreatedAt',
       limit: 25,
-    })
+    }, auth)
     if (result.list.length === 0) {
       return 'Saved meals: (none yet)'
     }
@@ -859,7 +861,8 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
-  preUploadedAttachments?: NocoAttachmentMeta[],
+  preUploadedAttachments: NocoAttachmentMeta[] | undefined,
+  auth: SupaAuth,
 ): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
   const uploadedAttachments: NocoAttachmentMeta[] = []
@@ -885,7 +888,7 @@ async function persistMessage(
       if (p.type === 'image_url') {
         if (!skipUpload && p.image_url.url.startsWith('data:')) {
           try {
-            const meta = await uploadDataUrl(p.image_url.url)
+            const meta = await uploadDataUrl(p.image_url.url, 'chat-attachments', auth)
             uploadedAttachments.push(meta)
             rewroteImages = true
             const url = meta.signedUrl ?? meta.url
@@ -930,7 +933,7 @@ async function persistMessage(
     Attachments: finalAttachments.length ? finalAttachments : null,
     ToolCalls: msg.tool_calls?.length ? JSON.stringify(msg.tool_calls) : null,
     ToolCallId: msg.tool_call_id ?? null,
-  })
+  }, auth)
 
   return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments: finalAttachments }
 }
@@ -1127,6 +1130,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
   }
 
+  // #120 Phase D — pick the right Supabase auth-header pair for this
+  // request. Service-role today (no JWT on the wire pre-Phase-E),
+  // user-scoped once the client starts sending Authorization: Bearer
+  // headers. The same `auth` flows through every downstream adapter
+  // call: helper fns (fetchTodayContext, fetchSavedMealsContext,
+  // persistMessage), inline createRecord/listRecords calls in the
+  // streaming loop, AND the executeTool ctx so save/update/delete
+  // tool branches honour the same identity.
+  const auth = getAuthHeadersFromRequest(req)
+
   // P0 (#103): SSE streaming. Emit progressive phase events so the
   // client can show real-time narration ("Reading your diary…",
   // "Thinking…", "Logging Chicken Burrito…") instead of a static
@@ -1262,7 +1275,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let userImagesUploaded = false
     let recentUserAttachments: NocoAttachmentMeta[] = []
     try {
-      const out = await persistMessage(body.message, tableId, body.userMessageAttachments)
+      const out = await persistMessage(body.message, tableId, body.userMessageAttachments, auth)
       userRewritten = out.rewritten
       userImagesUploaded = out.rewroteImages
       recentUserAttachments = out.attachments
@@ -1335,7 +1348,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     try {
       const historyResult = await listAllRecords<Record<string, unknown>>(tableId, {
         sort: 'Id',
-      })
+      }, auth)
       historyRows = historyResult.list
       historyPages = historyResult.pagesFetched
       console.log(
@@ -1383,7 +1396,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       await Promise.all([
         (async () => {
           try {
-            todayContext = await fetchTodayContext(body.clientNow)
+            todayContext = await fetchTodayContext(body.clientNow, auth)
           } catch (err) {
             todayDegraded = true
             console.warn(
@@ -1394,7 +1407,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         })(),
         (async () => {
           try {
-            savedMealsContext = await fetchSavedMealsContext()
+            savedMealsContext = await fetchSavedMealsContext(auth)
           } catch (err) {
             mealsDegraded = true
             console.warn(
@@ -1541,8 +1554,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // doesn't break the loop — failed rows are surfaced via
     // persistErrors in the response, same as before.
     const persistInline = async (msg: ORMessage) => {
+      // #120 Phase D — closure picks up the request-scoped `auth` so
+      // every appended assistant/tool row gets persisted under the
+      // same identity context as the rest of this turn.
       try {
-        await persistMessage(msg, tableId)
+        await persistMessage(msg, tableId, undefined, auth)
       } catch (err) {
         persistErrors.push(err instanceof Error ? err.message : String(err))
       }
@@ -1701,6 +1717,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 clientNow: body.clientNow,
                 recentUserAttachments,
                 recentUserMessages,
+                auth,
               }),
               new Promise((resolve) =>
                 setTimeout(

@@ -42,12 +42,75 @@ function base(): string {
   return env('SUPABASE_URL').replace(/\/$/, '')
 }
 
-function auth() {
+/* ─── Dual-mode auth (devnote #120 Phase D) ─────────────────────────── */
+
+/**
+ * PostgREST auth header pair. The two-header pattern matches the Supabase
+ * client convention:
+ *  - `apikey`        — project key (anon for user-scoped requests,
+ *                      service_role for the legacy bypass path)
+ *  - `authorization` — `Bearer <jwt>` (user's JWT in user-scoped mode,
+ *                      same as apikey in service-role mode)
+ */
+export interface SupaAuth {
+  apikey: string
+  authorization: string
+}
+
+function serviceRoleAuth(): SupaAuth {
   const key = env('SUPABASE_SERVICE_ROLE_KEY')
-  return {
-    apikey: key,
-    authorization: `Bearer ${key}`,
+  return { apikey: key, authorization: `Bearer ${key}` }
+}
+
+/**
+ * Pick the right auth-header pair for a Vercel request.
+ *
+ *  - JWT in `Authorization: Bearer ...` AND `SUPABASE_ANON_KEY` is set
+ *    → user-scoped mode. PostgREST validates the JWT, sets auth.uid(),
+ *      RLS filters / WITH-CHECK fires.
+ *  - Otherwise → service-role mode. RLS bypassed; INSERTs without
+ *    explicit user_id fall through to the COALESCE(auth.uid(), Joe)
+ *    DEFAULT and stamp Joe (Phase D SQL migration).
+ *
+ * Until Phase E ships the login UI, every live request hits the
+ * service-role branch. The user-scoped branch is wired and ready;
+ * SUPABASE_ANON_KEY just needs to be added to env to activate it.
+ *
+ * Logs the chosen mode once per warm Vercel instance so we can see
+ * the eventual rollout in function logs without spamming on every
+ * request.
+ */
+const _modeLogged = new Set<string>()
+function logModeOnce(mode: 'jwt' | 'service-role' | 'service-role-fallback') {
+  if (_modeLogged.has(mode)) return
+  _modeLogged.add(mode)
+  console.log(`[supabase] mode=${mode}`)
+}
+
+interface RequestLike {
+  headers?: Record<string, string | string[] | undefined>
+}
+
+export function getAuthHeadersFromRequest(req: RequestLike): SupaAuth {
+  const raw = req.headers?.authorization ?? req.headers?.Authorization
+  const header = Array.isArray(raw) ? raw[0] : raw
+  if (typeof header === 'string' && /^Bearer\s+\S+/i.test(header)) {
+    const anon = process.env.SUPABASE_ANON_KEY
+    if (anon) {
+      logModeOnce('jwt')
+      return { apikey: anon, authorization: header }
+    }
+    // JWT was sent but the project anon key isn't configured. Fall
+    // back to service-role so the request still succeeds, but warn
+    // loudly — once Phase E ships, this means Joe set the auth
+    // header on the client but forgot to set SUPABASE_ANON_KEY in
+    // Vercel's env. Without the anon key PostgREST rejects the
+    // request before RLS even runs.
+    logModeOnce('service-role-fallback')
+    return serviceRoleAuth()
   }
+  logModeOnce('service-role')
+  return serviceRoleAuth()
 }
 
 // ─── Server-side circuit breaker (preserved from nocodb.ts) ──────────
@@ -259,7 +322,11 @@ const ATTACHMENT_COLUMNS: Record<string, string[]> = {
 const ATTACHMENTS_BUCKET = 'attachments'
 const SIGNED_URL_TTL = 7200 // 2h — matches NocoDB's signed URL lifetime closely
 
-async function refreshAttachments(rows: unknown[], table: string): Promise<void> {
+async function refreshAttachments(
+  rows: unknown[],
+  table: string,
+  authHeaders: SupaAuth = serviceRoleAuth(),
+): Promise<void> {
   const cols = ATTACHMENT_COLUMNS[table]
   if (!cols || cols.length === 0 || rows.length === 0) return
   const allPaths: string[] = []
@@ -298,7 +365,7 @@ async function refreshAttachments(rows: unknown[], table: string): Promise<void>
       `${base()}/storage/v1/object/sign/${ATTACHMENTS_BUCKET}`,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...auth() },
+        headers: { 'content-type': 'application/json', ...authHeaders },
         body: JSON.stringify({ paths: allPaths, expiresIn: SIGNED_URL_TTL }),
       },
     )
@@ -363,6 +430,7 @@ function buildListUrl(table: string, params: NocoListParams): string {
 export async function listRecords<T = unknown>(
   table: string,
   params: NocoListParams = {},
+  authHeaders: SupaAuth = serviceRoleAuth(),
 ): Promise<{
   list: T[]
   pageInfo: {
@@ -376,7 +444,7 @@ export async function listRecords<T = unknown>(
   const url = buildListUrl(table, params)
   const res = await supaFetch(url, {
     headers: {
-      ...auth(),
+      ...authHeaders,
       prefer: 'count=exact', // populate Content-Range with the total
     },
   })
@@ -391,7 +459,7 @@ export async function listRecords<T = unknown>(
   const limit = params.limit ?? rows.length
   const offset = params.offset ?? 0
   const page = limit > 0 ? Math.floor(offset / limit) + 1 : 1
-  await refreshAttachments(rows as unknown[], table)
+  await refreshAttachments(rows as unknown[], table, authHeaders)
   return {
     list: rows,
     pageInfo: {
@@ -409,6 +477,7 @@ const MAX_PAGES = 50
 export async function listAllRecords<T = unknown>(
   table: string,
   params: Omit<NocoListParams, 'offset'> = {},
+  authHeaders: SupaAuth = serviceRoleAuth(),
 ): Promise<{
   list: T[]
   pageInfo: {
@@ -436,7 +505,7 @@ export async function listAllRecords<T = unknown>(
       ...params,
       limit: perPageLimit,
       offset,
-    })
+    }, authHeaders)
     aggregated.push(...page.list)
     lastPageInfo = page.pageInfo
     pagesFetched++
@@ -468,12 +537,13 @@ export async function listAllRecords<T = unknown>(
 export async function createRecord<T = unknown>(
   table: string,
   record: Record<string, unknown>,
+  authHeaders: SupaAuth = serviceRoleAuth(),
 ): Promise<T> {
   const url = `${base()}/rest/v1/${encodeURIComponent(table)}`
   const res = await supaFetch(url, {
     method: 'POST',
     headers: {
-      ...auth(),
+      ...authHeaders,
       'content-type': 'application/json',
       prefer: 'return=representation',
     },
@@ -486,7 +556,7 @@ export async function createRecord<T = unknown>(
   // PostgREST returns an array even for single inserts. The legacy
   // NocoDB API returned a bare object on create. Unwrap so consumer
   // code keeps working unchanged.
-  await refreshAttachments(rows as unknown[], table)
+  await refreshAttachments(rows as unknown[], table, authHeaders)
   return Array.isArray(rows) ? (rows[0] as T) : (rows as T)
 }
 
@@ -494,6 +564,7 @@ export async function updateRecord<T = unknown>(
   table: string,
   id: number,
   patch: Record<string, unknown>,
+  authHeaders: SupaAuth = serviceRoleAuth(),
 ): Promise<T> {
   // PostgREST PATCH with the row filter in the URL. Strip any Id from
   // the patch body to avoid conflicts.
@@ -503,7 +574,7 @@ export async function updateRecord<T = unknown>(
   const res = await supaFetch(url, {
     method: 'PATCH',
     headers: {
-      ...auth(),
+      ...authHeaders,
       'content-type': 'application/json',
       prefer: 'return=representation',
     },
@@ -513,15 +584,19 @@ export async function updateRecord<T = unknown>(
     throw new Error(`Supabase update ${res.status}: ${(await res.text()).slice(0, 500)}`)
   }
   const rows = (await res.json()) as T[]
-  await refreshAttachments(rows as unknown[], table)
+  await refreshAttachments(rows as unknown[], table, authHeaders)
   return Array.isArray(rows) ? (rows[0] as T) : (rows as T)
 }
 
-export async function deleteRecord(table: string, id: number): Promise<void> {
+export async function deleteRecord(
+  table: string,
+  id: number,
+  authHeaders: SupaAuth = serviceRoleAuth(),
+): Promise<void> {
   const url = `${base()}/rest/v1/${encodeURIComponent(table)}?Id=eq.${id}`
   const res = await supaFetch(url, {
     method: 'DELETE',
-    headers: auth(),
+    headers: authHeaders,
   })
   if (!res.ok) {
     throw new Error(`Supabase delete ${res.status}: ${(await res.text()).slice(0, 500)}`)
@@ -545,6 +620,7 @@ export const tableIds = {
 export async function uploadDataUrl(
   dataUrl: string,
   storagePath = 'chat-attachments',
+  authHeaders: SupaAuth = serviceRoleAuth(),
 ): Promise<NocoAttachmentMeta> {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
   if (!match) throw new Error('not a data URL')
@@ -557,7 +633,7 @@ export async function uploadDataUrl(
   const res = await supaFetch(uploadUrl, {
     method: 'POST',
     headers: {
-      ...auth(),
+      ...authHeaders,
       'content-type': mimetype,
       'cache-control': 'max-age=3600',
     },
@@ -572,7 +648,7 @@ export async function uploadDataUrl(
     `${base()}/storage/v1/object/sign/${ATTACHMENTS_BUCKET}/${filename}`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...auth() },
+      headers: { 'content-type': 'application/json', ...authHeaders },
       body: JSON.stringify({ expiresIn: SIGNED_URL_TTL }),
     },
   )
