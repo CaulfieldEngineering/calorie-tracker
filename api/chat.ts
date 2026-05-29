@@ -441,7 +441,34 @@ Example response shapes:
   After not_found delete_food_entry:
     "I couldn't find that entry — was it already deleted? Tell me which one you meant."
 
-### END TOOL-FAILURE POLICY ###`
+### END TOOL-FAILURE POLICY ###
+
+### TIME BUDGET — RESUMING INTERRUPTED TASKS (devnote #127) ###
+
+You have a ~50-second budget per turn before the server's soft watchdog cuts the stream. That budget covers:
+  - your token generation (text + tool-call args)
+  - vision processing of any attached images
+  - every tool round-trip (each call has a 10s ceiling, but they stack)
+
+Plan accordingly:
+
+PREFER UPFRONT CHUNKING for tasks that are obviously big.
+  - "Log these 8 things" → save_food_entries with the first 4-5, then tell the user "Logged the first 4. Reply 'continue' and I'll do the rest." That beats blowing the budget mid-batch.
+  - A photo with 5+ visually distinct items → same: pick the 4 most prominent for this turn, surface the others as "I see more — want me to log them too?".
+
+WHEN THE USER SAYS "continue" / "keep going" / "go on" / "do the rest" / "next batch":
+  - Look at the CONVERSATION HISTORY immediately above. The prior assistant message will have listed what got done and what's left (the server synthesises this when the watchdog fires).
+  - Resume from where you left off. Do NOT redo work that already landed — the prior tool_call rows are right there in conversation; trust them.
+  - If the prior turn's summary mentioned specific items by name, log THOSE specific remaining items, not a fresh re-derivation.
+  - If you genuinely can't tell what's left (the prior message was cut mid-thought), ask one clarifying question: "I logged X and Y last turn. Was the remaining item the cheeseburger?"
+
+WHEN THE SERVER CUTS YOU OFF (you won't see this directly — your stream just ends):
+  - The synthesised continuation message + "Continue" button is enough on its own.
+  - On the NEXT turn (user-initiated, "continue"), you re-read the conversation and finish.
+
+DO NOT preemptively apologise for being slow. The user only sees the per-turn outcome — apologising before there's a problem to apologise for is noise.
+
+### END TIME BUDGET ###`
 
 /**
  * Resolve the user's "today" date + a human-readable "now" string from the
@@ -1017,6 +1044,93 @@ export function isCasualUserMessage(msg: { text: string; hasImages: boolean }): 
  * — those are legitimate AI / OpenRouter error messages that the
  * user can act on (e.g., "OpenRouter 503").
  */
+/**
+ * Walk the assistant + tool messages accumulated during the turn
+ * and produce a one-line natural-language summary of what got done
+ * (devnote #127). Drives both the synthetic continuation-offer
+ * assistant message AND the client's decision on whether to soft-
+ * report the soft-timeout (toolCount > 0 means real work landed).
+ *
+ * Read tools (list_entries, list_saved_meals, web_search) only count
+ * when they were the actual user-facing accomplishment — most of the
+ * time they're context-gathering for a downstream save/update that
+ * already gets credited. We skip them to avoid noisy summaries like
+ * "I read your diary, then read it again, then read your saved
+ * meals."
+ */
+export function summarizeCompletedWork(messages: Array<{ role: string; content?: unknown; tool_calls?: Array<{ id: string; function: { name: string } }>; tool_call_id?: string }>): {
+  summary: string
+  toolCount: number
+} {
+  const callNames = new Map<string, string>()
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.tool_calls) {
+      for (const tc of m.tool_calls) callNames.set(tc.id, tc.function.name)
+    }
+  }
+  const completed: string[] = []
+  for (const m of messages) {
+    if (m.role !== 'tool' || !m.tool_call_id) continue
+    let result: {
+      ok?: boolean
+      entry?: { Title?: string }
+      entries?: Array<{ Title?: string }>
+      logged_count?: number
+      updated_count?: number
+      deleted_count?: number
+    }
+    try {
+      const raw = typeof m.content === 'string' ? m.content : ''
+      result = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    if (result.ok === false) continue
+    const toolName = callNames.get(m.tool_call_id) ?? 'tool'
+    if (toolName === 'save_food_entry' && result.entry?.Title) {
+      completed.push(`logged '${result.entry.Title}'`)
+    } else if (toolName === 'save_food_entries' && Array.isArray(result.entries)) {
+      const titles = result.entries.map((e) => e?.Title).filter((t): t is string => !!t)
+      if (titles.length) {
+        const preview = titles
+          .slice(0, 3)
+          .map((t) => `'${t}'`)
+          .join(', ')
+        const suffix = titles.length > 3 ? `, +${titles.length - 3} more` : ''
+        completed.push(`logged ${titles.length} entries (${preview}${suffix})`)
+      }
+    } else if (toolName === 'update_food_entry' && result.entry?.Title) {
+      completed.push(`updated '${result.entry.Title}'`)
+    } else if (toolName === 'update_food_entries') {
+      const n = result.updated_count ?? (result.entries?.length ?? 0)
+      if (n > 0) completed.push(`updated ${n} entries`)
+    } else if (toolName === 'delete_food_entry') {
+      completed.push('deleted an entry')
+    } else if (toolName === 'delete_food_entries') {
+      const n = result.deleted_count ?? 0
+      if (n > 0) completed.push(`deleted ${n} entries`)
+    } else if (toolName === 'save_meal') {
+      completed.push('saved a meal')
+    } else if (toolName === 'log_saved_meal' && result.entry?.Title) {
+      completed.push(`logged saved meal '${result.entry.Title}'`)
+    } else if (toolName === 'log_devnote') {
+      completed.push('filed a dev note')
+    } else if (toolName === 'web_search') {
+      // Counts only when the search was the user's actual ask
+      // (rare — usually a step toward a save). Keep mildly muted.
+      completed.push('ran a web search')
+    }
+    // list_entries and list_saved_meals deliberately skipped — they
+    // are context reads, not user-facing work.
+  }
+  return {
+    summary: completed.length
+      ? `So far: ${completed.join('; ')}.`
+      : 'I started working on that but didn\'t finish any pieces before time ran out.',
+    toolCount: completed.length,
+  }
+}
+
 export function friendlyifyModelError(raw: string): string {
   const looksLikeJsError =
     /\bis not defined\b|cannot read propert(y|ies)|is not a function\b|unexpected token|invalid json|undefined is not/i.test(
@@ -1787,6 +1901,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       typeof tail.content === 'string' &&
       tail.content.trim().length > 0 &&
       !(tail.tool_calls && tail.tool_calls.length > 0)
+    // #127 — multi-turn task continuation on soft-timeout. When the
+    // watchdog fired we DON'T treat this as a flat error — instead
+    // we synthesise an assistant message that:
+    //   1. Summarises what got done (which tools succeeded)
+    //   2. Offers a 'continue' handoff so the next turn picks up
+    //      where we left off (the AI re-reads tool history; no
+    //      server-side state needed beyond the persisted messages)
+    // The client renders a "Continue" button on bubbles flagged
+    // with the matching partialContinuation marker (see below).
+    const continuationInfo = softTimedOut
+      ? summarizeCompletedWork(newMessages)
+      : null
+
     if (!tailIsAssistantText) {
       // #116 — never leak raw JS errors ("X is not defined",
       // "Cannot read properties of undefined", etc.) into the
@@ -1794,12 +1921,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // a chat message. Use the friendly sanitiser below and
       // log the raw error for triage.
       //
-      // #134 — soft-timeout takes precedence over generic modelError
-      // wording so the user gets the actionable "break it into
-      // smaller asks" phrasing instead of "Something went wrong on
-      // my end — AbortError: aborted.".
-      const fallbackContent = softTimedOut
-        ? `That took longer than I'm allowed to spend on one turn. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).`
+      // #134/#127 — soft-timeout gets its own user-facing wording
+      // that summarises completed work + offers a continuation.
+      // No banner; the message itself IS the surface.
+      const fallbackContent = continuationInfo
+        ? `${continuationInfo.summary} That hit the per-turn time budget — say "continue" (or tap Continue below) and I'll pick up the rest.`
         : modelError
           ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
           : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
@@ -1824,11 +1950,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       : undefined
     // #134 — soft-timeout substitution. When the watchdog aborted
     // the OR stream, modelError is some flavour of "AbortError:
-    // aborted" / "TimeoutError" — useless to the user. Substitute
-    // the user-actionable phrasing here so the fallback assistant
-    // bubble below ALSO picks it up via friendlyifyModelError.
+    // aborted" / "TimeoutError" — useless to the user.
+    //
+    // #127 — soft-timeout no longer surfaces as modelError at all.
+    // The synthesised assistant message above is the user-facing
+    // surface, and the client uses partialContinuation (below) to
+    // render the Continue button. modelError is reserved for true
+    // failures — leaving it set here would re-trigger the red
+    // banner on top of the helpful continuation message.
     const friendlyModelError = softTimedOut
-      ? 'That turn took too long and was cut short. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).'
+      ? undefined
       : modelError
         ? /429|throttler|too many requests/i.test(modelError)
           ? 'Hit a rate limit — please try again in a moment.'
@@ -1840,6 +1971,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
+      // #127 — flag the trailing assistant bubble for the Continue
+      // button. completedToolCount lets the client decide whether
+      // to soft-report the timeout (count>0 means real work landed,
+      // worth distinguishing from a turn that did nothing).
+      ...(continuationInfo
+        ? {
+            partialContinuation: {
+              completedToolCount: continuationInfo.toolCount,
+              completedSummary: continuationInfo.summary,
+            },
+          }
+        : {}),
     })
     endStream()
   } catch (err) {
