@@ -39,6 +39,15 @@ export interface ChatMessage {
   tool_calls?: ToolCall[]
   tool_call_id?: string
   createdAt: number
+  /**
+   * Marker set by the client when the server's soft-watchdog cut this
+   * turn short (#127). The renderer reads it to attach a "Continue"
+   * button under the bubble; tapping the button sends a regular
+   * "continue" message that the AI handles via BASE_SYSTEM's TIME
+   * BUDGET section. Server-side never sees this flag — it's purely a
+   * client-render hint on top of the persisted message.
+   */
+  pendingContinuation?: boolean
 }
 
 /** A source backing a calorie/macro estimate. Tier 1 (label photo) is the

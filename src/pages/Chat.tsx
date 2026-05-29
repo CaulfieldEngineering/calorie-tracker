@@ -957,6 +957,19 @@ export function ChatPage() {
         tool_calls: m.tool_calls,
         createdAt: Date.now(),
       }))
+      // #127 — flag the trailing assistant message with
+      // pendingContinuation so the renderer attaches a "Continue"
+      // button. Server only sets res.partialContinuation when the
+      // soft watchdog fired AND a synthesised continuation message
+      // was added; the LAST appended assistant message is that one.
+      if (res.partialContinuation) {
+        for (let i = appended.length - 1; i >= 0; i--) {
+          if (appended[i].role === 'assistant') {
+            appended[i].pendingContinuation = true
+            break
+          }
+        }
+      }
 
       // Seed the Diary cache from any successful food-entry tool
       // results (devnote #106). Joe's Diary stays empty during
@@ -1003,6 +1016,27 @@ export function ChatPage() {
           attachmentCount: attachments.length,
         })
         throw new Error(msg)
+      }
+      // #127 — soft-timeout-with-continuation is NOT surfaced as a
+      // red banner (the synthetic assistant bubble + Continue button
+      // is the user-facing surface). But we still want the auto-bug
+      // reporter to capture timeouts as a distinct signal so the
+      // metric stays visible in triage — without disrupting Joe's
+      // chat flow. Silent call: reportError without setError.
+      if (res.partialContinuation) {
+        void reportError(
+          `chat soft-timeout (continuation offered, ${res.partialContinuation.completedToolCount} tool action(s) completed)`,
+          {
+            component: 'chat-continuation',
+            detail: {
+              flow: 'chat-call',
+              stage: 'soft-timeout-continuation',
+              model,
+              attachmentCount: attachments.length,
+              failureCount: res.partialContinuation.completedToolCount,
+            },
+          },
+        )
       }
       if (res.persistError) {
         setUiError(`Some messages did not save: ${res.persistError}`, {
@@ -1213,6 +1247,34 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, queue, paused])
 
+  /**
+   * Lightweight dispatch for text-only sends triggered from inside
+   * the chat surface (#127 Continue button — and a useful primitive
+   * for any future inline-button affordance). Mirrors send()'s
+   * fire-or-queue branch but skips the upload + composer-clearing
+   * dance because the caller is supplying a final string, not a
+   * staged composer state.
+   */
+  function dispatchTextNow(text: string) {
+    if (isQueuing) return
+    const trimmed = text.trim()
+    if (!trimmed) return
+    if (pending || drainingRef.current) {
+      setQueue((q) => [
+        ...q,
+        {
+          id: uid(),
+          content: trimmed,
+          attachments: [],
+          preview: trimmed,
+          queuedAt: Date.now(),
+        },
+      ])
+      return
+    }
+    void fireMessage(trimmed, [])
+  }
+
   function cancelQueued(id: string) {
     setQueue((q) => q.filter((item) => item.id !== id))
   }
@@ -1270,6 +1332,7 @@ export function ChatPage() {
                 message={it.message}
                 toolResults={toolResults}
                 onOpenImages={openImages}
+                onContinue={() => dispatchTextNow('Continue.')}
               />
             ),
           )}
@@ -1609,10 +1672,18 @@ function ChatItem({
   message,
   toolResults,
   onOpenImages,
+  onContinue,
 }: {
   message: ChatMessage
   toolResults: Map<string, ToolResult>
   onOpenImages: (urls: string[], index: number) => void
+  /**
+   * Fires when the user taps the Continue button under a bubble
+   * flagged with pendingContinuation (#127). Parent owns the
+   * actual dispatch logic — this component just surfaces the
+   * affordance.
+   */
+  onContinue: () => void
 }) {
   if (message.role === 'tool') return null
 
@@ -1668,6 +1739,20 @@ function ChatItem({
         >
           <MessageBody content={message.content} role="assistant" onOpenImages={onOpenImages} />
         </div>
+      )}
+      {message.pendingContinuation && (
+        // #127 — soft-timeout handoff. The bubble above already
+        // explains what's left; this button is the one-tap shortcut.
+        // The user can also type "continue" / "go on" / "do the rest"
+        // and BASE_SYSTEM's TIME BUDGET section handles either path.
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onContinue}
+          className="rounded-md border border-sky-700/70 bg-sky-950/40 px-3 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-500 hover:bg-sky-900/50"
+        >
+          Continue →
+        </button>
       )}
     </div>
   )

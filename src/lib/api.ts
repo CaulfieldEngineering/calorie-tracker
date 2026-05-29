@@ -59,6 +59,26 @@ export interface ChatResponse {
   /** Set when the model call itself failed. The user's message was still
    *  saved (server persists user input first), so the chat is preserved. */
   modelError?: string
+  /**
+   * Set when the server's soft-watchdog (#134) fired AND we want the
+   * client to render a "Continue" affordance instead of the red error
+   * banner (#127). modelError is intentionally absent in this case —
+   * the trailing assistant message already carries a friendly summary
+   * of what got done; the client just needs to attach a continuation
+   * flag to that last bubble and stay quiet otherwise.
+   */
+  partialContinuation?: {
+    /** How many user-facing tool actions actually landed before the
+     *  watchdog cut us off. 0 means "nothing to brag about", which the
+     *  client uses to decide whether to soft-report the timeout to the
+     *  auto-bug reporter as a distinct signal. */
+    completedToolCount: number
+    /** Short prose summary of what got done — already baked into the
+     *  trailing assistant message; surfaced again here so non-render
+     *  callers (analytics, logs) can read it without re-walking the
+     *  message list. */
+    completedSummary: string
+  }
 }
 
 /**
