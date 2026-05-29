@@ -329,6 +329,35 @@ export function ChatPage() {
    *  effect can otherwise re-trigger before the pending=true commits). */
   const drainingRef = useRef(false)
   /**
+   * Auto-continuation chain state (devnote #128). When the server's
+   * soft watchdog fires and returns partialContinuation, the client
+   * auto-fires "Continue." up to MAX_AUTO_CONTINUE times in a row
+   * before falling back to the manual Continue button (#127). Counts
+   * reset to 0 on every user-initiated send so each new ask starts
+   * a fresh chain.
+   *
+   * Ref instead of state because the counter is read and written
+   * across fireMessage invocations that don't share a React render
+   * cycle — a state value would lag by one render. setMessages /
+   * pending below drive the visible UI; this ref is pure plumbing.
+   */
+  const MAX_AUTO_CONTINUE = 5
+  const autoContinueCountRef = useRef(0)
+  /**
+   * Bumped whenever fireMessage finishes with partialContinuation
+   * AND the auto-continue counter still has room. A useEffect
+   * watches this + the gates (pending / drainingRef / queue) and
+   * fires the next "Continue." once the prior turn's cleanup
+   * settles. Pure signal — value doesn't matter, only changes.
+   */
+  const [autoContinueTick, setAutoContinueTick] = useState(0)
+  /**
+   * UI surface for the chain. When > 1 the live-status indicator
+   * shows "(continuation N of 5)" so the user can tell a long
+   * task is running.
+   */
+  const [autoContinueProgress, setAutoContinueProgress] = useState(0)
+  /**
    * Lightbox state is now a (urls, index) tuple instead of a single src.
    * Multi-image chat bubbles (devnote #36) open the lightbox with the
    * whole bubble's urls so the user can paginate left/right through them.
@@ -949,7 +978,7 @@ export function ChatPage() {
         clearDeletions(queuedDeletions.map((q) => q.entryId))
       }
 
-      const appended: ChatMessage[] = res.newMessages.map((m) => ({
+      let appended: ChatMessage[] = res.newMessages.map((m) => ({
         id: uid(),
         role: m.role,
         content: m.content,
@@ -957,16 +986,36 @@ export function ChatPage() {
         tool_calls: m.tool_calls,
         createdAt: Date.now(),
       }))
-      // #127 — flag the trailing assistant message with
-      // pendingContinuation so the renderer attaches a "Continue"
-      // button. Server only sets res.partialContinuation when the
-      // soft watchdog fired AND a synthesised continuation message
-      // was added; the LAST appended assistant message is that one.
+      // #127/#128 — soft-watchdog handoff.
+      //
+      // If we have headroom in the auto-continue chain, DROP the
+      // synthesised handoff bubble (the trailing assistant message)
+      // and queue the next "Continue." automatically. The user
+      // never sees this back-and-forth; it just looks like one long
+      // operation.
+      //
+      // If we've already used all 5 auto-continues, KEEP the
+      // bubble + flag it pendingContinuation so the renderer
+      // attaches the manual Continue button as a fallback.
+      const willAutoContinue =
+        !!res.partialContinuation &&
+        autoContinueCountRef.current < MAX_AUTO_CONTINUE
       if (res.partialContinuation) {
-        for (let i = appended.length - 1; i >= 0; i--) {
-          if (appended[i].role === 'assistant') {
-            appended[i].pendingContinuation = true
-            break
+        if (willAutoContinue) {
+          // Drop the LAST assistant message (the handoff bubble).
+          for (let i = appended.length - 1; i >= 0; i--) {
+            if (appended[i].role === 'assistant') {
+              appended = [...appended.slice(0, i), ...appended.slice(i + 1)]
+              break
+            }
+          }
+        } else {
+          // Ceiling reached — flag for manual Continue button.
+          for (let i = appended.length - 1; i >= 0; i--) {
+            if (appended[i].role === 'assistant') {
+              appended[i].pendingContinuation = true
+              break
+            }
           }
         }
       }
@@ -1017,26 +1066,43 @@ export function ChatPage() {
         })
         throw new Error(msg)
       }
-      // #127 — soft-timeout-with-continuation is NOT surfaced as a
-      // red banner (the synthetic assistant bubble + Continue button
-      // is the user-facing surface). But we still want the auto-bug
-      // reporter to capture timeouts as a distinct signal so the
-      // metric stays visible in triage — without disrupting Joe's
-      // chat flow. Silent call: reportError without setError.
+      // #127/#128 — soft-timeout is silent (no red banner; the
+      // continuation chain or ceiling button is the user-facing
+      // surface). Still file the auto-bug as a distinct signal so
+      // the metric stays visible in triage.
       if (res.partialContinuation) {
+        const chainStep = autoContinueCountRef.current + 1
         void reportError(
-          `chat soft-timeout (continuation offered, ${res.partialContinuation.completedToolCount} tool action(s) completed)`,
+          `chat soft-timeout (auto-continue ${chainStep}/${MAX_AUTO_CONTINUE}, ${res.partialContinuation.completedToolCount} tool action(s) completed)`,
           {
             component: 'chat-continuation',
             detail: {
               flow: 'chat-call',
-              stage: 'soft-timeout-continuation',
+              stage: willAutoContinue ? 'soft-timeout-auto-continue' : 'soft-timeout-ceiling',
               model,
               attachmentCount: attachments.length,
               failureCount: res.partialContinuation.completedToolCount,
             },
           },
         )
+        if (willAutoContinue) {
+          autoContinueCountRef.current += 1
+          setAutoContinueProgress(autoContinueCountRef.current)
+          // Schedule the next "Continue." once the current turn's
+          // cleanup settles. The effect below picks this up.
+          setAutoContinueTick((t) => t + 1)
+        } else {
+          // Ceiling reached. Reset counter so the user's next
+          // (manual) Continue tap starts a fresh chain of 5.
+          autoContinueCountRef.current = 0
+          setAutoContinueProgress(0)
+        }
+      } else {
+        // Normal completion — chain ended naturally.
+        if (autoContinueCountRef.current > 0) {
+          autoContinueCountRef.current = 0
+          setAutoContinueProgress(0)
+        }
       }
       if (res.persistError) {
         setUiError(`Some messages did not save: ${res.persistError}`, {
@@ -1102,6 +1168,12 @@ export function ChatPage() {
    * without further upload latency at drain time.
    */
   async function send() {
+    // #128 — every user-initiated send starts a fresh auto-continue
+    // chain. If the user typed something mid-chain that's how the
+    // chain gets cancelled (the effect above also bails when it
+    // sees a queued user message).
+    autoContinueCountRef.current = 0
+    setAutoContinueProgress(0)
     // Diagnostic log (devnote #93). Joe was seeing a permanently
     // greyed-out Send button after the first message of a session.
     // Capture the state values at submit time so any future regression
@@ -1248,6 +1320,35 @@ export function ChatPage() {
   }, [pending, queue, paused])
 
   /**
+   * Auto-continue effect (#128). Fires the next "Continue." once
+   * the prior turn's cleanup settles (pending=false, queue empty,
+   * not paused, not currently draining or uploading). The
+   * autoContinueTick signal is bumped from inside fireMessage's
+   * success path whenever partialContinuation arrives AND the
+   * chain has room.
+   *
+   * Preempt-on-user-message rule: if the user typed something
+   * during the in-flight Continue (their message sits in `queue`),
+   * we ABANDON the auto-continue chain. The queued user message
+   * takes priority — Joe explicitly asked for new sends to
+   * interrupt the chain.
+   */
+  useEffect(() => {
+    if (autoContinueTick === 0) return
+    if (pending || drainingRef.current || isQueuing || paused) return
+    if (queue.length > 0) {
+      // User typed something mid-chain — drop the auto-continue
+      // and let the queue drain handle their new message.
+      autoContinueCountRef.current = 0
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setAutoContinueProgress(0)
+      return
+    }
+    void fireMessage('Continue.', [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoContinueTick, pending, queue, paused, isQueuing])
+
+  /**
    * Lightweight dispatch for text-only sends triggered from inside
    * the chat surface (#127 Continue button — and a useful primitive
    * for any future inline-button affordance). Mirrors send()'s
@@ -1357,7 +1458,19 @@ export function ChatPage() {
                 const base = liveStatus ?? 'Thinking…'
                 const ellipsis = base.endsWith('…') ? '' : '…'
                 const queued = queue.length > 0 ? ` (${queue.length} more queued)` : ''
-                return `${base}${ellipsis}${queued}`
+                // #128 — surface the auto-continue chain progress
+                // when we're past the first turn so a long task
+                // doesn't look like it's stuck on a single
+                // "Thinking…". Stays muted; same line as the rest.
+                // autoContinueProgress = N when we're currently in
+                // the Nth auto-continue (1 = first auto-fired turn).
+                // Display reads "continuation 1 of 5" up to
+                // "continuation 5 of 5".
+                const chain =
+                  autoContinueProgress > 0
+                    ? ` (continuation ${autoContinueProgress} of ${MAX_AUTO_CONTINUE})`
+                    : ''
+                return `${base}${ellipsis}${queued}${chain}`
               })()}
             </div>
           )}
