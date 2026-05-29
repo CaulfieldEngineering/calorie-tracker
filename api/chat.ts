@@ -1108,8 +1108,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   ;(res as FlushableRes).flushHeaders?.()
 
   let streamEnded = false
+  let finalEmitted = false
   const emit = (event: string, data: unknown) => {
     if (streamEnded) return
+    if (event === 'final') finalEmitted = true
     try {
       res.write(`event: ${event}\n`)
       res.write(`data: ${JSON.stringify(data)}\n\n`)
@@ -1127,6 +1129,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       /* already ended */
     }
   }
+
+  /**
+   * Soft watchdog (#134). The Vercel runtime hard-kills this function
+   * at maxDuration=60s with a SIGTERM that tears down the response
+   * socket before our outer try/catch can run — the client sees the
+   * stream close with no `final` or `error` event and surfaces
+   * "stream ended without a final response" (Joe's #133 report).
+   *
+   * The watchdog fires at 55s, aborts the in-flight OpenRouter
+   * stream so the inner `for await` throws cleanly, emits a `final`
+   * event carrying whatever newMessages have been persisted so far,
+   * and ends the stream. We get 5s of headroom before Vercel
+   * intervenes — enough for one emit + res.end roundtrip.
+   *
+   * The AbortController's signal is plumbed into callOpenRouterStream
+   * so a slow OR call also gets cancelled when the watchdog fires.
+   */
+  const SOFT_TIMEOUT_MS = 55_000
+  const orAbort = new AbortController()
+  let softTimedOut = false
+  const watchdogTimer = setTimeout(() => {
+    softTimedOut = true
+    orAbort.abort(new DOMException('chat: soft timeout', 'TimeoutError'))
+    console.warn(`[chat-stream] soft watchdog fired at ${SOFT_TIMEOUT_MS}ms`)
+    // The inner for-await over the OR stream catches the AbortError,
+    // sets modelError, breaks the round loop. The natural flow then
+    // reaches the friendlyModelError remap below, which detects
+    // softTimedOut and substitutes a user-actionable message before
+    // emitting 'final'. We do NOT emit from the timer itself — the
+    // natural flow needs to run the persistInline of the fallback
+    // assistant message first, which is what makes the next turn
+    // recoverable.
+  }, SOFT_TIMEOUT_MS)
 
   try {
     const body = req.body as {
@@ -1520,12 +1555,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         // events so the client renders them progressively. Tool-call
         // deltas accumulate by index and we reconstruct the
         // tool_calls array when the stream ends.
-        const stream = await callOpenRouterStream({
-          model,
-          messages: conversation,
-          tools: TOOLS,
-          temperature: 0.3,
-        })
+        const stream = await callOpenRouterStream(
+          {
+            model,
+            messages: conversation,
+            tools: TOOLS,
+            temperature: 0.3,
+          },
+          { signal: orAbort.signal },
+        )
         // Signal to the client that a fresh assistant message is
         // starting — round 0 wipes any prior in-progress buffer,
         // round 1+ starts a new bubble after the tool result above.
@@ -1704,9 +1742,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // user-facing fallback. Those should look like a bug, not
       // a chat message. Use the friendly sanitiser below and
       // log the raw error for triage.
-      const fallbackContent = modelError
-        ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
-        : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
+      //
+      // #134 — soft-timeout takes precedence over generic modelError
+      // wording so the user gets the actionable "break it into
+      // smaller asks" phrasing instead of "Something went wrong on
+      // my end — AbortError: aborted.".
+      const fallbackContent = softTimedOut
+        ? `That took longer than I'm allowed to spend on one turn. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).`
+        : modelError
+          ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
+          : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
       const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
       conversation.push(fallback)
       newMessages.push(fallback)
@@ -1726,11 +1771,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? 'Hit a rate limit — please try again in a moment.'
         : persistErrors.join('; ')
       : undefined
-    const friendlyModelError = modelError
-      ? /429|throttler|too many requests/i.test(modelError)
-        ? 'Hit a rate limit — please try again in a moment.'
-        : friendlyifyModelError(modelError)
+    // #134 — soft-timeout substitution. When the watchdog aborted
+    // the OR stream, modelError is some flavour of "AbortError:
+    // aborted" / "TimeoutError" — useless to the user. Substitute
+    // the user-actionable phrasing here so the fallback assistant
+    // bubble below ALSO picks it up via friendlyifyModelError.
+    const friendlyModelError = softTimedOut
+      ? 'That turn took too long and was cut short. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).'
       : modelError
+        ? /429|throttler|too many requests/i.test(modelError)
+          ? 'Hit a rate limit — please try again in a moment.'
+          : friendlyifyModelError(modelError)
+        : modelError
 
     emit('final', {
       newMessages,
@@ -1744,14 +1796,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Same friendly remap for the catch-all error path (#99 +
     // #116). Throttle gets one message; raw JS errors get a
     // different one; everything else passes through.
-    const message = /429|throttler|too many requests/i.test(rawMessage)
-      ? 'Hit a rate limit — please try again in a moment.'
-      : friendlyifyModelError(rawMessage)
-    // The stream is already open at this point — emit an error event
-    // and end the stream. Any client that's still reading will see
-    // the error and surface it. Don't try to switch back to a JSON
-    // 500 here — headers are committed.
-    emit('error', { message })
+    //
+    // #134 — when the soft watchdog aborted the OR stream the
+    // inner for-await throws an AbortError. We surface a
+    // dedicated soft-timeout message instead of the raw
+    // "AbortError: aborted" string so the user sees a sentence
+    // they can act on. The retry/cancel UX is the same as any
+    // other soft model error.
+    let message: string
+    if (softTimedOut || /aborted|timeout/i.test(rawMessage)) {
+      message =
+        'That turn took too long and was cut short. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).'
+    } else if (/429|throttler|too many requests/i.test(rawMessage)) {
+      message = 'Hit a rate limit — please try again in a moment.'
+    } else {
+      message = friendlyifyModelError(rawMessage)
+    }
+    // #134 — if we already emitted a final earlier (which happens
+    // when the watchdog fires before the catch), don't downgrade
+    // to an error event. Just close the stream cleanly.
+    if (!finalEmitted) emit('error', { message })
     endStream()
+  } finally {
+    // Always clear the watchdog and release the AbortController so
+    // a fast-path response doesn't leave an in-flight timer behind.
+    clearTimeout(watchdogTimer)
+    if (!orAbort.signal.aborted) orAbort.abort(new DOMException('chat: handler returned', 'AbortError'))
   }
 }
