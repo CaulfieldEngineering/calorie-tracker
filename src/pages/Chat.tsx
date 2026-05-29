@@ -25,7 +25,12 @@ import {
   type QueuedChatMessage,
 } from '../lib/chat-error'
 import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
-import { fileToAttachment, filesToAttachments, type ImageAttachment } from '../lib/images'
+import {
+  fileToAttachment,
+  filesToAttachments,
+  MAX_IMAGES_PER_SEND,
+  type ImageAttachment,
+} from '../lib/images'
 import { seedCacheFromToolResult } from '../lib/diary-cache'
 import { AttachButton } from '../components/AttachButton'
 import { EventCard } from '../components/EventCard'
@@ -788,35 +793,78 @@ export function ChatPage() {
     return out
   }, [messages])
 
+  /**
+   * Trim an incoming batch of files to the remaining image budget
+   * (devnote #126). Returns the accepted slice + a count of how
+   * many were dropped so the caller can surface a friendly note.
+   * Returning a positive `dropped` count is what triggers the
+   * "Attached X of Y — send these, then continue with the rest"
+   * message from setUiError.
+   */
+  function clampToImageBudget<T>(incoming: T[], stagedCount: number): { accepted: T[]; dropped: number } {
+    const remaining = Math.max(0, MAX_IMAGES_PER_SEND - stagedCount)
+    if (incoming.length <= remaining) return { accepted: incoming, dropped: 0 }
+    return { accepted: incoming.slice(0, remaining), dropped: incoming.length - remaining }
+  }
+
   async function addFiles(files: FileList | File[]) {
     setUiError(null)
+    const all = Array.from(files)
+    const { accepted, dropped } = clampToImageBudget(all, staged.length)
+    if (accepted.length === 0) {
+      setUiError(
+        `${MAX_IMAGES_PER_SEND}-image limit reached — send these first, then attach more.`,
+        { flow: 'attach-files', stage: 'limit-reached', dropped },
+      )
+      return
+    }
     try {
-      const next = await filesToAttachments(files)
+      const next = await filesToAttachments(accepted)
       if (next.length) setStaged((s) => [...s, ...next])
+      if (dropped > 0) {
+        setUiError(
+          `Attached ${accepted.length} of ${all.length} — ${MAX_IMAGES_PER_SEND}-image limit per send. Send these, then continue with the rest.`,
+          { flow: 'attach-files', stage: 'partial-accept', dropped },
+        )
+      }
     } catch (e) {
       setUiError(e instanceof Error ? e.message : String(e), {
         flow: 'attach-files',
-        fileCount: Array.from(files).length,
+        fileCount: accepted.length,
       })
     }
   }
 
   async function onPaste(e: React.ClipboardEvent) {
     const items = Array.from(e.clipboardData.items)
-    const files = items
+    const allFiles = items
       .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
       .map((it) => it.getAsFile())
       .filter((f): f is File => !!f)
-    if (!files.length) return
+    if (!allFiles.length) return
     e.preventDefault()
     setUiError(null)
+    const { accepted, dropped } = clampToImageBudget(allFiles, staged.length)
+    if (accepted.length === 0) {
+      setUiError(
+        `${MAX_IMAGES_PER_SEND}-image limit reached — send these first, then paste more.`,
+        { flow: 'paste-image', stage: 'limit-reached', dropped },
+      )
+      return
+    }
     try {
-      const atts = await Promise.all(files.map(fileToAttachment))
+      const atts = await Promise.all(accepted.map(fileToAttachment))
       setStaged((s) => [...s, ...atts])
+      if (dropped > 0) {
+        setUiError(
+          `Pasted ${accepted.length} of ${allFiles.length} — ${MAX_IMAGES_PER_SEND}-image limit per send.`,
+          { flow: 'paste-image', stage: 'partial-accept', dropped },
+        )
+      }
     } catch (err) {
       setUiError(err instanceof Error ? err.message : String(err), {
         flow: 'paste-image',
-        fileCount: files.length,
+        fileCount: accepted.length,
       })
     }
   }
@@ -1383,27 +1431,40 @@ export function ChatPage() {
             // nudges the strip back into alignment with the composer
             // padding so the leftmost thumbnail still lines up with
             // the AttachButton below.
-            <ul className="-mx-1 flex gap-2 overflow-x-auto px-1 py-1">
-              {staged.map((a) => (
-                <li key={a.id} className="relative shrink-0">
-                  <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-md object-cover" />
-                  <button
-                    type="button"
-                    // Keep textarea focus when removing a thumbnail so
-                    // the keyboard doesn't flap closed mid-edit (#71).
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => removeStaged(a.id)}
-                    aria-label="Remove attachment"
-                    className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <div className="-mx-1">
+              {/* #126 — quiet "(N/5)" budget hint appears once the user
+                  is at least 3 photos in so they see the cap coming. */}
+              {staged.length >= 3 && (
+                <div className="px-1 pb-0.5 text-[10px] uppercase tracking-wide text-slate-500">
+                  {staged.length}/{MAX_IMAGES_PER_SEND} images
+                </div>
+              )}
+              <ul className="flex gap-2 overflow-x-auto px-1 py-1">
+                {staged.map((a) => (
+                  <li key={a.id} className="relative shrink-0">
+                    <img src={a.dataUrl} alt="" className="h-16 w-16 rounded-md object-cover" />
+                    <button
+                      type="button"
+                      // Keep textarea focus when removing a thumbnail so
+                      // the keyboard doesn't flap closed mid-edit (#71).
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => removeStaged(a.id)}
+                      aria-label="Remove attachment"
+                      className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs text-slate-200 ring-1 ring-slate-700"
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           <div className="flex items-end gap-2">
-            <AttachButton onFiles={(f) => void addFiles(f)} />
+            <AttachButton
+              onFiles={(f) => void addFiles(f)}
+              disabled={staged.length >= MAX_IMAGES_PER_SEND}
+              disabledHint={`${MAX_IMAGES_PER_SEND}-image limit per send — send these first, then attach more`}
+            />
             <textarea
               ref={inputRef}
               rows={1}

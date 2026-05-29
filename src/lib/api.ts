@@ -333,7 +333,21 @@ export async function postChatStream(
     if (!res.ok) {
       noteCircuitFailure(res.status, retryAfterMs(res))
       const text = await res.text()
-      throw new Error(`chat (${res.status}): ${text.slice(0, 500)}`)
+      // #126 — when the server rejects with a structured JSON body
+      // carrying user_facing_hint (e.g. the too_many_images cap),
+      // surface that string verbatim into the banner instead of the
+      // raw "chat (400): {...json...}" wrapper. Falls through to the
+      // raw fallback when the body isn't JSON or has no hint.
+      let friendlyMessage: string | null = null
+      try {
+        const parsed = JSON.parse(text) as { user_facing_hint?: unknown }
+        if (typeof parsed.user_facing_hint === 'string' && parsed.user_facing_hint.trim()) {
+          friendlyMessage = parsed.user_facing_hint
+        }
+      } catch {
+        // not JSON — keep friendlyMessage null, raw fallback below
+      }
+      throw new Error(friendlyMessage ?? `chat (${res.status}): ${text.slice(0, 500)}`)
     }
     if (!res.body) {
       throw new Error('chat: response had no streaming body')
