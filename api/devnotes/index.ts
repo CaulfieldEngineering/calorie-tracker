@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
+  getAuthHeadersFromRequest,
   listAllRecords,
   tableIds,
   uploadDataUrl,
@@ -13,6 +14,7 @@ export const config = { maxDuration: 30 }
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const tableId = tableIds.devNotes()
+    const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'GET') {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined
@@ -22,12 +24,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         type ? `(Type,eq,${type})` : null,
       ].filter(Boolean).join('~and')
       // Paginate (devnote #90) — the devnotes table is at 90+ rows
-      // and growing; NocoDB caps single-page at 100. listAllRecords
+      // and growing; PostgREST caps single-page at 1000. listAllRecords
       // loops until isLastPage. limit param is no longer relevant.
       const result = await listAllRecords(tableId, {
         where: where || undefined,
         sort: '-CreatedAt',
-      })
+      }, auth)
       res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
       return
     }
@@ -35,7 +37,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'POST') {
       const body = req.body as Record<string, unknown>
 
-      // Pipe any inline data URLs through NocoDB storage. We tolerate per-image
+      // Pipe any inline data URLs through storage. We tolerate per-image
       // upload failures so the bug report itself isn't lost — partial
       // attachments beat losing the whole row. Failed uploads are reported in
       // the response so the UI can surface a soft warning.
@@ -47,7 +49,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       for (const item of rawAttachments) {
         if (typeof item !== 'string' || !item.startsWith('data:')) continue
         try {
-          const meta = await uploadDataUrl(item, 'devnote-attachments')
+          const meta = await uploadDataUrl(item, 'devnote-attachments', auth)
           attachments.push(meta)
         } catch (err) {
           uploadFailures.push(err instanceof Error ? err.message : String(err))
@@ -74,7 +76,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       if (attachments.length) fields.Attachment = attachments
 
-      const created = await createRecord(tableId, fields)
+      const created = await createRecord(tableId, fields, auth)
       res.status(201).json({
         ...(created as Record<string, unknown>),
         ...(uploadFailures.length ? { _uploadWarnings: uploadFailures } : {}),

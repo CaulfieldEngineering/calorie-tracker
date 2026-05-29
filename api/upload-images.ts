@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { uploadDataUrl } from './_lib/supabase.js'
+import { getAuthHeadersFromRequest, uploadDataUrl } from './_lib/supabase.js'
 
 /**
  * POST /api/upload-images
@@ -61,7 +61,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const path = typeof body.path === 'string' && body.path.trim()
       ? body.path.trim()
       : 'chat-attachments'
-    const meta = await uploadDataUrl(body.image, path)
+    const auth = getAuthHeadersFromRequest(req)
+    const meta = await uploadDataUrl(body.image, path, auth)
     res.status(200).json({ attachment: meta })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
