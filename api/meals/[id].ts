@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   deleteRecord,
+  getAuthHeadersFromRequest,
   listRecords,
   tableIds,
   updateRecord,
@@ -24,12 +25,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const tableId = tableIds.meals()
+    const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'GET') {
       const result = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
-      })
+      }, auth)
       const row = result.list[0]
       if (!row) {
         res.status(404).json({ error: 'not found' })
@@ -66,7 +68,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const existing = await listRecords<Record<string, unknown>>(tableId, {
           where: `(Id,eq,${id})`,
           limit: 1,
-        })
+        }, auth)
         const before = existing.list[0]
         let combined: NocoAttachmentMeta[] = []
         const beforePhotos = before?.Photos
@@ -82,7 +84,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         for (const item of rawNew) {
           if (typeof item !== 'string' || !item.startsWith('data:')) continue
           try {
-            const meta = await uploadDataUrl(item, 'meal-photos')
+            const meta = await uploadDataUrl(item, 'meal-photos', auth)
             combined.push(meta)
           } catch (err) {
             uploadFailures.push(err instanceof Error ? err.message : String(err))
@@ -91,7 +93,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         patch.Photos = combined
       }
 
-      const updated = await updateRecord(tableId, id, patch)
+      const updated = await updateRecord(tableId, id, patch, auth)
       res.status(200).json({
         ...(updated as Record<string, unknown>),
         ...(uploadFailures.length ? { _uploadWarnings: uploadFailures } : {}),
@@ -100,7 +102,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (req.method === 'DELETE') {
-      await deleteRecord(tableId, id)
+      await deleteRecord(tableId, id, auth)
       res.status(204).end()
       return
     }

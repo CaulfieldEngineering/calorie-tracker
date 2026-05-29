@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, tableIds } from './_lib/supabase.js'
+import { createRecord, getAuthHeadersFromRequest, tableIds } from './_lib/supabase.js'
 
 /**
  * POST /api/chat-event
@@ -64,6 +64,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const tableId = tableIds.chatHistory()
+    const auth = getAuthHeadersFromRequest(req)
     const entryId = Number(body.entry.Id)
 
     // Stable-ish unique id with a manual_ prefix so it's never confused
@@ -105,7 +106,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       Attachments: null,
       ToolCalls: JSON.stringify(assistantToolCalls),
       ToolCallId: null,
-    })
+    }, auth)
 
     await createRecord(tableId, {
       Role: 'tool',
@@ -113,7 +114,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       Attachments: null,
       ToolCalls: null,
       ToolCallId: callId,
-    })
+    }, auth)
 
     res.status(200).json({ ok: true, callId })
   } catch (err) {

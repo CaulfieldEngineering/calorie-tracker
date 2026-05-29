@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
+  getAuthHeadersFromRequest,
   listAllRecords,
   tableIds,
   uploadDataUrl,
@@ -27,6 +28,7 @@ export const config = { maxDuration: 30 }
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const tableId = tableIds.meals()
+    const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'GET') {
       const q = typeof req.query.query === 'string' ? req.query.query.trim() : ''
@@ -34,11 +36,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const where = q
         ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`
         : undefined
-      // Paginate (devnote #90) — Meals can grow past NocoDBs 100-row
-      // single-page cap. listAllRecords loops; the limit param above
-      // was effectively 100 in practice and a power user could lose
+      // Paginate (devnote #90) — Meals can grow past PostgREST's 1000-row
+      // single-page cap eventually. listAllRecords loops; the limit param
+      // above was effectively 100 in practice and a power user could lose
       // saved meals from the picker.
-      const result = await listAllRecords(tableId, { where, sort })
+      const result = await listAllRecords(tableId, { where, sort }, auth)
       res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
       return
     }
@@ -53,7 +55,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       for (const item of rawPhotos) {
         if (typeof item !== 'string' || !item.startsWith('data:')) continue
         try {
-          const meta = await uploadDataUrl(item, 'meal-photos')
+          const meta = await uploadDataUrl(item, 'meal-photos', auth)
           photos.push(meta)
         } catch (err) {
           uploadFailures.push(err instanceof Error ? err.message : String(err))
@@ -72,7 +74,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       if (photos.length) fields.Photos = photos
 
-      const created = await createRecord<Record<string, unknown>>(tableId, fields)
+      const created = await createRecord<Record<string, unknown>>(tableId, fields, auth)
       res.status(201).json({
         ...created,
         ...(uploadFailures.length ? { _uploadWarnings: uploadFailures } : {}),

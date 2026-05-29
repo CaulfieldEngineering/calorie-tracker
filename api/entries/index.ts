@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, listAllRecords, tableIds } from '../_lib/supabase.js'
+import { createRecord, getAuthHeadersFromRequest, listAllRecords, tableIds } from '../_lib/supabase.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
@@ -35,6 +35,13 @@ function cacheKey(from: string | undefined, to: string | undefined): string {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const tableId = tableIds.foodEntries()
+    const auth = getAuthHeadersFromRequest(req)
+    // #120 Phase D — only cache when running in service-role mode.
+    // Once Phase E ships and requests carry user JWTs, multi-user
+    // cross-pollination through a shared cache would be catastrophic
+    // (Joe's row served from cache to wife's request). Service-role
+    // mode is single-tenant by construction so the cache stays safe.
+    const cacheable = auth.apikey === process.env.SUPABASE_SERVICE_ROLE_KEY
 
     if (req.method === 'GET') {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
@@ -43,17 +50,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const now = Date.now()
 
       // Fresh-cache fast path (#106). When a cached response is
-      // still within TTL, serve immediately without touching
-      // NocoDB. Reduces throttle pressure during burst-load
+      // still within TTL, serve immediately without touching the
+      // database. Reduces throttle pressure during burst-load
       // scenarios (Diary range change + immediate refetch).
-      const cached = cache.get(key)
-      if (cached && now - cached.cachedAt < TTL_MS) {
-        res.status(200).json({
-          ...cached.payload,
-          cached: true,
-          cachedAt: cached.cachedAt,
-        })
-        return
+      if (cacheable) {
+        const cached = cache.get(key)
+        if (cached && now - cached.cachedAt < TTL_MS) {
+          res.status(200).json({
+            ...cached.payload,
+            cached: true,
+            cachedAt: cached.cachedAt,
+          })
+          return
+        }
       }
 
       const where = [
@@ -66,16 +75,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const result = await listAllRecords(tableId, {
         where: where || undefined,
         sort: '-DateTime',
-      })
+      }, auth)
       const payload = { list: result.list, pageInfo: result.pageInfo }
-      cache.set(key, { payload, cachedAt: now })
+      if (cacheable) cache.set(key, { payload, cachedAt: now })
       res.status(200).json(payload)
       return
     }
 
     if (req.method === 'POST') {
       const body = req.body as Record<string, unknown>
-      const created = await createRecord(tableId, body)
+      const created = await createRecord(tableId, body, auth)
       // Invalidate the cache — a POST changed the underlying data.
       cache.clear()
       res.status(201).json(created)
