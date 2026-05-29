@@ -999,7 +999,7 @@ export async function executeTool(
           const before = await listRecords<Record<string, unknown>>(tableId, {
             where: `(Id,eq,${id})`,
             limit: 1,
-          })
+          }, ctx.auth)
           const row = before.list[0]
           if (row) {
             if (typeof row.Title === 'string') existingTitle = row.Title
@@ -1040,11 +1040,11 @@ export async function executeTool(
       if (args.attach_recent_images === true && ctx.recentUserAttachments?.length) {
         fields.Photos = ctx.recentUserAttachments
       }
-      const created = (await createRecord(tableId, fields)) as { Id: number }
+      const created = (await createRecord(tableId, fields, ctx.auth)) as { Id: number }
       const fetched = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${created.Id})`,
         limit: 1,
-      })
+      }, ctx.auth)
       return { ok: true, action: 'logged', entry: fetched.list[0] ?? { Id: created.Id, ...fields } }
     }
 
@@ -1076,11 +1076,11 @@ export async function executeTool(
         try {
           const fields = normalizeArgs(e, ctx.clientNow, /* defaultDateTime */ true)
           if (carried) fields.Photos = carried
-          const created = (await createRecord(tableId, fields)) as { Id: number }
+          const created = (await createRecord(tableId, fields, ctx.auth)) as { Id: number }
           const fetched = await listRecords<Record<string, unknown>>(tableId, {
             where: `(Id,eq,${created.Id})`,
             limit: 1,
-          })
+          }, ctx.auth)
           entriesOut.push(fetched.list[0] ?? { Id: created.Id, ...fields })
         } catch (err) {
           failedIndices.push(i + 1)
@@ -1122,7 +1122,7 @@ export async function executeTool(
       const beforeList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
-      })
+      }, ctx.auth)
       const before = beforeList.list[0]
       const { entry_id: _entryId, ...rest } = args
       void _entryId
@@ -1131,11 +1131,11 @@ export async function executeTool(
       // silently reset an existing row's timestamp when the AI doesn't
       // include `datetime` in its update args.
       const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
-      await updateRecord(tableId, id, fields)
+      await updateRecord(tableId, id, fields, ctx.auth)
       const afterList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
-      })
+      }, ctx.auth)
       return { ok: true, action: 'updated', before, entry: afterList.list[0] }
     }
 
@@ -1167,16 +1167,16 @@ export async function executeTool(
           const beforeList = await listRecords<Record<string, unknown>>(tableId, {
             where: `(Id,eq,${id})`,
             limit: 1,
-          })
+          }, ctx.auth)
           const before = beforeList.list[0]
           const { entry_id: _eid, ...rest } = e
           void _eid
           const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
-          await updateRecord(tableId, id, fields)
+          await updateRecord(tableId, id, fields, ctx.auth)
           const afterList = await listRecords<Record<string, unknown>>(tableId, {
             where: `(Id,eq,${id})`,
             limit: 1,
-          })
+          }, ctx.auth)
           if (before) beforeOut.push(before)
           entriesOut.push(afterList.list[0] ?? { Id: id, ...fields })
         } catch (err) {
@@ -1217,9 +1217,9 @@ export async function executeTool(
       const beforeList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
         limit: 1,
-      })
+      }, ctx.auth)
       const before = beforeList.list[0]
-      await deleteRecord(tableId, id)
+      await deleteRecord(tableId, id, ctx.auth)
       return { ok: true, action: 'deleted', before }
     }
 
@@ -1248,7 +1248,7 @@ export async function executeTool(
       const snapshotResp = await listRecords<Record<string, unknown>>(tableId, {
         where,
         limit: Math.max(1, ids.length),
-      })
+      }, ctx.auth)
       const beforeMap = new Map<number, Record<string, unknown>>()
       for (const row of snapshotResp.list) {
         const rid = Number(row.Id)
@@ -1261,7 +1261,7 @@ export async function executeTool(
       // anyway, so we issue one DELETE per id.
       for (const id of ids) {
         try {
-          await deleteRecord(tableId, id)
+          await deleteRecord(tableId, id, ctx.auth)
           const row = beforeMap.get(id)
           if (row) before_many.push(row)
         } catch (err) {
@@ -1307,7 +1307,7 @@ export async function executeTool(
       const result = await listAllRecords<Record<string, unknown>>(tableId, {
         where: where || undefined,
         sort: '-DateTime',
-      })
+      }, ctx.auth)
       const filtered =
         from || to
           ? result.list.filter((e) => {
@@ -1339,7 +1339,7 @@ export async function executeTool(
       if (args.attach_recent_images === true && ctx.recentUserAttachments?.length) {
         fields.Attachment = ctx.recentUserAttachments
       }
-      const created = (await createRecord(devNoteTable, fields)) as Record<string, unknown>
+      const created = (await createRecord(devNoteTable, fields, ctx.auth)) as Record<string, unknown>
       return { ok: true, action: 'devnote', devnote: { ...fields, Id: created.Id } }
     }
 
@@ -1355,7 +1355,7 @@ export async function executeTool(
         where,
         sort,
         limit: 50,
-      })
+      }, ctx.auth)
       return { ok: true, action: 'meals_listed', meals: result.list }
     }
 
@@ -1370,7 +1370,7 @@ export async function executeTool(
         const seedRow = await listRecords<Record<string, unknown>>(tableIds.foodEntries(), {
           where: `(Id,eq,${sourceId})`,
           limit: 1,
-        })
+        }, ctx.auth)
         const r = seedRow.list[0]
         if (r) {
           seed = {
@@ -1400,7 +1400,7 @@ export async function executeTool(
         Tags: typeof args.tags === 'string' ? args.tags : '',
         UsageCount: 0,
       }
-      const created = (await createRecord(mealsTable, fields)) as Record<string, unknown>
+      const created = (await createRecord(mealsTable, fields, ctx.auth)) as Record<string, unknown>
       return { ok: true, action: 'meal_saved', meal: { ...fields, Id: created.Id } }
     }
 
@@ -1417,7 +1417,7 @@ export async function executeTool(
       const mealRow = await listRecords<Record<string, unknown>>(mealsTable, {
         where: `(Id,eq,${mealId})`,
         limit: 1,
-      })
+      }, ctx.auth)
       const meal = mealRow.list[0]
       if (!meal) {
         return failure(
@@ -1484,18 +1484,18 @@ export async function executeTool(
       if (mealPhotos.length) fields.Photos = mealPhotos
 
       const entryTable = tableIds.foodEntries()
-      const created = (await createRecord(entryTable, fields)) as { Id: number }
+      const created = (await createRecord(entryTable, fields, ctx.auth)) as { Id: number }
       const entryFetched = await listRecords<Record<string, unknown>>(entryTable, {
         where: `(Id,eq,${created.Id})`,
         limit: 1,
-      })
+      }, ctx.auth)
 
       // Bump UsageCount so most-logged sort surfaces favourite meals.
       // Best-effort — failure here doesn't block the entry insert.
       try {
         await updateRecord(mealsTable, mealId, {
           UsageCount: Number(meal.UsageCount ?? 0) + 1,
-        })
+        }, ctx.auth)
       } catch {
         // ignore
       }

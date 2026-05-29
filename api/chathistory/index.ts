@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { listAllRecords, tableIds } from '../_lib/supabase.js'
+import { getAuthHeadersFromRequest, listAllRecords, tableIds } from '../_lib/supabase.js'
 
 /** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
 export const config = { maxDuration: 30 }
@@ -26,9 +26,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const auth = getAuthHeadersFromRequest(req)
     const result = await listAllRecords<Record<string, unknown>>(tableIds.chatHistory(), {
       sort: 'Id',
-    })
+    }, auth)
     console.log(
       `[chathistory] returned ${result.list.length} rows in ${result.pagesFetched} page(s); totalRows=${result.pageInfo.totalRows}`,
     )
