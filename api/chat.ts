@@ -1095,7 +1095,7 @@ function toolPhaseLabel(toolName: string, rawArgs: string): string {
  * either a stale PWA bundle (didn't pick up #126 yet) OR a non-app
  * caller. If you change the number here, change it there too.
  */
-const MAX_IMAGES_PER_SEND = 5
+const MAX_IMAGES_PER_SEND = 4
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
