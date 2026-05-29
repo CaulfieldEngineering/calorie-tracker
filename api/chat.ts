@@ -1087,10 +1087,44 @@ function toolPhaseLabel(toolName: string, rawArgs: string): string {
   }
 }
 
+/**
+ * Server-side mirror of src/lib/images.ts MAX_IMAGES_PER_SEND (#126).
+ * Hard cap on images per chat call — the safety net below uses it to
+ * reject before we ever commit SSE headers. The client enforces the
+ * same number at attach / paste time, so reaching this branch means
+ * either a stale PWA bundle (didn't pick up #126 yet) OR a non-app
+ * caller. If you change the number here, change it there too.
+ */
+const MAX_IMAGES_PER_SEND = 5
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
     return
+  }
+
+  // #126 — image-count gate runs BEFORE any SSE headers are committed
+  // so we can still return a plain JSON 400. Once flushHeaders has run
+  // (below) the response is locked into text/event-stream and we'd be
+  // forced to surface this via an in-stream `error` event instead.
+  {
+    const rawMessage = (req.body as { message?: { content?: unknown } } | undefined)?.message
+    const content = rawMessage?.content
+    if (Array.isArray(content)) {
+      const imageCount = content.filter(
+        (p) => p && typeof p === 'object' && (p as { type?: unknown }).type === 'image_url',
+      ).length
+      if (imageCount > MAX_IMAGES_PER_SEND) {
+        console.warn(`[chat] rejecting request: ${imageCount} images > ${MAX_IMAGES_PER_SEND} cap`)
+        res.status(400).json({
+          error: 'too_many_images',
+          user_facing_hint: `Maximum ${MAX_IMAGES_PER_SEND} images per message. Send them in batches.`,
+          imageCount,
+          max: MAX_IMAGES_PER_SEND,
+        })
+        return
+      }
+    }
   }
 
   // P0 (#103): SSE streaming. Emit progressive phase events so the

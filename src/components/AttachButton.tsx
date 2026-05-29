@@ -4,9 +4,18 @@ import { setComposerFocused } from '../lib/composer-focus'
 
 interface Props {
   onFiles: (files: FileList) => void
+  /**
+   * When true the button is greyed out and the file picker doesn't
+   * open. Used by Chat.tsx to enforce MAX_IMAGES_PER_SEND (#126).
+   * The aria-label switches to the limit message so screen readers
+   * explain why the button doesn't respond.
+   */
+  disabled?: boolean
+  /** Title-attribute tooltip shown on hover when disabled. */
+  disabledHint?: string
 }
 
-export function AttachButton({ onFiles }: Props) {
+export function AttachButton({ onFiles, disabled = false, disabledHint }: Props) {
   const ref = useRef<HTMLInputElement>(null)
 
   return (
@@ -18,6 +27,7 @@ export function AttachButton({ onFiles }: Props) {
         // click fires (devnote #71 — same issue the Send button had).
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
+          if (disabled) return
           // Diagnostic (#95). Joe reported that attaching a photo
           // was occasionally taking him to Settings and leaving the
           // bottom nav locked. Log the click so the next bad-flow
@@ -37,8 +47,10 @@ export function AttachButton({ onFiles }: Props) {
           setComposerFocused(false)
           ref.current?.click()
         }}
-        aria-label="Attach photo"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+        disabled={disabled}
+        aria-label={disabled ? (disabledHint ?? 'Attach photo (limit reached)') : 'Attach photo'}
+        title={disabled ? disabledHint : undefined}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-800 disabled:hover:text-slate-400"
       >
         <Plus size={18} strokeWidth={1.75} />
       </button>
