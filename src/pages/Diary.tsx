@@ -4,6 +4,7 @@ import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { deleteEntry, listEntries, recordManualDeletionEvent } from '../lib/api'
 import { readEntryCache, writeEntryCache } from '../lib/diary-cache'
+import { aggregateByLocalDay, type DayRollup } from '../lib/diary-aggregate'
 import { reportError } from '../lib/errorReporter'
 import { loadSettings } from '../lib/settings'
 import { queueDeletion } from '../lib/deletion-queue'
@@ -65,15 +66,6 @@ function formatTime(iso: string): string {
   const d = parseEntryDateTime(iso)
   if (isNaN(d.getTime())) return iso
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-}
-
-function formatDateTime(iso: string): string {
-  if (!iso) return ''
-  const d = parseEntryDateTime(iso)
-  if (isNaN(d.getTime())) return iso
-  const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-  return `${date} · ${time}`
 }
 
 /**
@@ -476,12 +468,22 @@ export function DiaryPage() {
       ) : (
         <RangeView
           entries={visibleEntries}
-          totals={totals}
           loading={loading}
           error={error}
           onRetry={() => setRefetchTick((n) => n + 1)}
           offsetMinutes={offsetMinutes}
-          onOpenEntry={setDetailEntry}
+          range={range}
+          from={local.from}
+          to={local.to}
+          dailyKcalTarget={settings.dailyKcal}
+          onJumpToDay={(dateStr) => {
+            // Construct a noon-local Date so DST edges / TZ math
+            // don't accidentally land us on the prior day.
+            const [y, m, d] = dateStr.split('-').map(Number)
+            const target = new Date(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0)
+            setAnchor(target)
+            setRange('day')
+          }}
         />
       )}
 
@@ -807,72 +809,121 @@ function MacroChip({
   )
 }
 
+/**
+ * Per-day summary view used by week + month tabs (devnote #129).
+ *
+ * Joe asked for kcal + macro totals per day, NOT the meal-level
+ * breakdown. Each row is a single day. Tap drills into the Day
+ * view at that date (onJumpToDay → setRange('day') + setAnchor).
+ *
+ * Header card shows period-wide aggregates: total, average per
+ * logged day, deficit/surplus, days-logged ratio. Aggregation
+ * logic lives in src/lib/diary-aggregate.ts so the upcoming
+ * #125 reports can reuse it.
+ */
 function RangeView({
   entries,
-  totals,
   loading,
   error,
   onRetry,
   offsetMinutes,
-  onOpenEntry,
+  range,
+  from,
+  to,
+  dailyKcalTarget,
+  onJumpToDay,
 }: {
   entries: FoodEntry[]
-  totals: Totals
   loading: boolean
   error: string | null
   onRetry: () => void
   offsetMinutes: number
-  onOpenEntry: (e: FoodEntry) => void
+  range: Range
+  from: string
+  to: string
+  dailyKcalTarget: number
+  onJumpToDay: (date: string) => void
 }) {
+  const rollup = useMemo(
+    () => aggregateByLocalDay(entries, offsetMinutes, { from, to }, dailyKcalTarget),
+    [entries, offsetMinutes, from, to, dailyKcalTarget],
+  )
+  // Newest first — Joe's spec.
+  const orderedDays = useMemo(() => rollup.days.slice().reverse(), [rollup.days])
+  const noEntriesYet = rollup.daysWithEntries === 0
+
+  // Deficit sign convention: positive = under target across the
+  // whole period (good if user is trying to lose). Render emerald
+  // for under, rose for over, slate when basically flat (±100 over
+  // the entire period is noise).
+  const periodDeficitTone =
+    rollup.totalDeficit > 100
+      ? 'text-emerald-400'
+      : rollup.totalDeficit < -100
+        ? 'text-rose-400'
+        : 'text-slate-300'
+  const deficitLabel = rollup.totalDeficit >= 0 ? 'deficit' : 'surplus'
+  const deficitAbs = Math.abs(Math.round(rollup.totalDeficit))
+
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
       <div className="mx-auto max-w-3xl space-y-4">
+        {/* Period summary card: total / avg / deficit / days-logged.
+            Compact 4-stat grid that fits one row on most viewports
+            and stacks 2x2 on narrow phones. */}
         <div className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-5">
-          <div className="text-[11px] uppercase tracking-wide text-slate-500">Total</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-4xl font-semibold tracking-tight tabular-nums text-slate-100">
-              {Math.round(totals.calories)}
-            </span>
-            <span className="text-sm text-slate-500">kcal</span>
+          <div className="text-[11px] uppercase tracking-wide text-slate-500">
+            {range === 'week' ? 'Week summary' : 'Month summary'} · {rollup.daysWithEntries} of {rollup.totalDays} days logged
           </div>
-          <div className="mt-3 grid grid-cols-3 gap-4 text-xs text-slate-400">
-            <RangeMacro label="Protein" value={totals.protein} />
-            <RangeMacro label="Carbs" value={totals.carbs} />
-            <RangeMacro label="Fat" value={totals.fat} />
+          <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <RangeStat
+              label="Total"
+              value={Math.round(rollup.totalCalories).toLocaleString()}
+              unit="kcal"
+            />
+            <RangeStat
+              label="Avg / logged day"
+              value={Math.round(rollup.avgCalories).toLocaleString()}
+              unit="kcal"
+              muted={rollup.daysWithEntries === 0}
+            />
+            <RangeStat
+              label={`Period ${deficitLabel}`}
+              value={deficitAbs.toLocaleString()}
+              unit="kcal"
+              tone={periodDeficitTone}
+            />
+            <RangeStat
+              label="Avg P / C / F"
+              value={`${Math.round(rollup.avgProtein)} · ${Math.round(rollup.avgCarbs)} · ${Math.round(rollup.avgFat)}`}
+              unit="g"
+              muted={rollup.daysWithEntries === 0}
+            />
           </div>
         </div>
 
         {loading && entries.length === 0 && !error && <SkeletonList count={4} />}
         {error && <ErrorBanner message={error} onRetry={onRetry} />}
 
-        {!loading && entries.length === 0 && !error && (
+        {!loading && noEntriesYet && !error && (
           <div className="rounded-md border border-dashed border-slate-800 px-4 py-10 text-center text-xs text-slate-500">
-            No entries.
+            No entries logged this {range}. Head to{' '}
+            <span className="font-medium text-slate-300">Chat</span> to log something.
           </div>
         )}
 
-        <ul className="space-y-2">
-          {entries.map((e) => (
-            <li key={e.Id}>
-              <button
-                type="button"
-                onClick={() => onOpenEntry(e)}
-                className="block w-full rounded-md border border-slate-800/60 bg-slate-900/40 p-3 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/70"
-              >
-                <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-wide text-slate-500">
-                  <span>
-                    {formatDateTime(e.DateTime)} · {entryMeal(e, offsetMinutes)}
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-300">
-                    {Math.round(e.Calories ?? 0)} kcal
-                  </span>
-                </div>
-                <div className="mt-1 text-sm font-medium text-slate-100">{deriveEntryTitle(e)}</div>
-                <div className="mt-1 text-[11px] text-slate-500">
-                  P {Math.round(e.Protein_g ?? 0)}g · C {Math.round(e.Carbs_g ?? 0)}g · F{' '}
-                  {Math.round(e.Fat_g ?? 0)}g
-                </div>
-              </button>
+        {/* Per-day rows. Always renders one row per calendar day,
+            even when empty, so the user sees the full ladder of
+            the week / month at a glance. */}
+        <ul className="space-y-1.5">
+          {orderedDays.map((day) => (
+            <li key={day.date}>
+              <DayRollupRow
+                day={day}
+                range={range}
+                dailyKcalTarget={dailyKcalTarget}
+                onTap={() => onJumpToDay(day.date)}
+              />
             </li>
           ))}
         </ul>
@@ -881,11 +932,125 @@ function RangeView({
   )
 }
 
-function RangeMacro({ label, value }: { label: string; value: number }) {
+/**
+ * Single per-day row in the range view (#129). Whole row is
+ * tappable — drills into Day view for that date.
+ */
+function DayRollupRow({
+  day,
+  range,
+  dailyKcalTarget,
+  onTap,
+}: {
+  day: DayRollup
+  range: Range
+  dailyKcalTarget: number
+  onTap: () => void
+}) {
+  const isEmpty = day.count === 0
+  // Per-day tone: same thresholds as the period card (small
+  // |diff| stays neutral so noisy ±5 kcal misses don't shout).
+  // For an empty day stay neutral too — no judgement on days the
+  // user simply hasn't logged yet.
+  const tone = isEmpty
+    ? 'text-slate-500'
+    : day.calories > dailyKcalTarget + 100
+      ? 'text-rose-400'
+      : day.calories < dailyKcalTarget - 100
+        ? 'text-emerald-400'
+        : 'text-slate-100'
+  const diff = day.calories - dailyKcalTarget
+  const diffLabel = isEmpty ? '—' : diff >= 0 ? `+${Math.round(diff)}` : `${Math.round(diff)}`
+  return (
+    <button
+      type="button"
+      onClick={onTap}
+      className="block w-full rounded-md border border-slate-800/60 bg-slate-900/40 px-3 py-2.5 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/70"
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-sm font-medium text-slate-200">
+          {formatDayLabel(day.date, range)}
+        </span>
+        <span className="flex items-baseline gap-1.5 font-mono text-sm tabular-nums">
+          <span className={tone}>{isEmpty ? '—' : Math.round(day.calories).toLocaleString()}</span>
+          {!isEmpty && <span className="text-[10px] text-slate-600">/ {dailyKcalTarget}</span>}
+          {!isEmpty && (
+            <span className={`text-[10px] ${diff >= 0 ? 'text-rose-400/80' : 'text-emerald-400/80'}`}>
+              {diffLabel}
+            </span>
+          )}
+        </span>
+      </div>
+      {!isEmpty && (
+        <div className="mt-1 text-[11px] tabular-nums text-slate-500">
+          <span className="text-emerald-400/80">P{Math.round(day.protein)}</span>
+          <span className="mx-1 text-slate-700">·</span>
+          <span className="text-amber-400/80">C{Math.round(day.carbs)}</span>
+          <span className="mx-1 text-slate-700">·</span>
+          <span className="text-sky-400/80">F{Math.round(day.fat)}</span>
+          <span className="mx-1.5 text-slate-700">·</span>
+          <span className="text-slate-500">
+            {day.count} {day.count === 1 ? 'entry' : 'entries'}
+          </span>
+        </div>
+      )}
+      {isEmpty && (
+        <div className="mt-1 text-[11px] italic text-slate-600">no entries</div>
+      )}
+    </button>
+  )
+}
+
+/**
+ * Format the YYYY-MM-DD date string for a day-row header. Week
+ * view leads with weekday (e.g. "Mon · May 27") since the row's
+ * day-of-week is the primary cue; month view skips the weekday
+ * since 28-31 rows reading "Mon Tue Wed…" gets noisy.
+ */
+function formatDayLabel(yyyyMmDd: string, range: Range): string {
+  const [y, m, d] = yyyyMmDd.split('-').map(Number)
+  const dt = new Date(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0)
+  if (range === 'week') {
+    return dt.toLocaleDateString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+    })
+  }
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/**
+ * Period-summary stat tile used by the RangeView header card.
+ * value already formatted by the caller (so locale-thousands and
+ * macro joining stay close to their domain logic).
+ */
+function RangeStat({
+  label,
+  value,
+  unit,
+  tone,
+  muted,
+}: {
+  label: string
+  value: string
+  unit: string
+  tone?: string
+  muted?: boolean
+}) {
   return (
     <div>
       <div className="text-[10px] uppercase tracking-wide text-slate-600">{label}</div>
-      <div className="font-mono text-sm tabular-nums text-slate-200">{Math.round(value)}g</div>
+      <div className="mt-1 flex items-baseline gap-1.5">
+        <span
+          className={`font-mono text-lg font-semibold tabular-nums ${
+            tone ?? (muted ? 'text-slate-500' : 'text-slate-100')
+          }`}
+        >
+          {value}
+        </span>
+        <span className="text-[10px] text-slate-600">{unit}</span>
+      </div>
     </div>
   )
 }
