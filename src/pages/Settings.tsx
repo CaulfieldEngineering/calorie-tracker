@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, RefreshCw } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { ChevronRight, LogOut, RefreshCw } from 'lucide-react'
 import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { DevNotesModal } from '../components/DevNotesModal'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
+import { useAuth } from '../contexts/AuthContext'
 
 const REASONING_PRESETS = [
   'anthropic/claude-sonnet-4.6',
@@ -24,6 +26,23 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings())
   const [devNotesOpen, setDevNotesOpen] = useState(false)
   const [openNoteCount, setOpenNoteCount] = useState<number | null>(null)
+  const { user, configured, signOut } = useAuth()
+  const navigate = useNavigate()
+  const [signingOut, setSigningOut] = useState(false)
+
+  async function handleSignOut() {
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      await signOut()
+    } finally {
+      setSigningOut(false)
+      // Navigate even on failure — supabase-js still wipes local
+      // session state on a network-failed signOut, and AuthGate
+      // will bounce back to /login on the next render anyway.
+      navigate('/login', { replace: true })
+    }
+  }
 
   useEffect(() => {
     saveSettings(settings)
@@ -129,6 +148,34 @@ export function SettingsPage() {
             </span>
             <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
           </button>
+
+          {/*
+            Account section (#120 Phase E). Only renders when auth is
+            actually configured — in single-user fallback mode there's
+            no session to sign out of, so the section would just be
+            noise. Shows the signed-in email so Joe can confirm which
+            account the JWT belongs to before signing out.
+          */}
+          {configured && user && (
+            <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+              <h2 className="text-sm font-semibold tracking-tight text-slate-100">Account</h2>
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] uppercase tracking-wide text-slate-500">Signed in as</p>
+                  <p className="mt-0.5 truncate text-sm text-slate-200">{user.email ?? user.id}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={signingOut}
+                  className="flex shrink-0 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-700 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <LogOut size={14} strokeWidth={1.75} />
+                  {signingOut ? 'Signing out…' : 'Sign out'}
+                </button>
+              </div>
+            </section>
+          )}
 
           <p className="text-center text-[11px] text-slate-600">Saved automatically on this device.</p>
 

@@ -12,6 +12,32 @@ import {
   noteFailure as noteCircuitFailure,
   noteSuccess as noteCircuitSuccess,
 } from './circuit-breaker'
+import { getAccessToken } from './supabase-client'
+
+/**
+ * Attach Authorization: Bearer <jwt> to outgoing requests when
+ * a session is live (#120 Phase E). Headers may be undefined, a
+ * Headers instance, a string-pair array, or a plain object — we
+ * normalise to a plain object since that's what every call site
+ * in this file passes in today.
+ *
+ * Returns the original headers untouched when there's no JWT
+ * (unconfigured project OR signed out), which preserves the
+ * service-role fallback path documented in getAuthHeadersFromRequest
+ * on the server side (Phase D).
+ */
+async function withAuthHeader(headers: HeadersInit | undefined): Promise<HeadersInit | undefined> {
+  const token = await getAccessToken()
+  if (!token) return headers
+  const merged: Record<string, string> = {}
+  if (headers) {
+    if (headers instanceof Headers) headers.forEach((v, k) => (merged[k] = v))
+    else if (Array.isArray(headers)) for (const [k, v] of headers) merged[k] = v
+    else Object.assign(merged, headers)
+  }
+  merged.Authorization = `Bearer ${token}`
+  return merged
+}
 
 export interface ChatRequestMessage {
   role: ChatMessage['role']
@@ -191,7 +217,19 @@ async function request<T>(
       else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
     try {
-      const res = await fetch(url, { ...init, signal: controller.signal })
+      const authedHeaders = await withAuthHeader(init.headers)
+      const res = await fetch(url, { ...init, headers: authedHeaders, signal: controller.signal })
+      if (res.status === 401) {
+        // #120 Phase E — JWT expired or revoked. Treat as a
+        // terminal failure for this attempt; the AuthContext's
+        // onAuthStateChange listener will surface the next auth
+        // event. We do NOT redirect here because that would
+        // create a global router dependency on this util. The
+        // AuthGate's normal redirect path catches the signed-out
+        // state on the next render.
+        const text = await res.text().catch(() => '')
+        throw new Error(`${label} (401): ${text.slice(0, 200) || 'unauthorized'}`)
+      }
       if (!res.ok) {
         if (isTransientStatus(res.status) && attempt < maxAttempts) {
           // Honor Retry-After when the server sends one — combined
@@ -344,12 +382,27 @@ export async function postChatStream(
     65_000,
   )
   try {
+    // #120 Phase E — same auth treatment as request(). When a
+    // Supabase session is live, attach Authorization so the server
+    // resolves the user via JWT instead of falling back to
+    // service-role mode.
+    const authedHeaders = await withAuthHeader({
+      'content-type': 'application/json',
+      accept: 'text/event-stream',
+    })
     const res = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      headers: authedHeaders,
       body: JSON.stringify(body),
       signal: controller.signal,
     })
+    if (res.status === 401) {
+      // Mirror request()'s 401 path — let AuthGate handle the
+      // signed-out state on the next render rather than reaching
+      // into the router here.
+      const text = await res.text().catch(() => '')
+      throw new Error(`chat (401): ${text.slice(0, 200) || 'unauthorized'}`)
+    }
     if (!res.ok) {
       noteCircuitFailure(res.status, retryAfterMs(res))
       const text = await res.text()

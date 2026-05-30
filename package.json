@@ -17,6 +17,7 @@
     "delete:phantoms": "node --env-file=.env.local scripts/delete-phantoms.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.106.2",
     "@tailwindcss/vite": "^4.2.4",
     "lucide-react": "^1.14.0",
     "react": "^19.2.5",
