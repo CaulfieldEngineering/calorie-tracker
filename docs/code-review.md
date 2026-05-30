@@ -212,3 +212,86 @@ Net: -7 old lines, +~40 new lines. Stronger spec, no
 contradictions.
 
 Pipeline: tsc / lint / build / 101 tests — all green.
+
+---
+
+## #120 Phase E review pass (auth UI + JWT pass-through)
+
+Phase E added the user-visible auth surface (magic-link login,
+AuthGate, JWT-attaching fetch wrapper). With the dual-mode
+adapter in place (Phase D), the new browser code activates JWT
+mode the moment a Supabase session exists; otherwise the
+server keeps falling back to service-role.
+
+### Fetch-wrapper consolidation
+
+Joe's standing review mandate: "while touching the API client,
+consolidate any drifted fetch wrappers into a single auth-aware
+client."
+
+Audit of `src/lib/api.ts`:
+
+| Site | Auth path | Verdict |
+|---|---|---|
+| `request<T>()` generic wrapper | New `withAuthHeader()` helper normalizes HeadersInit + injects `Authorization: Bearer <jwt>` per attempt. 401 → terminal throw, AuthGate handles redirect on next render. | Single injection point for all REST. |
+| `postChatStream()` | Same `withAuthHeader()` applied to the SSE fetch; same 401 path. | Consolidated. |
+| Any other `fetch(` call sites | None — grepped: only the two above hit the network. The error reporter writes via `createDevNote()` which routes through `request()`. | Consolidated. |
+
+Net: ONE auth-header helper, TWO fetch call sites, both go
+through it. No drifted wrappers left over.
+
+### Remaining single-user assumptions (server side)
+
+Phase E adds the auth surface; Phase F is what actually drops
+the single-user crutches. Documenting what's still in place:
+
+| Assumption | Where | Phase F action |
+|---|---|---|
+| Service-role fallback when no `Authorization` header is present | `api/_lib/supabase.ts` `getAuthHeadersFromRequest()` | **Drop after Joe bakes on JWT mode for a few days.** Currently the safety net that keeps the live app running while `VITE_SUPABASE_ANON_KEY` isn't yet set in Vercel. |
+| Column DEFAULTs `COALESCE(auth.uid(), '<Joe UUID>'::uuid)` on `user_id` | Supabase tables: `FoodEntries`, `ChatHistory`, `Meals`, `DevNotes` (see `docs/supabase-schema.sql` header) | **Drop before wife signs up** — otherwise her inserts on a service-role-backed write path would silently get tagged as Joe's. |
+| RLS policies allow service-role bypass | Postgres default for the `service_role` JWT | Inherent — only relevant while we still use the service-role key on any path. Phase F removes the need for it. |
+
+None of these are in the new code added this turn; they're the
+Phase D legacy that Phase F retires. Re-listed here so the
+audit trail is centralised.
+
+### Permissive AuthGate (Joe-deploy-safety)
+
+The AuthGate has 4 branches:
+1. `!configured` → render children (preserves single-user
+   behaviour when env vars missing — Joe deploys this code
+   BEFORE adding `VITE_SUPABASE_*` env vars).
+2. `loading` → splash, prevents redirect-flicker during
+   session re-hydrate.
+3. `!user` → redirect to `/login`.
+4. Authenticated → render children.
+
+Branch 1 is the load-bearing one. Removing it before
+`VITE_SUPABASE_*` are in Vercel would break the live app on
+deploy. **Phase F removal candidate** once env vars are set
+and JWT mode is verified live.
+
+### Single-user UI assumptions audit
+
+Quick sweep of `src/` for code that assumes one user:
+
+| Site | Assumption | Verdict |
+|---|---|---|
+| `src/lib/diary-cache.ts` | localStorage keyed without user scoping | **Fine for now** — single-user PWA install per device. When wife signs up she's on her own device. Re-audit if multi-account-on-one-device emerges. |
+| `src/lib/settings.ts` | Settings stored in localStorage, not Supabase | **Fine for now** — per Joe's "env vars are for secrets; preferences in localStorage" memo. Per-device scope is the right one for a PWA. |
+| `src/pages/Settings.tsx` | Email shown via `user.email` only when `configured && user` | OK — graceful when unconfigured. |
+| Auto-bug-reporter (`installErrorReporter`) | Writes to DevNotes via service-role fallback when unauthed | OK — devnotes are global-ish today. Phase F implications: if DevNotes table gains a user_id, the reporter should attach the JWT if available so notes land under the right user. Tracked as Phase F follow-up. |
+
+No load-bearing single-user assumptions in the new auth code.
+
+### Numbers
+
+| | This turn |
+|---|---|
+| New files | 5 (`supabase-client.ts`, `AuthContext.tsx`, `AuthGate.tsx`, `Login.tsx`, `AuthCallback.tsx`) |
+| Modified files | 4 (`main.tsx`, `App.tsx`, `api.ts`, `Settings.tsx`, `.env.local.example`) |
+| Fetch wrappers consolidated | 2 sites, 1 helper |
+| New dependencies | `@supabase/supabase-js` (added as a direct dep; the api/_lib server adapter had been importing it transitively) |
+| Tests | 152 passing (no change — auth surface is hard to unit-test cleanly; e2e covers it once env vars land) |
+
+Pipeline: tsc / lint / build / 152 tests — all green.
