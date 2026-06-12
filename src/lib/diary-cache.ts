@@ -38,12 +38,25 @@ export function readEntryCache(): CachedEntries | null {
   }
 }
 
+/**
+ * Fired on every cache write so interested parties (the home-screen
+ * widget bridge, #144) can recompute today's totals. All entry data —
+ * Diary fetches, chat tool-result seeds, manual deletions — funnels
+ * through writeEntryCache, making this the one reliable change signal.
+ */
+export const ENTRIES_CHANGED_EVENT = 'ct:entries-changed'
+
 export function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
   try {
     const payload: CachedEntries = { rows, cachedAt: Date.now(), from, to }
     localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
   } catch {
     // ignore — quota / private mode; cache is best-effort
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(ENTRIES_CHANGED_EVENT))
+  } catch {
+    // SSR/test environments without window — best-effort.
   }
 }
 

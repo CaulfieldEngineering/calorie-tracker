@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { DesktopNav, MobileNav } from './components/Nav'
+import { NativeBridges } from './components/NativeBridges'
 import { CircuitBanner } from './components/CircuitBanner'
 import { AuthGate } from './components/AuthGate'
 import { ChatPage } from './pages/Chat'
@@ -22,6 +23,9 @@ export default function App() {
         the seventh-pass fix for devnote #18.
       */}
       <div className="fixed inset-0 flex flex-col bg-slate-950">
+        {/* Native-shell glue: widget data bridge + calorietracker://
+            deep links from the home-screen widget (#144). No-op on web. */}
+        <NativeBridges />
         {/* Global circuit-breaker banner (#101). Lives at the very
             top of the shell — visible on every tab while the NocoDB
             throttle storm is active. Renders nothing in normal
