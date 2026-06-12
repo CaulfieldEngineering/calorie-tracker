@@ -30,13 +30,29 @@ profile.
    explains options.
 2. Portal: **Devices → + → iOS**, enter a name and the UDID.
 
-## 2. Register the App ID
+## 2. Register the App IDs and App Group
 
-Portal: **Identifiers → + → App IDs → App**.
+Portal: **Identifiers → +**.
 
+**a) App Group** (Identifiers → + → App Groups):
+- Identifier: `group.com.caulfieldengineering.calorietracker`
+- This is the shared container the home-screen widget reads app data from.
+
+**b) Main App ID** (App IDs → App):
 - Bundle ID (explicit): `com.caulfieldengineering.calorietracker`
 - Description: Calorie Tracker
-- Capabilities: none needed yet (HealthKit gets added here later)
+- Capabilities:
+  - **HealthKit** ✓ — the app's entitlements file already claims it. If a
+    **Background Delivery** sub-option appears, enable it too (free to
+    authorize now; avoids a profile regen later).
+  - **App Groups** ✓ → Configure → assign the group from (a).
+
+**c) Widget App ID** (App IDs → App) — widgets are a separate extension
+target with their own bundle ID:
+- Bundle ID (explicit): `com.caulfieldengineering.calorietracker.widget`
+- Description: Calorie Tracker Widget
+- Capabilities: **App Groups** ✓ → assign the same group. (No HealthKit —
+  the main app reads Health data and shares summaries via the group.)
 
 ## 3. Create an Apple Distribution certificate (no Mac needed)
 
@@ -62,17 +78,24 @@ openssl pkcs12 -export -inkey dist.key -in dist.pem \
 
 (If `-legacy` errors on your openssl version, drop the flag.)
 
-## 4. Create the ad-hoc provisioning profile
+## 4. Create the ad-hoc provisioning profiles
 
-Portal: **Profiles → + → Ad Hoc**.
+Portal: **Profiles → + → Ad Hoc**. Create **two**, same cert + device:
 
+**Main app:**
 - App ID: `com.caulfieldengineering.calorietracker`
 - Certificate: the distribution cert from step 3
 - Devices: your iPhone from step 1
 - **Name: `CalorieTracker AdHoc`** — must match exactly; the workflow
   references this name.
 
-Download `CalorieTracker_AdHoc.mobileprovision` into `~/ios-signing`.
+**Widget (created now so the portal work is done; used once the widget
+target ships):**
+- App ID: `com.caulfieldengineering.calorietracker.widget`
+- Same cert + device
+- **Name: `CalorieTracker Widget AdHoc`**
+
+Download both `.mobileprovision` files into `~/ios-signing`.
 
 ## 5. Add GitHub repo secrets
 
@@ -83,6 +106,7 @@ Base64-encode the two files first (Git Bash):
 ```bash
 base64 -w 0 dist.p12 > dist.p12.b64
 base64 -w 0 CalorieTracker_AdHoc.mobileprovision > profile.b64
+base64 -w 0 CalorieTracker_Widget_AdHoc.mobileprovision > widget-profile.b64
 ```
 
 | Secret | Value |
@@ -90,6 +114,7 @@ base64 -w 0 CalorieTracker_AdHoc.mobileprovision > profile.b64
 | `IOS_DIST_CERT_P12_BASE64` | contents of `dist.p12.b64` |
 | `IOS_DIST_CERT_PASSWORD` | the .p12 password from step 3 |
 | `IOS_ADHOC_PROFILE_BASE64` | contents of `profile.b64` |
+| `IOS_WIDGET_PROFILE_BASE64` | contents of `widget-profile.b64` (unused until the widget target ships, but stored now) |
 | `IOS_KEYCHAIN_PASSWORD` | any random string (scratch keychain on the runner) |
 | `IOS_TEAM_ID` | your 10-char Team ID — portal top-right, under your name |
 
@@ -116,6 +141,12 @@ its profile expiry date even if you don't rebuild.
   step is needed; the device is in the profile.
 - The IPA is committed to the repo (~5–10 MB per native build). Native
   builds are rare by design, so history bloat is minimal.
-- When HealthKit lands: add the capability to the App ID (step 2),
-  regenerate the profile (step 4), update the secret, add the Capacitor
-  HealthKit plugin, and push — the workflow does the rest.
+- HealthKit capability is already baked in: the entitlements file
+  (`ios/App/App/App.entitlements`) claims `com.apple.developer.healthkit`,
+  Info.plist carries the Health usage strings, and step 2 enables it on
+  the App ID — so the profile you create today authorizes it. When the
+  HealthKit feature gets built, it's just an npm plugin + push; no portal
+  visit, no new profile, no new secrets.
+- Camera and photo-library usage strings are also already in Info.plist —
+  required for the chat's Take Photo / Photo Library buttons inside the
+  native WebView (without them iOS kills the app on camera access).

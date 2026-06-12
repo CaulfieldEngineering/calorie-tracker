@@ -22,6 +22,7 @@
     "@capacitor/ios": "^8.4.0",
     "@supabase/supabase-js": "^2.106.2",
     "@tailwindcss/vite": "^4.2.4",
+    "capacitor-health": "^8.1.2",
     "lucide-react": "^1.14.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",

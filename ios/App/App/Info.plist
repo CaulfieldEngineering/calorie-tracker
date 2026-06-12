@@ -24,6 +24,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Take photos of food and nutrition labels to log meals.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Attach photos of food from your library to log meals.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Read calories burned and body weight from Apple Health to track your daily deficit and weight trend.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Calorie Tracker does not write data to Apple Health; this permission is only requested if a future feature needs it.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
