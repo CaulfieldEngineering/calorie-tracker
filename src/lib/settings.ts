@@ -1,8 +1,21 @@
+export interface MealReminder {
+  id: string
+  /** 24h "HH:mm" local time. */
+  time: string
+  /** Notification body, e.g. "Log your lunch". */
+  label: string
+  enabled: boolean
+}
+
 export interface UserSettings {
   reasoningModel: string
   visionModel: string
   dailyKcal: number
   dailyProteinG: number
+  /** Daily meal-logging reminders (devnote: reminders feature). Delivered
+   *  as iOS local notifications — native shell only; the web/PWA has no
+   *  background scheduler. */
+  reminders: MealReminder[]
 }
 
 const KEY = 'calorie-tracker.settings.v1'
@@ -12,6 +25,7 @@ const defaults: UserSettings = {
   visionModel: '',
   dailyKcal: 2200,
   dailyProteinG: 160,
+  reminders: [],
 }
 
 export function loadSettings(): UserSettings {
@@ -19,7 +33,9 @@ export function loadSettings(): UserSettings {
     const raw = localStorage.getItem(KEY)
     if (!raw) return { ...defaults }
     const parsed = JSON.parse(raw) as Partial<UserSettings>
-    return { ...defaults, ...parsed }
+    const merged = { ...defaults, ...parsed }
+    if (!Array.isArray(merged.reminders)) merged.reminders = []
+    return merged
   } catch {
     return { ...defaults }
   }

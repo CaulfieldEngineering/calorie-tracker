@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import { initWidgetBridge } from '../lib/widget-bridge'
+import { initReminders } from '../lib/reminders'
 
 /** Fired when a widget deep link asks for the camera; AttachButton listens. */
 export const OPEN_CAMERA_EVENT = 'ct:open-camera'
@@ -26,6 +27,7 @@ export function NativeBridges() {
 
   useEffect(() => {
     initWidgetBridge()
+    initReminders()
 
     if (!Capacitor.isNativePlatform()) return
 
