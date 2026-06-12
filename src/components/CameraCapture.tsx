@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Camera, X } from 'lucide-react'
+import { savePhotosToAlbum } from '../lib/photo-library'
 
 interface Shot {
   id: string
@@ -15,25 +16,46 @@ interface Props {
   onClose: () => void
 }
 
+/** Zoom range reported by the camera track, when iOS exposes it. */
+interface ZoomCaps {
+  min: number
+  max: number
+}
+
+type ZoomableCapabilities = MediaTrackCapabilities & {
+  zoom?: { min: number; max: number; step?: number }
+}
+
 /**
  * Custom multi-shot camera (devnote #145).
  *
  * Full-screen live viewfinder via getUserMedia. Each shutter tap adds a
  * frame to the batch (thumbnail strip, per-shot delete) without leaving
- * the camera; "Use N" hands the batch to the composer. Falls back to the
- * system capture input when getUserMedia is unavailable (older iOS PWA
- * standalone, permission denied).
+ * the camera; "Use N" hands the batch to the composer.
  *
- * The capped shot count mirrors MAX_IMAGES_PER_SEND so the composer
- * never has to drop photos the user already took.
+ * getUserMedia bypasses Apple's camera pipeline (no tap-to-focus, no
+ * auto-macro), so two mitigations ship here:
+ *  - Real zoom via the track's `zoom` constraint when iOS exposes it
+ *    (chips + pinch). Hidden entirely when unsupported.
+ *  - A system-camera button that bounces one shot through the native
+ *    camera (full focus/macro) and drops it into the same batch.
+ *
+ * Captured photos are saved to the "Calorie Tracker" Photos album on
+ * Use (Settings toggle, native shell only) — deleted shots are not.
+ *
+ * Falls back to the system capture input when getUserMedia is
+ * unavailable (older iOS PWA standalone, permission denied).
  */
 export function CameraCapture({ maxShots, onUse, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const fallbackRef = useRef<HTMLInputElement>(null)
+  const systemCamRef = useRef<HTMLInputElement>(null)
   const [shots, setShots] = useState<Shot[]>([])
   const [error, setError] = useState<string | null>(null)
   const [flash, setFlash] = useState(false)
+  const [zoomCaps, setZoomCaps] = useState<ZoomCaps | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
   const shotsRef = useRef<Shot[]>([])
   shotsRef.current = shots
 
@@ -56,6 +78,12 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
         if (videoRef.current) {
           videoRef.current.srcObject = stream
         }
+        // Zoom support (iOS 17+ Safari exposes the zoom constraint).
+        const track = stream.getVideoTracks()[0]
+        const caps = track?.getCapabilities?.() as ZoomableCapabilities | undefined
+        if (caps?.zoom && caps.zoom.max > caps.zoom.min) {
+          setZoomCaps({ min: Math.max(1, caps.zoom.min), max: caps.zoom.max })
+        }
       } catch {
         if (!cancelled) {
           setError('Camera unavailable — using the system camera instead.')
@@ -66,7 +94,6 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
       cancelled = true
       streamRef.current?.getTracks().forEach((t) => t.stop())
       streamRef.current = null
-      // Revoke whatever thumbnails exist at teardown.
       for (const s of shotsRef.current) URL.revokeObjectURL(s.url)
     }
   }, [])
@@ -79,6 +106,48 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+
+  const applyZoom = useCallback(
+    (z: number) => {
+      if (!zoomCaps) return
+      const clamped = Math.min(zoomCaps.max, Math.max(zoomCaps.min, z))
+      setZoom(clamped)
+      const track = streamRef.current?.getVideoTracks()[0]
+      void track
+        ?.applyConstraints({
+          advanced: [{ zoom: clamped } as MediaTrackConstraintSet],
+        } as MediaTrackConstraints)
+        .catch(() => {
+          // Constraint rejected — leave the slider state as-is; harmless.
+        })
+    },
+    [zoomCaps],
+  )
+
+  // Pinch-to-zoom on the viewfinder.
+  function onTouchStart(e: React.TouchEvent) {
+    if (e.touches.length !== 2 || !zoomCaps) return
+    pinchRef.current = {
+      startDist: touchDist(e),
+      startZoom: zoom,
+    }
+  }
+  function onTouchMove(e: React.TouchEvent) {
+    const pinch = pinchRef.current
+    if (!pinch || e.touches.length !== 2) return
+    const ratio = touchDist(e) / pinch.startDist
+    applyZoom(pinch.startZoom * ratio)
+  }
+  function onTouchEnd() {
+    pinchRef.current = null
+  }
+
+  function addShotBlob(blob: Blob) {
+    const id = Math.random().toString(36).slice(2, 10)
+    setShots((cur) =>
+      cur.length >= maxShots ? cur : [...cur, { id, blob, url: URL.createObjectURL(blob) }],
+    )
+  }
 
   const takeShot = useCallback(() => {
     const video = videoRef.current
@@ -93,17 +162,12 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
     setTimeout(() => setFlash(false), 120)
     canvas.toBlob(
       (blob) => {
-        if (!blob) return
-        const id = Math.random().toString(36).slice(2, 10)
-        setShots((cur) =>
-          cur.length >= maxShots
-            ? cur
-            : [...cur, { id, blob, url: URL.createObjectURL(blob) }],
-        )
+        if (blob) addShotBlob(blob)
       },
       'image/jpeg',
       0.9,
     )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atLimit, maxShots])
 
   function removeShot(id: string) {
@@ -122,14 +186,25 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
           type: 'image/jpeg',
         }),
     )
+    // Album save honors the Settings toggle; only kept shots are saved.
+    void savePhotosToAlbum(shots.map((s) => s.blob))
     onUse(files)
     onClose()
   }
 
+  const zoomChips = zoomCaps
+    ? [1, 2, 3].filter((z) => z >= zoomCaps.min && z <= zoomCaps.max)
+    : []
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-black">
       {/* Viewfinder */}
-      <div className="relative min-h-0 flex-1">
+      <div
+        className="relative min-h-0 flex-1"
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+      >
         {!error ? (
           <video
             ref={videoRef}
@@ -143,33 +218,18 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
             <p className="text-sm text-slate-400">{error}</p>
             <button
               type="button"
-              onClick={() => fallbackRef.current?.click()}
+              onClick={() => systemCamRef.current?.click()}
               className="rounded-md bg-slate-100 px-4 py-2 text-sm font-medium text-slate-900"
             >
               Open system camera
             </button>
-            <input
-              ref={fallbackRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files
-                if (f?.length) {
-                  onUse(Array.from(f))
-                  onClose()
-                }
-                e.target.value = ''
-              }}
-            />
           </div>
         )}
 
         {/* Shutter flash */}
         {flash && <div className="pointer-events-none absolute inset-0 bg-white/70" />}
 
-        {/* Close (top-left) + counter (top-right) */}
+        {/* Top bar: close · system camera · counter */}
         <div className="safe-top absolute inset-x-0 top-0 flex items-center justify-between p-4">
           <button
             type="button"
@@ -179,10 +239,45 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
           >
             <X size={20} strokeWidth={2} />
           </button>
-          <span className="rounded-full bg-black/50 px-3 py-1 font-mono text-xs tabular-nums text-slate-200">
-            {shots.length}/{maxShots}
-          </span>
+          <div className="flex items-center gap-2">
+            {!error && (
+              <button
+                type="button"
+                onClick={() => systemCamRef.current?.click()}
+                disabled={atLimit}
+                aria-label="Take one photo with the system camera"
+                title="System camera (native focus and macro)"
+                className="relative flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-slate-100 before:absolute before:-inset-1 before:content-[''] disabled:opacity-40"
+              >
+                <Camera size={17} strokeWidth={1.75} />
+              </button>
+            )}
+            <span className="rounded-full bg-black/50 px-3 py-1 font-mono text-xs tabular-nums text-slate-200">
+              {shots.length}/{maxShots}
+            </span>
+          </div>
         </div>
+
+        {/* Zoom chips (only when the track supports real zoom) */}
+        {!error && zoomChips.length > 1 && (
+          <div className="absolute inset-x-0 bottom-24 flex justify-center gap-1.5">
+            {zoomChips.map((z) => (
+              <button
+                key={z}
+                type="button"
+                onClick={() => applyZoom(z)}
+                aria-label={`Zoom ${z}x`}
+                className={`relative rounded-full px-3 py-1 font-mono text-xs tabular-nums before:absolute before:-inset-1.5 before:content-[''] ${
+                  Math.abs(zoom - z) < 0.25
+                    ? 'bg-white/90 text-black'
+                    : 'bg-black/50 text-slate-200'
+                }`}
+              >
+                {Math.abs(zoom - z) < 0.25 && zoom !== z ? zoom.toFixed(1) : z}x
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Thumbnail strip */}
         {shots.length > 0 && (
@@ -207,6 +302,22 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
           </ul>
         )}
       </div>
+
+      {/* System-camera input. In normal mode shots append to the batch;
+          in error (no getUserMedia) mode it's the only capture path and
+          still flows through the batch so Use/delete work the same. */}
+      <input
+        ref={systemCamRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) addShotBlob(f)
+          e.target.value = ''
+        }}
+      />
 
       {/* Controls */}
       <div className="safe-bottom flex items-center justify-between bg-black px-8 py-5">
@@ -244,4 +355,9 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
       </span>
     </div>
   )
+}
+
+function touchDist(e: React.TouchEvent): number {
+  const [a, b] = [e.touches[0], e.touches[1]]
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
 }

@@ -265,6 +265,34 @@ export function SettingsPage() {
             )}
           </section>
 
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Camera</h2>
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm text-slate-200">Save photos to Photos</p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Photos taken in the app land in a "Calorie Tracker" album. iOS app only.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => update('savePhotosToAlbum', !settings.savePhotosToAlbum)}
+                role="switch"
+                aria-checked={settings.savePhotosToAlbum}
+                aria-label="Save photos to Photos album"
+                className={`relative h-6 w-10 shrink-0 rounded-full transition-colors before:absolute before:-inset-2.5 before:content-[''] ${
+                  settings.savePhotosToAlbum ? 'bg-emerald-600' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
+                    settings.savePhotosToAlbum ? 'left-[18px]' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          </section>
+
           {/*
             Dev Notes was an inline section with a filter, copy-as-md
             button, and the full list of notes — too much chrome on a

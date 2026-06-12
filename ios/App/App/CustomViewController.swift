@@ -8,5 +8,6 @@ import Capacitor
 class CustomViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(WidgetBridgePlugin())
+        bridge?.registerPluginInstance(PhotoLibraryPlugin())
     }
 }
