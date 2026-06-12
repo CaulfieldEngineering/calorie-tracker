@@ -16,6 +16,9 @@ export interface UserSettings {
    *  as iOS local notifications — native shell only; the web/PWA has no
    *  background scheduler. */
   reminders: MealReminder[]
+  /** Save photos taken with the in-app camera to the "Calorie Tracker"
+   *  album in Photos (native shell only). Default on. */
+  savePhotosToAlbum: boolean
 }
 
 const KEY = 'calorie-tracker.settings.v1'
@@ -26,6 +29,7 @@ const defaults: UserSettings = {
   dailyKcal: 2200,
   dailyProteinG: 160,
   reminders: [],
+  savePhotosToAlbum: true,
 }
 
 export function loadSettings(): UserSettings {

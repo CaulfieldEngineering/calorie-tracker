@@ -39,6 +39,8 @@
 	<string>Take photos of food and nutrition labels to log meals.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Attach photos of food from your library to log meals.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Saves photos you take in the app to a Calorie Tracker album in Photos.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Read calories burned and body weight from Apple Health to track your daily deficit and weight trend.</string>
 	<key>NSHealthUpdateUsageDescription</key>
