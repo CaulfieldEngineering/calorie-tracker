@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronRight, LogOut, RefreshCw } from 'lucide-react'
-import { loadSettings, saveSettings, type UserSettings } from '../lib/settings'
+import { BellRing, ChevronRight, LogOut, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { loadSettings, saveSettings, type MealReminder, type UserSettings } from '../lib/settings'
+import {
+  ensureNotificationPermission,
+  isNativeReminderPlatform,
+  syncReminders,
+} from '../lib/reminders'
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { DevNotesModal } from '../components/DevNotesModal'
@@ -48,6 +53,12 @@ export function SettingsPage() {
     saveSettings(settings)
   }, [settings])
 
+  // Re-assert the iOS notification schedule whenever the reminders list
+  // changes. No-op on web/PWA.
+  useEffect(() => {
+    void syncReminders(settings.reminders)
+  }, [settings.reminders])
+
   // Pre-fetch the open-notes count for the button badge (devnote #53).
   // Refetched after the modal closes so the badge stays accurate after
   // the user closes / reopens / fixes notes inside the modal.
@@ -67,6 +78,54 @@ export function SettingsPage() {
 
   function update<K extends keyof UserSettings>(key: K, value: UserSettings[K]) {
     setSettings((s) => ({ ...s, [key]: value }))
+  }
+
+  // --- Reminders (devnote: meal-logging reminders) -------------------
+  const [permissionHint, setPermissionHint] = useState<string | null>(null)
+  const MAX_REMINDERS = 6
+
+  function patchReminder(id: string, patch: Partial<MealReminder>) {
+    update(
+      'reminders',
+      settings.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    )
+  }
+
+  function addReminder() {
+    if (settings.reminders.length >= MAX_REMINDERS) return
+    update('reminders', [
+      ...settings.reminders,
+      {
+        id: Math.random().toString(36).slice(2, 10),
+        time: '12:30',
+        label: 'Log your meal',
+        enabled: false,
+      },
+    ])
+  }
+
+  function removeReminder(id: string) {
+    update(
+      'reminders',
+      settings.reminders.filter((r) => r.id !== id),
+    )
+  }
+
+  async function toggleReminder(r: MealReminder) {
+    if (!r.enabled) {
+      // Turning ON — make sure iOS notification permission is granted.
+      const ok = await ensureNotificationPermission()
+      if (!ok) {
+        setPermissionHint(
+          isNativeReminderPlatform()
+            ? 'Notifications are blocked. Allow them in iOS Settings > Calorie Tracker > Notifications.'
+            : 'Reminders fire as iOS notifications — they only work in the iOS app, not the browser.',
+        )
+        return
+      }
+      setPermissionHint(null)
+    }
+    patchReminder(r.id, { enabled: !r.enabled })
   }
 
   return (
@@ -122,6 +181,88 @@ export function SettingsPage() {
                 onChange={(v) => update('dailyProteinG', v)}
               />
             </div>
+          </section>
+
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold tracking-tight text-slate-100">Reminders</h2>
+              <button
+                type="button"
+                onClick={addReminder}
+                disabled={settings.reminders.length >= MAX_REMINDERS}
+                className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-slate-700 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus size={13} strokeWidth={1.75} />
+                Add
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Daily notifications to log meals. iOS app only.
+            </p>
+
+            {permissionHint && (
+              <div className="mt-3 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
+                {permissionHint}
+              </div>
+            )}
+
+            {settings.reminders.length === 0 ? (
+              <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-5 text-center text-xs text-slate-500">
+                No reminders. Add one to get a daily nudge.
+              </div>
+            ) : (
+              <ul className="mt-3 space-y-2">
+                {settings.reminders.map((r) => (
+                  <li
+                    key={r.id}
+                    className="flex items-center gap-2 rounded-md border border-slate-800/60 bg-slate-950/60 p-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void toggleReminder(r)}
+                      role="switch"
+                      aria-checked={r.enabled}
+                      aria-label={r.enabled ? 'Disable reminder' : 'Enable reminder'}
+                      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors before:absolute before:-inset-2.5 before:content-[''] ${
+                        r.enabled ? 'bg-emerald-600' : 'bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
+                          r.enabled ? 'left-[18px]' : 'left-0.5'
+                        }`}
+                      />
+                    </button>
+                    <input
+                      type="time"
+                      value={r.time}
+                      onChange={(e) => patchReminder(r.id, { time: e.target.value })}
+                      className="shrink-0 rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 font-mono text-xs tabular-nums text-slate-100 [color-scheme:dark]"
+                    />
+                    <input
+                      value={r.label}
+                      onChange={(e) => patchReminder(r.id, { label: e.target.value })}
+                      placeholder="Log your meal"
+                      className="min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeReminder(r.id)}
+                      aria-label="Delete reminder"
+                      className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-600 before:absolute before:-inset-2 before:content-[''] hover:bg-rose-950/30 hover:text-rose-400"
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!isNativeReminderPlatform() && settings.reminders.length > 0 && (
+              <p className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-600">
+                <BellRing size={11} strokeWidth={1.75} />
+                Configured here, delivered by the iOS app.
+              </p>
+            )}
           </section>
 
           {/*
