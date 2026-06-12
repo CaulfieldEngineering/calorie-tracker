@@ -1,7 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { Plus } from 'lucide-react'
 import { setComposerFocused } from '../lib/composer-focus'
-import { OPEN_CAMERA_EVENT } from './NativeBridges'
 
 interface Props {
   onFiles: (files: FileList) => void
@@ -18,22 +17,6 @@ interface Props {
 
 export function AttachButton({ onFiles, disabled = false, disabledHint }: Props) {
   const ref = useRef<HTMLInputElement>(null)
-  const cameraRef = useRef<HTMLInputElement>(null)
-
-  // Widget deep link calorietracker://camera (#144): NativeBridges
-  // navigates to Chat and fires this event; we open the CAMERA input —
-  // its `capture` attribute makes iOS skip the picker sheet and jump
-  // straight into the viewfinder. The + button keeps the full picker
-  // (library / camera / files) via the other input.
-  useEffect(() => {
-    const open = () => {
-      if (disabled) return
-      setComposerFocused(false)
-      cameraRef.current?.click()
-    }
-    window.addEventListener(OPEN_CAMERA_EVENT, open)
-    return () => window.removeEventListener(OPEN_CAMERA_EVENT, open)
-  }, [disabled])
 
   return (
     <>
@@ -76,18 +59,6 @@ export function AttachButton({ onFiles, disabled = false, disabledHint }: Props)
         type="file"
         accept="image/*"
         multiple
-        onChange={handlePicked}
-        className="hidden"
-      />
-      {/* Camera-direct input for the widget deep link (#144): the
-          `capture` attribute sends iOS straight to the viewfinder,
-          no picker sheet. Single shot — capture inputs ignore
-          `multiple` (multi-shot is devnote #145). */}
-      <input
-        ref={cameraRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
         onChange={handlePicked}
         className="hidden"
       />

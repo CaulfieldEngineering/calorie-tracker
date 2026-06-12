@@ -33,7 +33,10 @@ import {
 } from '../lib/images'
 import { seedCacheFromToolResult } from '../lib/diary-cache'
 import { AttachButton } from '../components/AttachButton'
+import { CameraCapture } from '../components/CameraCapture'
+import { OPEN_CAMERA_EVENT } from '../components/NativeBridges'
 import { EventCard } from '../components/EventCard'
+import { Camera as CameraIcon } from 'lucide-react'
 import { ImageLightbox } from '../components/ImageLightbox'
 import { Markdown } from '../components/Markdown'
 import { PageHeader } from '../components/PageHeader'
@@ -196,7 +199,20 @@ export function ChatPage() {
     }
   })
   const [staged, setStaged] = useState<ImageAttachment[]>([])
+  /**
+   * Custom multi-shot camera (devnote #145). Opened by the camera
+   * button in the composer or the widget's calorietracker://camera
+   * deep link (OPEN_CAMERA_EVENT from NativeBridges).
+   */
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [pending, setPending] = useState(false)
+
+  // Widget deep link calorietracker://camera -> open the custom camera.
+  useEffect(() => {
+    const open = () => setCameraOpen(true)
+    window.addEventListener(OPEN_CAMERA_EVENT, open)
+    return () => window.removeEventListener(OPEN_CAMERA_EVENT, open)
+  }, [])
   /**
    * Human-readable status shown in place of "Thinking…" while a tool
    * is executing (devnote #96). Derived from polling /api/chathistory
@@ -1654,6 +1670,26 @@ export function ChatPage() {
               disabled={staged.length >= MAX_IMAGES_PER_SEND}
               disabledHint={`${MAX_IMAGES_PER_SEND}-image limit per send — send these first, then attach more`}
             />
+            <button
+              type="button"
+              // Same mousedown guard as AttachButton (#71): don't blur
+              // the composer / close the keyboard before click fires.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (staged.length >= MAX_IMAGES_PER_SEND) return
+                setComposerFocused(false)
+                setCameraOpen(true)
+              }}
+              disabled={staged.length >= MAX_IMAGES_PER_SEND}
+              aria-label={
+                staged.length >= MAX_IMAGES_PER_SEND
+                  ? 'Camera (image limit reached)'
+                  : 'Open camera'
+              }
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-800 disabled:hover:text-slate-400"
+            >
+              <CameraIcon size={17} strokeWidth={1.75} />
+            </button>
             <textarea
               ref={inputRef}
               rows={1}
@@ -1788,6 +1824,14 @@ export function ChatPage() {
           images={lightbox.urls}
           startIndex={lightbox.index}
           onClose={() => setLightbox(null)}
+        />
+      )}
+
+      {cameraOpen && (
+        <CameraCapture
+          maxShots={Math.max(0, MAX_IMAGES_PER_SEND - staged.length)}
+          onUse={(files) => void addFiles(files)}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </div>
