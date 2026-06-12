@@ -85,6 +85,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        // /api is server-side; /ios is the OTA install page + signed IPA
+        // artifacts — neither should ever fall back to the SPA shell.
+        navigateFallbackDenylist: [/^\/api\//, /^\/ios\//],
         // skipWaiting + clientsClaim let a freshly-installed SW take
         // over the page as soon as it's ready, instead of sitting in
         // the WAITING state until every old controller has released.

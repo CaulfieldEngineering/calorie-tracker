@@ -17,6 +17,9 @@
     "delete:phantoms": "node --env-file=.env.local scripts/delete-phantoms.mjs"
   },
   "dependencies": {
+    "@capacitor/cli": "^8.4.0",
+    "@capacitor/core": "^8.4.0",
+    "@capacitor/ios": "^8.4.0",
     "@supabase/supabase-js": "^2.106.2",
     "@tailwindcss/vite": "^4.2.4",
     "lucide-react": "^1.14.0",
