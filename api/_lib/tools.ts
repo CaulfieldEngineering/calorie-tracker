@@ -1,6 +1,7 @@
 import {
   createRecord,
   deleteRecord,
+  escapeLikeValue,
   listAllRecords,
   listRecords,
   tableIds,
@@ -1244,6 +1245,9 @@ export async function executeTool(
       // Snapshot every row first so the chat card can show what was
       // removed (parallel to delete_food_entry's `before`). One list
       // call covers the lot — Id IN (1,2,3,...) via NocoDB's `in` op.
+      // Injection-safe (#146): `ids` is guaranteed non-empty (guard
+      // above) and every element is a coerced finite number, so the
+      // interpolation can never carry filter metacharacters.
       const where = `(Id,in,${ids.join(',')})`
       const snapshotResp = await listRecords<Record<string, unknown>>(tableId, {
         where,
@@ -1346,7 +1350,10 @@ export async function executeTool(
     // ───── Saved-Meal tool branches (devnote #55) ────────────────────
     if (name === 'list_saved_meals') {
       const mealsTable = tableIds.meals()
-      const q = typeof args.query === 'string' ? args.query.trim() : ''
+      // escapeLikeValue (#146) — AI-supplied query text is interpolated
+      // into the NocoDB-grammar filter; unescaped ( ) , ~ would inject
+      // extra where clauses.
+      const q = typeof args.query === 'string' ? escapeLikeValue(args.query.trim()) : ''
       const sort = args.sort === 'usage' ? '-UsageCount,-CreatedAt' : '-CreatedAt'
       const where = q
         ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`

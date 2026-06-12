@@ -24,9 +24,16 @@ export function parseClientNow(iso: string | undefined): ClientNow | null {
   let offsetMinutes = 0
   if (tz && tz !== 'Z') {
     const tzMatch = tz.match(/([+-])(\d{2}):?(\d{2})/)
-    if (tzMatch) {
+    // Guard every capture group (#152) — a malformed offset suffix
+    // (e.g. a short "+04" form) must fall back to offset 0 rather
+    // than poison downstream date math with NaN.
+    if (tzMatch && tzMatch[1] && tzMatch[2] && tzMatch[3]) {
       const sign = tzMatch[1] === '+' ? 1 : -1
-      offsetMinutes = sign * (parseInt(tzMatch[2], 10) * 60 + parseInt(tzMatch[3], 10))
+      const hours = parseInt(tzMatch[2], 10)
+      const minutes = parseInt(tzMatch[3], 10)
+      if (Number.isFinite(hours) && Number.isFinite(minutes)) {
+        offsetMinutes = sign * (hours * 60 + minutes)
+      }
     }
   }
   return { localDate: date, localTime: time, offsetMinutes }
