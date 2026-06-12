@@ -179,6 +179,18 @@ export function SettingsPage() {
 
           <p className="text-center text-[11px] text-slate-600">Saved automatically on this device.</p>
 
+          {/* OTA install page for the sideloaded iOS shell. Plain same-origin
+              navigation so it works in browser, PWA, and the native WebView;
+              the install page has a "Back to app" link for the return trip. */}
+          <p className="text-center">
+            <a
+              href="/ios/"
+              className="text-[11px] text-slate-500 underline decoration-slate-700 underline-offset-2 transition-colors hover:text-slate-300"
+            >
+              Check for iOS updates
+            </a>
+          </p>
+
           <BuildInfo />
         </div>
       </div>
