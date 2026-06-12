@@ -3,5 +3,15 @@
   "framework": "vite",
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/ios/manifest.plist",
+      "headers": [{ "key": "Content-Type", "value": "text/xml; charset=utf-8" }]
+    },
+    {
+      "source": "/ios/app.ipa",
+      "headers": [{ "key": "Content-Type", "value": "application/octet-stream" }]
+    }
   ]
 }
