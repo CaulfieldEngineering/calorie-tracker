@@ -1,6 +1,7 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import { setComposerFocused } from '../lib/composer-focus'
+import { OPEN_CAMERA_EVENT } from './NativeBridges'
 
 interface Props {
   onFiles: (files: FileList) => void
@@ -17,6 +18,20 @@ interface Props {
 
 export function AttachButton({ onFiles, disabled = false, disabledHint }: Props) {
   const ref = useRef<HTMLInputElement>(null)
+
+  // Widget deep link calorietracker://camera (#144): NativeBridges
+  // navigates to Chat and fires this event; we open the picker.
+  // Best effort — WKWebView may demand a user gesture, in which case
+  // the user lands on Chat with the attach button one tap away.
+  useEffect(() => {
+    const open = () => {
+      if (disabled) return
+      setComposerFocused(false)
+      ref.current?.click()
+    }
+    window.addEventListener(OPEN_CAMERA_EVENT, open)
+    return () => window.removeEventListener(OPEN_CAMERA_EVENT, open)
+  }, [disabled])
 
   return (
     <>

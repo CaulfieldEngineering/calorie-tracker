@@ -55,19 +55,22 @@ jobs:
           npm run build
           npx cap sync ios
 
-      - name: Import signing certificate and provisioning profile
+      - name: Import signing certificate and provisioning profiles
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
           PROVISION_PROFILE_BASE64: ${{ secrets.IOS_ADHOC_PROFILE_BASE64 }}
+          WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
         run: |
           CERT_PATH=$RUNNER_TEMP/dist.p12
           PROFILE_PATH=$RUNNER_TEMP/adhoc.mobileprovision
+          WIDGET_PROFILE_PATH=$RUNNER_TEMP/widget.mobileprovision
           KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain-db
 
           echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
           echo -n "$PROVISION_PROFILE_BASE64" | base64 --decode -o "$PROFILE_PATH"
+          echo -n "$WIDGET_PROFILE_BASE64" | base64 --decode -o "$WIDGET_PROFILE_PATH"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
@@ -80,10 +83,17 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          UUID=$(security cms -D -i "$PROFILE_PATH" | plutil -extract UUID raw -)
-          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          for P in "$PROFILE_PATH" "$WIDGET_PROFILE_PATH"; do
+            UUID=$(security cms -D -i "$P" | plutil -extract UUID raw -)
+            cp "$P" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          done
 
       - name: Archive
+        # Signing (identity / team / per-target profile) is baked into each
+        # target's Release build settings in project.pbxproj — command-line
+        # overrides would apply to BOTH targets, which breaks the widget's
+        # separate profile. Only version numbers are safe to override here
+        # (they SHOULD apply to both: extension versions must match the app).
         run: |
           xcodebuild archive \
             -project ios/App/App.xcodeproj \
@@ -91,11 +101,6 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
-            DEVELOPMENT_TEAM="${{ secrets.IOS_TEAM_ID }}" \
-            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             MARKETING_VERSION="1.0.${{ github.run_number }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
@@ -112,6 +117,7 @@ jobs:
             <key>provisioningProfiles</key>
             <dict>
               <key>$BUNDLE_ID</key><string>$PROFILE_NAME</string>
+              <key>$BUNDLE_ID.widget</key><string>Calorie Tracker Widget</string>
             </dict>
           </dict>
           </plist>
