@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   ChatContentPart,
   ChatHistoryRow,
@@ -1376,6 +1376,19 @@ export function ChatPage() {
     void fireMessage(trimmed, [])
   }
 
+  // Stable onContinue for ChatItem (#153). dispatchTextNow closes over
+  // per-render state (pending, isQueuing), so passing an inline arrow
+  // would hand every ChatItem a fresh prop each keystroke and defeat
+  // the React.memo below. The ref is re-pointed at the latest closure
+  // after every render (dep-less effect — the react-hooks/refs rule
+  // forbids writing it during render); the callback identity never
+  // changes.
+  const dispatchTextNowRef = useRef(dispatchTextNow)
+  useEffect(() => {
+    dispatchTextNowRef.current = dispatchTextNow
+  })
+  const handleContinue = useCallback(() => dispatchTextNowRef.current('Continue.'), [])
+
   function cancelQueued(id: string) {
     setQueue((q) => q.filter((item) => item.id !== id))
   }
@@ -1433,7 +1446,7 @@ export function ChatPage() {
                 message={it.message}
                 toolResults={toolResults}
                 onOpenImages={openImages}
-                onContinue={() => dispatchTextNow('Continue.')}
+                onContinue={handleContinue}
               />
             ),
           )}
@@ -1781,7 +1794,13 @@ export function ChatPage() {
   )
 }
 
-function ChatItem({
+// React.memo (#153) — typing in the composer re-renders Chat on every
+// keystroke; without memo the whole message list re-rendered with it.
+// Props are stable across composer keystrokes: `message` objects and the
+// `toolResults` Map only get new identities when `messages` changes
+// (both come from useMemo over messages), and the two callbacks are
+// useCallback/ref-stable. So memo skips every ChatItem during typing.
+const ChatItem = memo(function ChatItem({
   message,
   toolResults,
   onOpenImages,
@@ -1869,7 +1888,7 @@ function ChatItem({
       )}
     </div>
   )
-}
+})
 
 function fullTimestamp(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''

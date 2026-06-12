@@ -33,6 +33,16 @@ interface UploadBody {
   path?: string
 }
 
+/**
+ * Storage prefixes this endpoint will write to (#150). These are the
+ * three subdirectories the rest of the codebase uses with uploadDataUrl
+ * (api/chat.ts, api/devnotes/index.ts, api/meals/*). Anything else in
+ * the `path` body param — arbitrary nesting, traversal attempts, novel
+ * prefixes — is rejected with a 400 rather than silently creating new
+ * top-level storage directories.
+ */
+const ALLOWED_PATHS = new Set(['chat-attachments', 'devnote-attachments', 'meal-photos'])
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
@@ -57,10 +67,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return
   }
 
+  // Whitelist the storage prefix (#150) — see ALLOWED_PATHS above.
+  const path = typeof body.path === 'string' && body.path.trim()
+    ? body.path.trim()
+    : 'chat-attachments'
+  if (!ALLOWED_PATHS.has(path)) {
+    res.status(400).json({
+      error: `invalid path — must be one of: ${[...ALLOWED_PATHS].join(', ')}`,
+    })
+    return
+  }
+
   try {
-    const path = typeof body.path === 'string' && body.path.trim()
-      ? body.path.trim()
-      : 'chat-attachments'
     const auth = getAuthHeadersFromRequest(req)
     const meta = await uploadDataUrl(body.image, path, auth)
     res.status(200).json({ attachment: meta })

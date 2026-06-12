@@ -514,7 +514,10 @@ function DayNavigator({
         type="button"
         onClick={onPrev}
         aria-label="Previous day"
-        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+        // Touch target (#156): visible button stays 28px (h-7 w-7); the
+        // invisible before: overlay extends the hit area 8px per side
+        // → 44px minimum without changing the visual design.
+        className="relative flex h-7 w-7 items-center justify-center rounded-md text-slate-400 before:absolute before:-inset-2 hover:bg-slate-800 hover:text-slate-200"
       >
         <ChevronLeft size={16} strokeWidth={1.75} />
       </button>
@@ -539,7 +542,8 @@ function DayNavigator({
         type="button"
         onClick={onNext}
         aria-label="Next day"
-        className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+        // Touch target (#156) — same before: overlay trick as onPrev.
+        className="relative flex h-7 w-7 items-center justify-center rounded-md text-slate-400 before:absolute before:-inset-2 hover:bg-slate-800 hover:text-slate-200"
       >
         <ChevronRight size={16} strokeWidth={1.75} />
       </button>

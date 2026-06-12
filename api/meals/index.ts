@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
+  escapeLikeValue,
   getAuthHeadersFromRequest,
   listAllRecords,
   tableIds,
@@ -31,7 +32,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'GET') {
-      const q = typeof req.query.query === 'string' ? req.query.query.trim() : ''
+      // escapeLikeValue (#146) — the raw query string is interpolated into
+      // the NocoDB-grammar filter below; unescaped ( ) , ~ would let a
+      // crafted search inject extra where clauses.
+      const q = typeof req.query.query === 'string'
+        ? escapeLikeValue(req.query.query.trim())
+        : ''
       const sort = req.query.sort === 'usage' ? '-UsageCount,-CreatedAt' : '-CreatedAt'
       const where = q
         ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`

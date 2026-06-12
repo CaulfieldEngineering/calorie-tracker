@@ -300,6 +300,21 @@ export function parseNocoWhere(where: string): WhereClause[] {
   return clauses
 }
 
+/**
+ * Sanitize user-supplied text before interpolating it into a NocoDB-grammar
+ * `like` filter value (devnote #146). The grammar's metacharacters —
+ * `(` `)` `,` `~` — are structural: a raw query string containing them can
+ * terminate the clause early and inject extra conditions into the where
+ * translator above. The grammar has no escape syntax, so instead of
+ * backslash-escaping we replace each metacharacter with `%` (the like
+ * wildcard). That keeps legit searches working — "chicken (grilled)"
+ * becomes `chicken %grilled%`, which still matches the original text —
+ * while making clause injection impossible. Runs of `%` collapse to one.
+ */
+export function escapeLikeValue(value: string): string {
+  return value.replace(/[(),~]/g, '%').replace(/%{2,}/g, '%')
+}
+
 export function translateSort(noco: string): string {
   if (!noco) return ''
   return noco
