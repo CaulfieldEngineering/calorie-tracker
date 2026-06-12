@@ -18,16 +18,18 @@ interface Props {
 
 export function AttachButton({ onFiles, disabled = false, disabledHint }: Props) {
   const ref = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
 
   // Widget deep link calorietracker://camera (#144): NativeBridges
-  // navigates to Chat and fires this event; we open the picker.
-  // Best effort — WKWebView may demand a user gesture, in which case
-  // the user lands on Chat with the attach button one tap away.
+  // navigates to Chat and fires this event; we open the CAMERA input —
+  // its `capture` attribute makes iOS skip the picker sheet and jump
+  // straight into the viewfinder. The + button keeps the full picker
+  // (library / camera / files) via the other input.
   useEffect(() => {
     const open = () => {
       if (disabled) return
       setComposerFocused(false)
-      ref.current?.click()
+      cameraRef.current?.click()
     }
     window.addEventListener(OPEN_CAMERA_EVENT, open)
     return () => window.removeEventListener(OPEN_CAMERA_EVENT, open)
@@ -74,27 +76,41 @@ export function AttachButton({ onFiles, disabled = false, disabledHint }: Props)
         type="file"
         accept="image/*"
         multiple
-        onChange={(e) => {
-          // Diagnostic (#95).
-          console.log(
-            '[attach-onchange] files=',
-            e.target.files?.length ?? 0,
-            'visibilityState=',
-            typeof document !== 'undefined' ? document.visibilityState : 'n/a',
-          )
-          // Belt-and-suspenders: clear composerFocused on the
-          // return path too (#95). If the picker open didn't
-          // route through our onClick (e.g., focus restored via
-          // Tab + Space on desktop, or a programmatic future
-          // call site that bypasses the button), this still
-          // releases the flag once the user comes back with
-          // selected files.
-          setComposerFocused(false)
-          if (e.target.files?.length) onFiles(e.target.files)
-          e.target.value = ''
-        }}
+        onChange={handlePicked}
+        className="hidden"
+      />
+      {/* Camera-direct input for the widget deep link (#144): the
+          `capture` attribute sends iOS straight to the viewfinder,
+          no picker sheet. Single shot — capture inputs ignore
+          `multiple` (multi-shot is devnote #145). */}
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handlePicked}
         className="hidden"
       />
     </>
   )
+
+  function handlePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    // Diagnostic (#95).
+    console.log(
+      '[attach-onchange] files=',
+      e.target.files?.length ?? 0,
+      'visibilityState=',
+      typeof document !== 'undefined' ? document.visibilityState : 'n/a',
+    )
+    // Belt-and-suspenders: clear composerFocused on the
+    // return path too (#95). If the picker open didn't
+    // route through our onClick (e.g., focus restored via
+    // Tab + Space on desktop, or a programmatic future
+    // call site that bypasses the button), this still
+    // releases the flag once the user comes back with
+    // selected files.
+    setComposerFocused(false)
+    if (e.target.files?.length) onFiles(e.target.files)
+    e.target.value = ''
+  }
 }
