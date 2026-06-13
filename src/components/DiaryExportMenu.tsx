@@ -109,14 +109,20 @@ export function DiaryExportMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Export Diary as image"
-        className="flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-xs text-slate-300 transition-colors hover:border-slate-700 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+        // #131c — was icon-only below the sm breakpoint, which meant a
+        // ~32px Download icon was the only affordance on iPhone. Joe
+        // didn't see it. Always show the "Export" label now; the
+        // background is solid (not /60 transparent) and the border is
+        // a touch lighter so it reads as a primary action rather than
+        // a hint.
+        className="flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {busy ? (
           <Loader2 size={14} strokeWidth={1.75} className="animate-spin" />
         ) : (
           <Download size={14} strokeWidth={1.75} />
         )}
-        <span className="hidden sm:inline">Export</span>
+        Export
       </button>
 
       {open && !busy && (
