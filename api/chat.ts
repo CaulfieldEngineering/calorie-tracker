@@ -12,7 +12,7 @@ import {
   type SupaAuth,
 } from './_lib/supabase.js'
 import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
-import { entryLocalDate, parseClientNow, shiftDateString } from './_lib/time.js'
+import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
 // Bumped from 5 → 8 (devnote #65) so a "delete all my X entries" flow
 // can list_entries → delete_food_entries → ack within budget even if
@@ -396,6 +396,20 @@ Saved meals (list_saved_meals / save_meal / log_saved_meal):
 - After save_meal: one short ack, e.g. "Saved 'Garden Salad' as a meal." After log_saved_meal: ack the log AND mention any modifier-applied delta in human terms, e.g. "Logged your usual salad — 50% more dressing, ~395 kcal."
 - Saved meals are TEMPLATES, not logs. Do NOT call log_saved_meal when the user is just asking about saved meals; only when they want to record having eaten one.
 
+### TODAY'S ENTRIES — SOURCE OF TRUTH (devnote #133) ###
+
+When the user asks "what did I eat today?" / "how am I doing?" / "summarize my day" / "where am I at?" / anything that asks for the running list of today's food OR today's totals:
+
+- The [Today's entries] block injected into THIS prompt is the SINGLE SOURCE OF TRUTH for today. It was freshly fetched from the database for THIS turn, scoped to the user's current local day (not UTC). Trust it absolutely.
+- DO NOT copy "your day so far" lists, daily totals, or item names from EARLIER ASSISTANT MESSAGES in the conversation. Those messages were generated on a different turn — possibly on a different local day. The conversation thread crosses local midnight silently, and yesterday's "your day so far" is not today's.
+- DO NOT call list_entries to "double-check" what's already in [Today's entries]. It's already correct.
+- DO NOT extend or merge an older "day so far" list with the new things just logged. Rebuild the answer from scratch using [Today's entries] + whatever you just logged THIS turn.
+- If [Today's entries] is "(none yet)" then the user has logged NOTHING today — say that plainly, don't reach into prior conversation for items.
+
+The bug this rule prevents: on a turn at 2026-06-13 12:46 EDT, the user logged their first item of the day (Cane's combo). The AI's reply listed 7 items as "your day so far" — pulling 6 of those from a prior-day assistant message that had been retained in conversation memory. Joe filed it as a bug: "It mentioned yesterday's food as today's so clearly confused."
+
+### END TODAY'S ENTRIES SOT ###
+
 User action context (the [USER ACTION CONTEXT] block, when present below):
 - Sometimes a [USER ACTION CONTEXT] block appears in this prompt, describing things the user did directly in the app UI since their last message — e.g. swiping to delete an entry from the Diary.
 - It is FACTUAL APP STATE, not a user message. The action already happened (e.g. the entry is already gone from the database). Do not call delete_food_entry for items listed there — they're already deleted.
@@ -502,11 +516,17 @@ async function fetchTodayContext(clientNowIso: string | undefined, auth: SupaAut
   try {
     const tableId = tableIds.foodEntries()
     const { from, to, offsetMinutes } = inferTodayBounds(clientNowIso)
-    // Fetch the wider UTC window — entries logged in the user's evening can
-    // sit on the next UTC date, and morning entries on the previous one.
-    // We post-filter to the local day below.
+    // #133 — was: ±1-day UTC-widened exactDate query + JS post-filter
+    // by entryLocalDate. That worked (post-filter caught the leakage)
+    // but was the same fragile pattern that hid the Diary pot-roast
+    // bug for half a day. Now translates the user's local day to an
+    // exact UTC instant range via the #131b helper. Server returns
+    // exactly today's entries — no widening, no post-filter needed.
+    // Keep the post-filter as belt-and-suspenders in case the
+    // helpers ever disagree (e.g., a DST transition).
+    const range = localDayToUtcRange(from, to, offsetMinutes)
     const result = await listRecords<Record<string, unknown>>(tableId, {
-      where: `(DateTime,ge,exactDate,${shiftDateString(from, -1)})~and(DateTime,le,exactDate,${shiftDateString(to, 1)})`,
+      where: `(DateTime,ge,${range.gte})~and(DateTime,le,${range.lte})`,
       sort: 'DateTime',
       limit: 100,
     }, auth)
