@@ -332,9 +332,16 @@ struct CameraProvider: TimelineProvider {
 
 /// SwiftUI body for the camera-only widget. Rectangular variant
 /// designed to pair visually with the CalorieWidget rectangular on
-/// its left — same height, same padding, balanced typographic weight.
-/// The icon dominates so the tile reads as a tap-target on first
-/// glance.
+/// its left — same height, same padding. Pure icon, no text — the
+/// tile IS the tap target.
+///
+/// #138-follow-up — Joe's request: drop the "Tap to log" subline,
+/// use a stylized food-associated camera glyph. Option A from the
+/// spec: large camera.fill as the primary verb (the user is reaching
+/// for the camera) with a small fork.knife badge offset into its
+/// bottom-right corner to anchor the food context. Reads at-a-glance
+/// even at the lock-screen accessory size and renders cleanly in the
+/// monochrome lock-screen tint.
 struct CameraQuickLaunchView: View {
     @Environment(\.widgetFamily) private var family
     var entry: CameraEntry
@@ -343,18 +350,22 @@ struct CameraQuickLaunchView: View {
         Group {
             switch family {
             case .accessoryRectangular:
-                // Vertical stack — icon dominates, subline hints
-                // tap behavior. .frame(maxWidth/maxHeight: .infinity)
-                // centers the content within the rectangular tile so
-                // it visually balances the left-aligned calorie text
-                // on the sibling widget.
-                VStack(spacing: 2) {
+                // ZStack with bottomTrailing alignment composites the
+                // fork.knife as a badge over the camera body. Negative
+                // offset on the badge nudges it slightly into the camera
+                // body (vs hanging off the bottom-right corner) so the
+                // two glyphs read as one unified icon, not two separate
+                // images. .foregroundStyle(.primary) hands rendering to
+                // iOS — on lock screen the system applies the active
+                // tint to everything in the .primary style automatically.
+                ZStack(alignment: .bottomTrailing) {
                     Image(systemName: "camera.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                    Text("Tap to log")
-                        .font(.system(size: 10, weight: .medium))
-                        .opacity(0.75)
+                        .font(.system(size: 38, weight: .semibold))
+                    Image(systemName: "fork.knife")
+                        .font(.system(size: 13, weight: .bold))
+                        .offset(x: -4, y: -6)
                 }
+                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             default:
                 // Safety: we don't register other families for this
@@ -374,7 +385,11 @@ struct CameraQuickLaunchWidget: Widget {
             CameraQuickLaunchView(entry: entry)
         }
         .configurationDisplayName("Camera Quick Log")
-        .description("Tap to open the camera and log a meal instantly. Lock screen only.")
+        // #138-follow-up — dropped redundant "Lock screen only" tail;
+        // iOS already filters the picker by supported families so the
+        // user only sees this widget in the slots where it's actually
+        // available. Description stays focused on the action.
+        .description("Open the camera and log a meal in one tap.")
         .supportedFamilies(cameraSupportedFamilies)
     }
 
