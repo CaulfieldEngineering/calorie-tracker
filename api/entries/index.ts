@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createRecord, getAuthHeadersFromRequest, listAllRecords, tableIds } from '../_lib/supabase.js'
+import { localDayToUtcRange } from '../_lib/time.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
@@ -28,8 +29,23 @@ interface CacheEntry {
 const TTL_MS = 30_000
 const cache = new Map<string, CacheEntry>()
 
-function cacheKey(from: string | undefined, to: string | undefined): string {
-  return `${from ?? ''}|${to ?? ''}`
+function cacheKey(from: string | undefined, to: string | undefined, offsetMinutes: number | null): string {
+  // #131b — factor offsetMinutes into the cache key. A stale cache entry
+  // from before the local-day refactor (or from a request with a
+  // different TZ in a future multi-user world) would otherwise serve
+  // the wrong row set.
+  return `${from ?? ''}|${to ?? ''}|${offsetMinutes ?? ''}`
+}
+
+function parseOffsetMinutes(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null
+  // Reject anything but a signed integer of reasonable magnitude.
+  // Earth's TZs span roughly ±14h = ±840 minutes; clamp generously.
+  if (!/^-?\d{1,4}$/.test(raw)) return null
+  const n = parseInt(raw, 10)
+  if (!Number.isFinite(n)) return null
+  if (n < -900 || n > 900) return null
+  return n
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -46,7 +62,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'GET') {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
-      const key = cacheKey(from, to)
+      const offsetMinutes = parseOffsetMinutes(req.query.offsetMinutes)
+      const key = cacheKey(from, to, offsetMinutes)
       const now = Date.now()
 
       // Fresh-cache fast path (#106). When a cached response is
@@ -65,15 +82,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      const where = [
-        from ? `(DateTime,ge,exactDate,${from})` : null,
-        to ? `(DateTime,le,exactDate,${to})` : null,
-      ].filter(Boolean).join('~and')
+      // #131b — when the client sends offsetMinutes (the Diary always
+      // does now), translate the local-date range into a precise UTC
+      // instant range. That makes the filter semantically "rows from
+      // the user's local June 12", with no widening-then-post-filter
+      // dance and no upper-bound-midnight cutoff bug. When the client
+      // doesn't send offsetMinutes (older clients, ad-hoc scripts, the
+      // diagnostic curl invocations we ran during the #131 audit), fall
+      // back to the legacy exactDate path — parseNocoWhere already
+      // expands those boundaries to whole UTC days (#131 a2f359c).
+      let where: string | undefined
+      if (offsetMinutes != null && from && to && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        const range = localDayToUtcRange(from, to, offsetMinutes)
+        where = `(DateTime,ge,${range.gte})~and(DateTime,le,${range.lte})`
+      } else {
+        const parts = [
+          from ? `(DateTime,ge,exactDate,${from})` : null,
+          to ? `(DateTime,le,exactDate,${to})` : null,
+        ].filter(Boolean)
+        where = parts.length ? parts.join('~and') : undefined
+      }
 
       // Paginate — date ranges can return >100 rows for a busy
       // month/week view.
       const result = await listAllRecords(tableId, {
-        where: where || undefined,
+        where,
         sort: '-DateTime',
       }, auth)
       const payload = { list: result.list, pageInfo: result.pageInfo }

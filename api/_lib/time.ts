@@ -50,6 +50,34 @@ export function entryLocalDate(rawDateTime: string, offsetMinutes: number): stri
   return `${y}-${m}-${day}`
 }
 
+/**
+ * Convert a local-date range (YYYY-MM-DD, inclusive on both ends)
+ * plus the user's signed UTC-offset minutes into the UTC instant
+ * boundaries that exactly cover those calendar days IN THE USER'S TZ
+ * (devnote #131b). Mirror of `src/lib/time.ts` — see that file for the
+ * full rationale; this is the server copy because the api/ ↔ src/
+ * tsconfig boundary doesn't share modules.
+ *
+ * Example — EDT (offsetMinutes = -240) viewing local June 12:
+ *   localDayToUtcRange('2026-06-12', '2026-06-12', -240)
+ *     → { gte: '2026-06-12T04:00:00.000Z', lte: '2026-06-13T03:59:59.999Z' }
+ */
+export function localDayToUtcRange(
+  localFrom: string,
+  localTo: string,
+  offsetMinutes: number,
+): { gte: string; lte: string } {
+  function utcInstant(date: string, hh: number, mm: number, ss: number, ms: number): string {
+    const [y, m, d] = date.split('-').map(Number)
+    const utcMs = Date.UTC(y, (m ?? 1) - 1, d ?? 1, hh, mm, ss, ms) - offsetMinutes * 60_000
+    return new Date(utcMs).toISOString()
+  }
+  return {
+    gte: utcInstant(localFrom, 0, 0, 0, 0),
+    lte: utcInstant(localTo, 23, 59, 59, 999),
+  }
+}
+
 export function shiftDateString(yyyyMmDd: string, days: number): string {
   const [y, m, d] = yyyyMmDd.split('-').map(Number)
   const dt = new Date(Date.UTC(y, m - 1, d))

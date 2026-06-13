@@ -566,12 +566,22 @@ export async function listChatMessages(opts: { signal?: AbortSignal } = {}): Pro
 }
 
 export async function listEntries(
-  params: { from?: string; to?: string },
+  params: { from?: string; to?: string; offsetMinutes?: number },
   opts: { signal?: AbortSignal } = {},
 ): Promise<FoodEntry[]> {
   const search = new URLSearchParams()
   if (params.from) search.set('from', params.from)
   if (params.to) search.set('to', params.to)
+  // #131b — pass the user's local-TZ offset so the server can do an
+  // exact local-day-to-UTC-instant translation instead of widening +
+  // post-filtering. Fixes the late-evening-entry-on-wrong-day class of
+  // bugs (Joe's pot roast: stored as 2026-06-13T00:57Z, intended local
+  // June 12 EDT, was being filtered out of the June 12 Diary view).
+  // Server falls back to the legacy exactDate path when this param is
+  // absent.
+  if (typeof params.offsetMinutes === 'number' && Number.isFinite(params.offsetMinutes)) {
+    search.set('offsetMinutes', String(params.offsetMinutes))
+  }
   const json = await request<{ list?: FoodEntry[] }>(
     `/api/entries?${search}`,
     opts.signal ? { signal: opts.signal } : {},
