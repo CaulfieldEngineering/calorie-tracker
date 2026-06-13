@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
@@ -13,6 +13,7 @@ import { EntryDetailModal } from '../components/EntryDetailModal'
 import { SwipeableRow } from '../components/SwipeableRow'
 import { SkeletonList } from '../components/Skeleton'
 import { ErrorBanner } from '../components/ErrorBanner'
+import { DiaryExportMenu } from '../components/DiaryExportMenu'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -59,6 +60,36 @@ function localBounds(range: Range, anchor: Date): { from: string; to: string } {
  */
 function fetchBounds(localFrom: string, localTo: string): { from: string; to: string } {
   return { from: shiftDateString(localFrom, -1), to: shiftDateString(localTo, 1) }
+}
+
+/**
+ * Image-export label drawn above the captured content (#131). Day
+ * gets a single date; week/month get a range. Locale is the user's
+ * default — long-month format reads naturally everywhere.
+ */
+function buildExportRangeLabel(range: Range, from: string, to: string): string {
+  if (range === 'day') return `Diary — ${formatYmdLong(from)}`
+  if (from === to) return `Diary — ${formatYmdLong(from)}`
+  return `Diary — ${formatYmdLong(from)} – ${formatYmdLong(to)}`
+}
+
+/**
+ * Filename slug for download / share (#131). Plain ISO dates so the
+ * file sorts naturally in any folder.
+ */
+function buildExportFilenameSlug(range: Range, from: string, to: string): string {
+  if (range === 'day') return `diary-${from}`
+  if (from === to) return `diary-${from}`
+  return `diary-${from}-to-${to}`
+}
+
+function formatYmdLong(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  if (!y || !m || !d) return ymd
+  // Construct at noon-local so DST edge dates don't slip a day under
+  // toLocaleDateString.
+  const dt = new Date(y, m - 1, d, 12)
+  return dt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
 function formatTime(iso: string): string {
@@ -185,6 +216,12 @@ export function DiaryPage() {
   // retry" hint so the user can manually re-trigger instead of
   // staring at skeletons. Resets whenever a new fetch starts.
   const [stale, setStale] = useState(false)
+
+  // Capture target for the image export (devnote #131). Wraps the
+  // active DayView / RangeView; the export helper walks its descendants
+  // looking for the inner overflow-y:auto scroll container so it can
+  // temporarily un-clip the list and render its full height.
+  const exportRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -396,15 +433,29 @@ export function DiaryPage() {
               </button>
             ))}
           </div>
-          {range === 'day' && (
-            <DayNavigator
-              anchor={anchor}
-              onPrev={() => shiftDay(-1)}
-              onNext={() => shiftDay(1)}
-              onToday={() => setAnchor(new Date())}
-              onPick={pickDate}
+          <div className="flex items-center gap-2">
+            {range === 'day' && (
+              <DayNavigator
+                anchor={anchor}
+                onPrev={() => shiftDay(-1)}
+                onNext={() => shiftDay(1)}
+                onToday={() => setAnchor(new Date())}
+                onPick={pickDate}
+              />
+            )}
+            {/*
+              Image export (devnote #131). Disabled until entries are
+              loaded so we don't capture skeletons. Empty periods still
+              export — the image shows the empty-state copy from
+              DayView / RangeView, which is the right thing.
+            */}
+            <DiaryExportMenu
+              getCaptureNode={() => exportRef.current}
+              rangeLabel={buildExportRangeLabel(range, local.from, local.to)}
+              filenameSlug={buildExportFilenameSlug(range, local.from, local.to)}
+              disabled={loading && entries.length === 0}
             />
-          )}
+          </div>
         </div>
       </PageHeader>
 
@@ -450,42 +501,52 @@ export function DiaryPage() {
         </div>
       )}
 
-      {range === 'day' ? (
-        <DayView
-          entries={visibleEntries}
-          totals={totals}
-          loading={loading}
-          error={error}
-          onRetry={() => setRefetchTick((n) => n + 1)}
-          dailyKcalTarget={settings.dailyKcal}
-          dailyProteinTarget={settings.dailyProteinG}
-          offsetMinutes={offsetMinutes}
-          onOpenEntry={setDetailEntry}
-          onDeleteEntry={handleDelete}
-          swipeOpen={swipeOpen}
-          onSwipeChange={handleSwipeChange}
-        />
-      ) : (
-        <RangeView
-          entries={visibleEntries}
-          loading={loading}
-          error={error}
-          onRetry={() => setRefetchTick((n) => n + 1)}
-          offsetMinutes={offsetMinutes}
-          range={range}
-          from={local.from}
-          to={local.to}
-          dailyKcalTarget={settings.dailyKcal}
-          onJumpToDay={(dateStr) => {
-            // Construct a noon-local Date so DST edges / TZ math
-            // don't accidentally land us on the prior day.
-            const [y, m, d] = dateStr.split('-').map(Number)
-            const target = new Date(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0)
-            setAnchor(target)
-            setRange('day')
-          }}
-        />
-      )}
+      {/*
+        Capture root for the image export (#131). The DiaryExportMenu
+        walks this subtree for the first descendant with overflow-y:auto
+        (the inner DayView / RangeView scroll container) and un-clips
+        it for the duration of the html-to-image render. The wrapper
+        itself stays min-h-0 + flex-1 so the layout shape is identical
+        to before.
+      */}
+      <div ref={exportRef} className="flex min-h-0 flex-1 flex-col">
+        {range === 'day' ? (
+          <DayView
+            entries={visibleEntries}
+            totals={totals}
+            loading={loading}
+            error={error}
+            onRetry={() => setRefetchTick((n) => n + 1)}
+            dailyKcalTarget={settings.dailyKcal}
+            dailyProteinTarget={settings.dailyProteinG}
+            offsetMinutes={offsetMinutes}
+            onOpenEntry={setDetailEntry}
+            onDeleteEntry={handleDelete}
+            swipeOpen={swipeOpen}
+            onSwipeChange={handleSwipeChange}
+          />
+        ) : (
+          <RangeView
+            entries={visibleEntries}
+            loading={loading}
+            error={error}
+            onRetry={() => setRefetchTick((n) => n + 1)}
+            offsetMinutes={offsetMinutes}
+            range={range}
+            from={local.from}
+            to={local.to}
+            dailyKcalTarget={settings.dailyKcal}
+            onJumpToDay={(dateStr) => {
+              // Construct a noon-local Date so DST edges / TZ math
+              // don't accidentally land us on the prior day.
+              const [y, m, d] = dateStr.split('-').map(Number)
+              const target = new Date(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0)
+              setAnchor(target)
+              setRange('day')
+            }}
+          />
+        )}
+      </div>
 
       {detailEntry && (
         <EntryDetailModal entry={detailEntry} onClose={() => setDetailEntry(null)} />
