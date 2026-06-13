@@ -657,35 +657,37 @@ export interface ToolContext {
   }>
 }
 
-// ─── HARD GUARDRAIL VALIDATOR (devnote #88 → relaxed in #97) ──────────
+// ─── HARD GUARDRAIL VALIDATOR (devnote #88 → relaxed in #97 → #130) ───
 //
 // Three prompt-rule iterations (#76, #84, #85) failed to stop the model
 // from bundling prior-turn items into save_food_entries. This validator
 // runs BEFORE any NocoDB write and rejects calls whose proposed entries
 // don't have meaningful token overlap with the user's recent words.
 //
-// #97 relaxation history:
-//   - Was: token-match against the SINGLE most-recent user message.
-//     Caught the bundling pathology but also blocked legit updates
-//     in normal conversational flow ("look them up" → AI tries
-//     update_food_entry with the existing title → 0 tokens overlap
-//     → rejected → AI loops → user sees the AI explain it's stuck).
-//   - Now: CREATEs validate against a window of the LAST 3 user
-//     messages (handles "the salad we just discussed"). UPDATEs
-//     validate the EXISTING row's title (fetched before validation
-//     runs) against the LAST 5 user messages — this is the right
-//     scope for "the AI is looking up corrections to an item we
-//     logged earlier this conversation."
-//   - CATCH_ALL_RE also widened to include the natural "go ahead /
-//     look them up / fix it / proceed" phrasings.
+// Relaxation history:
+//   #97 — token-match against ≥50% of candidate tokens, over a window
+//         of the last 3 (CREATE) / 5 (UPDATE) user messages. Replaced
+//         a stricter "single-message, 50%" rule that blocked legit
+//         conversational updates ("look them up", "chocolate covered").
+//   #130 — dropped the ≥50% ratio to "any single title-token match"
+//         (still over the same window). The 50% denominator was
+//         inflated by brand prefixes — "Favorite Day Glazed Apple
+//         Fritter" failed against a user who said "fritter" because
+//         the four brand/modifier tokens dragged the ratio under
+//         threshold. The bundling protection only cares whether the
+//         title has SOME semantic overlap with what the user recently
+//         said; a single content-token match (already filtered for
+//         stopwords + len >2 by tokenize()) is sufficient evidence
+//         the call isn't a prior-turn bundle. ZERO overlap still
+//         rejects — that's the actual attack signature.
 //
 // Rules:
 //   - Catch-all phrases on the latest user message → skip validation.
 //   - Image-only message + short text → cap at 2 entries.
-//   - Otherwise → for each proposed entry, tokenize the candidate
-//     (new title for CREATE; existing row title for UPDATE) and
-//     require ≥50% of tokens appear in the union of the recent
-//     user-message tokens.
+//   - Otherwise → tokenize the candidate (new title for CREATE,
+//     existing-row title for UPDATE). If any title token appears in
+//     the recent-user-message union, accept. If the title is empty,
+//     fall back to ≥50% overlap on the description (rare path).
 //   - Singular tool: any failure → reject.
 //   - Bulk tool: MORE THAN 1 failure → reject batch.
 
@@ -718,17 +720,37 @@ function titleMatchesText(
   description: string,
   userTokens: Set<string>,
 ): boolean {
+  // #130 — was: require ≥50% of candidate tokens to overlap with the
+  // user-window union. That denominator was inflated by brand prefixes
+  // and modifiers ("Favorite Day Glazed Apple Fritter" has 5 tokens;
+  // only "fritter" carries the food identity, giving 20% overlap with
+  // a user who said "fritter" — silently rejected). The whole-message
+  // bundling protection only cares whether the title has ANY semantic
+  // overlap with what the user recently said; a single matching content
+  // token is sufficient evidence that the title isn't bundled in from
+  // an unrelated prior turn. Tokenize already filters stopwords and
+  // tokens of length ≤2, so a single hit is a real food-word match,
+  // not a "the"/"and" coincidence.
+  //
+  // Reject mode remains: title-tokens present but ZERO overlap with the
+  // user window. That's the actual bundling signature.
   const titleTokens = tokenize(title)
+  if (titleTokens.size > 0) {
+    for (const t of titleTokens) {
+      if (userTokens.has(t)) return true
+    }
+    return false
+  }
+  // Description fallback: the AI omitted a title (rare). Use the
+  // original 50% rule on description tokens so we don't open a hole
+  // when the candidate name lives in a freeform description.
   const descTokens = tokenize(description)
-  // Prefer title tokens for the threshold; fall back to description
-  // when the title is empty / generic.
-  const candidate = titleTokens.size > 0 ? titleTokens : descTokens
-  if (candidate.size === 0) return false
+  if (descTokens.size === 0) return false
   let hits = 0
-  for (const t of candidate) {
+  for (const t of descTokens) {
     if (userTokens.has(t)) hits++
   }
-  return hits / candidate.size >= 0.5
+  return hits / descTokens.size >= 0.5
 }
 
 interface ValidationResult {

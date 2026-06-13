@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { friendlyifyModelError, isCasualUserMessage, summarizeCompletedWork } from './chat'
+import {
+  friendlyifyModelError,
+  isCasualUserMessage,
+  summarizeCompletedWork,
+  toolCategoryForRejectionCap,
+} from './chat'
 
 /**
  * Regression coverage for the #105 casual-message detector.
@@ -204,5 +209,58 @@ describe('summarizeCompletedWork (#127)', () => {
     const out = summarizeCompletedWork(msgs)
     expect(out.toolCount).toBe(1)
     expect(out.summary).toContain("logged 'Banana'")
+  })
+})
+
+describe('toolCategoryForRejectionCap (#130)', () => {
+  // The cap leaks Joe hit: 2 rejections on save_food_entries followed
+  // by 2 fresh attempts on save_food_entry (different literal name,
+  // same write operation). All writes-of-a-kind must share a counter.
+
+  it('save singular and bulk variants map to one category', () => {
+    expect(toolCategoryForRejectionCap('save_food_entry')).toBe('save_food_entry')
+    expect(toolCategoryForRejectionCap('save_food_entries')).toBe('save_food_entry')
+  })
+
+  it('update singular and bulk variants map to one category', () => {
+    expect(toolCategoryForRejectionCap('update_food_entry')).toBe('update_food_entry')
+    expect(toolCategoryForRejectionCap('update_food_entries')).toBe('update_food_entry')
+  })
+
+  it('delete singular and bulk variants map to one category', () => {
+    expect(toolCategoryForRejectionCap('delete_food_entry')).toBe('delete_food_entry')
+    expect(toolCategoryForRejectionCap('delete_food_entries')).toBe('delete_food_entry')
+  })
+
+  it('unrelated tools get their own counter (literal-name passthrough)', () => {
+    // Preserves the original #98 behavior for non-write tools — each
+    // tool name has its own independent rejection budget.
+    expect(toolCategoryForRejectionCap('list_entries')).toBe('list_entries')
+    expect(toolCategoryForRejectionCap('save_meal')).toBe('save_meal')
+    expect(toolCategoryForRejectionCap('log_devnote')).toBe('log_devnote')
+    expect(toolCategoryForRejectionCap('web_search')).toBe('web_search')
+  })
+
+  it('counter shared across singular+bulk hits cap after 2 rejections (simulation)', () => {
+    // Simulates the in-prod loop in api/chat.ts: keyed by category.
+    // 2 rejections across name variants should saturate the cap.
+    const rejectionsByCategory: Record<string, number> = {}
+    const blockedCategories = new Set<string>()
+    const REJECTION_LIMIT = 2
+    const fakeRejection = (toolName: string) => {
+      const cat = toolCategoryForRejectionCap(toolName)
+      const count = (rejectionsByCategory[cat] ?? 0) + 1
+      rejectionsByCategory[cat] = count
+      if (count >= REJECTION_LIMIT) blockedCategories.add(cat)
+    }
+    fakeRejection('save_food_entries')
+    expect(blockedCategories.has('save_food_entry')).toBe(false)
+    fakeRejection('save_food_entry') // different literal name, same category
+    expect(blockedCategories.has('save_food_entry')).toBe(true)
+    // Both variants now see the block.
+    expect(blockedCategories.has(toolCategoryForRejectionCap('save_food_entry'))).toBe(true)
+    expect(blockedCategories.has(toolCategoryForRejectionCap('save_food_entries'))).toBe(true)
+    // Unrelated category still free.
+    expect(blockedCategories.has(toolCategoryForRejectionCap('update_food_entry'))).toBe(false)
   })
 })

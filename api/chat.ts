@@ -415,7 +415,7 @@ The error_type values and your required response:
 
 - error_type=circuit_open — The server's database circuit breaker is open (3+ consecutive throttles already). DO NOT attempt any save / update / delete / list database call this turn — they will all fail fast. Acknowledge the throttle to the user and suggest using the "Retry now" button at the top of the app, or waiting a few minutes.
 
-- error_type=guardrail_rejected — The server's #88/#97 safety check vetoed the call. Read the specific rejection message in the result and explain to the user why. DO NOT loop with alternate phrasings — the safety check is intentional. Often the right response is to ask the user to be more specific about which item.
+- error_type=guardrail_rejected — The server's #88/#97/#130 safety check vetoed the call because the title you proposed doesn't overlap with what the user said recently. DO NOT retry the same save / update / delete with re-titled or re-shaped args — both the singular and bulk variants share one rejection counter (#130), so re-attempts just burn rounds. DO NOT ask the user to retype their message in a "guardrail-friendly" form — that's a bad experience. Instead, IMMEDIATELY ask a focused yes/no follow-up that NAMES the specific items you wanted to act on and lets the user pick: "Want me to log just the fritter, or both the fritter and the beef stick from earlier?" / "Was that the chicken burrito from lunch, or a different entry?". Let them confirm in plain language; on their reply CATCH_ALL_RE phrases ("yes", "go ahead", "log them") bypass the guardrail cleanly.
 
 - error_type=not_found — The id you used doesn't exist. Tell the user you couldn't find that entry and ask which one they meant. DO NOT guess a different id.
 
@@ -435,8 +435,11 @@ Example response shapes:
   After circuit_open on any tool:
     "Database is throttled right now (cooldown active). Tap the Retry button at the top, or try again in a few minutes."
 
+  After guardrail_rejected save_food_entries (multi-item bundle):
+    "Quick check — want me to log just the fritter, or both the fritter and the beef stick from earlier?"
+
   After guardrail_rejected update_food_entry:
-    "The server's safety check blocked that update — it couldn't link the new title to anything we just discussed. Want me to update by re-stating which item this is?"
+    "Was that the chicken burrito from lunch you wanted me to update, or a different entry?"
 
   After not_found delete_food_entry:
     "I couldn't find that entry — was it already deleted? Tell me which one you meant."
@@ -992,6 +995,25 @@ export const config = { maxDuration: 60 }
  */
 const ACTION_KEYWORDS_RE =
   /\b(log|logged|save|saved|add|added|delete|remove|update|edit|change|fix|correct|move|switch|set|list|show|find|search|check|read|look|review|summarise|summarize|how\s+many|how\s+much|what\s+did|what's\s+my|what\s+do\s+i|left|remaining|so\s+far|today|yesterday|breakfast|lunch|dinner|snack|drink|meal|usual|calories|protein|carbs|fat|macros|diary|entry|entries|food|ate|had|eaten|drank)\b/i
+
+/**
+ * Map a tool name to the rejection-cap CATEGORY it belongs to
+ * (devnote #130). Singular and bulk variants of the same write share
+ * one bucket so the AI can't reset the per-turn cap by switching
+ * between them — Joe hit this on the "Just one fritter" turn where
+ * `save_food_entries` got 2 rejections, then the AI switched to
+ * `save_food_entry` and got 2 more before stopping.
+ *
+ * Tools outside the three write categories return their literal name
+ * so they each get their own (independent) counter, which matches the
+ * original #98 behavior for non-write tools.
+ */
+export function toolCategoryForRejectionCap(toolName: string): string {
+  if (toolName === 'save_food_entry' || toolName === 'save_food_entries') return 'save_food_entry'
+  if (toolName === 'update_food_entry' || toolName === 'update_food_entries') return 'update_food_entry'
+  if (toolName === 'delete_food_entry' || toolName === 'delete_food_entries') return 'delete_food_entry'
+  return toolName
+}
 
 export function isCasualUserMessage(msg: { text: string; hasImages: boolean }): boolean {
   // Images always trigger context — even a "ok" photo is likely
@@ -1683,16 +1705,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     void currentUserMessage // retained name for clarity above; window is what we pass below
 
-    // Loop cap for repeated guardrail rejections (devnote #98). The
-    // AI used to see "REJECTED" come back as a tool_result, then try
-    // the exact same tool with slightly different args, see another
-    // rejection, and burn through MAX_TOOL_ROUNDS (8) without making
-    // progress. Track REJECTED-count per tool name across the turn;
-    // after 2 rejections on the same tool, short-circuit further
-    // calls of that tool with a "must produce a text response now"
-    // message. The AI's next round sees the block and writes prose.
-    const rejectionsByTool: Record<string, number> = {}
-    const blockedTools = new Set<string>()
+    // Loop cap for repeated guardrail rejections (devnote #98, refined
+    // in #130). The AI used to see "REJECTED" come back as a
+    // tool_result, then try the exact same tool with slightly different
+    // args, see another rejection, and burn through MAX_TOOL_ROUNDS (8)
+    // without making progress. Track REJECTED-count per tool CATEGORY
+    // (not per literal tool name — see toolCategoryForRejectionCap)
+    // across the turn; after 2 rejections in a category, short-circuit
+    // further calls of any tool in that category with a "must produce a
+    // text response now" message.
+    //
+    // #130 — keying by category instead of name plugs the leak Joe hit
+    // on the "Just one fritter" turn: the AI burned 2 rejections on
+    // `save_food_entries` (plural), then SWITCHED to `save_food_entry`
+    // (singular), getting 2 fresh attempts before stopping. Same write
+    // operation; same rejection signal; should share the same cap.
+    const rejectionsByCategory: Record<string, number> = {}
+    const blockedCategories = new Set<string>()
     const REJECTION_LIMIT = 2
 
     // Turn-wide infrastructure-failure budget (devnote #102, extends
@@ -1800,15 +1829,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               user_facing_hint:
                 'The database is throttled. Tap the Retry button at the top, or try again in a few minutes.',
             }
-          } else if (blockedTools.has(toolName)) {
-            // Per-tool guardrail circuit (#98). Same shape as the
-            // infra circuit above but specific to a single tool name.
+          } else if (blockedCategories.has(toolCategoryForRejectionCap(toolName))) {
+            // Per-category guardrail circuit (#98 → #130). Same shape
+            // as the infra circuit above but specific to a write
+            // category (save / update / delete). Category-keyed so the
+            // AI can't escape by switching between singular and bulk
+            // variants of the same write.
+            const cat = toolCategoryForRejectionCap(toolName)
             toolResult = {
               ok: false,
               error_type: 'guardrail_rejected' as const,
-              error: `BLOCKED (server guardrail #98): the ${toolName} tool has hit the rejection limit (${REJECTION_LIMIT}) for this turn. Do NOT call ${toolName} again. Tell the user what you've already learned (the lookup, the corrected values, etc.) and ask them how to proceed — e.g. "want me to log it manually with these numbers?".`,
+              error: `BLOCKED (server guardrail #98/#130): the "${cat}" category has hit the rejection limit (${REJECTION_LIMIT}) for this turn. Do NOT call ${toolName} or any sibling tool in that category (save_food_entry / save_food_entries / update_food_entry / update_food_entries / delete_food_entry / delete_food_entries map to the same category). Stop attempting writes. Ask the user a focused follow-up that names the specific items you wanted to act on — e.g. "Quick check: want me to log just the fritter, or both the fritter and the beef stick?" — and let them confirm in plain language.`,
               user_facing_hint:
-                "I couldn't complete that — could you be more specific about which entry?",
+                "I couldn't complete that — could you tell me which item you meant?",
             }
           } else {
             // Per-tool 10s timeout (#104). Joe hit a 60s+ hang when
@@ -1843,11 +1876,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ])
             const errStr = !toolResult.ok && typeof toolResult.error === 'string' ? toolResult.error : ''
             if (errStr.includes('REJECTED')) {
-              const count = (rejectionsByTool[toolName] ?? 0) + 1
-              rejectionsByTool[toolName] = count
+              const cat = toolCategoryForRejectionCap(toolName)
+              const count = (rejectionsByCategory[cat] ?? 0) + 1
+              rejectionsByCategory[cat] = count
               if (count >= REJECTION_LIMIT) {
-                blockedTools.add(toolName)
-                console.warn(`[guardrail #98] ${toolName} hit rejection limit (${count}); blocking further calls this turn`)
+                blockedCategories.add(cat)
+                console.warn(`[guardrail #98/#130] category "${cat}" hit rejection limit (${count}) via ${toolName}; blocking further ${cat} calls this turn`)
               }
             }
             // Infrastructure-failure counter (#102). throttled,
