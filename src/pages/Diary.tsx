@@ -20,7 +20,6 @@ import {
   localDate,
   localOffsetMinutes,
   parseEntryDateTime,
-  shiftDateString,
 } from '../lib/time'
 
 type Range = 'day' | 'week' | 'month'
@@ -51,16 +50,21 @@ function localBounds(range: Range, anchor: Date): { from: string; to: string } {
 }
 
 /**
- * The UTC-date window we ASK NocoDB for. Always one day wider on each side
- * than the local window — that buffer captures entries whose UTC date sits
- * on the previous or next calendar day relative to the user's local date.
- * Devnote #41 explains why: NocoDB's `exactDate` filter compares the row's
- * UTC date, not the user's local date, so a strict-equal local-day filter
- * would miss entries whose local-evening-time crosses UTC midnight.
+ * #131b — the old fetchBounds widened the local window by ±1 UTC day,
+ * relying on the server's exactDate filter + the client's local-date
+ * post-filter to land on the right entries. That worked when the
+ * boundary code was correct but was fragile to upper-bound-midnight
+ * cutoff bugs (Joe's pot roast at 2026-06-13T00:57Z, intended local
+ * June 12 EDT, was filtered out by the server before the client could
+ * post-filter it back in). The listEntries call now sends the LOCAL
+ * date range + offsetMinutes; the server translates to an exact UTC
+ * instant range. No widening dance needed.
+ *
+ * The client post-filter below stays as defense-in-depth — costs
+ * nothing for typical day views and catches the (rare) case where
+ * the client and server disagree on offsetMinutes (e.g. user crossed
+ * a DST boundary mid-session).
  */
-function fetchBounds(localFrom: string, localTo: string): { from: string; to: string } {
-  return { from: shiftDateString(localFrom, -1), to: shiftDateString(localTo, 1) }
-}
 
 /**
  * Image-export label drawn above the captured content (#131). Day
@@ -230,7 +234,11 @@ export function DiaryPage() {
     setLoading(true)
     setStale(false)
     setError(null)
-    const bounds = fetchBounds(local.from, local.to)
+    // #131b — send the LOCAL date range plus the user's offset, not a
+    // ±1-day-widened UTC window. The server's new local-day path
+    // computes the exact UTC instant range so the lookup is precise
+    // and there's no upper-bound-midnight cliff to fall off.
+    const bounds = { from: local.from, to: local.to, offsetMinutes }
     // Diagnostic logs (#103 follow-up). Joe was seeing skeletons
     // with no banner and no error — log entry-to-fetch and
     // fetch-result so the next bad report has trace evidence.
@@ -321,7 +329,10 @@ export function DiaryPage() {
       clearTimeout(staleTimer)
       clearTimeout(hardTimer)
     }
-  }, [local, refetchTick])
+    // offsetMinutes is captured from useMemo([]) so it's a stable
+    // reference for the lifetime of the component; including it in the
+    // deps array is satisfying the lint without changing behavior.
+  }, [local, offsetMinutes, refetchTick])
 
   /**
    * Post-filter the fetched UTC window down to entries whose LOCAL date
