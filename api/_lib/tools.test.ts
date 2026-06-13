@@ -120,6 +120,95 @@ describe('validateSaveAgainstRecent — CREATE flow', () => {
   })
 })
 
+describe('validateSaveAgainstRecent — #130 branded-title regression', () => {
+  // The actual production rejections Joe hit on the "Just one fritter"
+  // turn. Both should now pass — a single content-token overlap is
+  // enough evidence the title isn't bundled in from a prior unrelated
+  // conversation.
+
+  it('accepts "Favorite Day Glazed Apple Fritter" when the user said "fritter"', () => {
+    const res = validateSaveAgainstRecent(
+      'save_food_entry',
+      false,
+      [{ candidateTitle: 'Favorite Day Glazed Apple Fritter', candidateDesc: '', label: 'Favorite Day Glazed Apple Fritter' }],
+      r('Just one fritter', 'Snacks I had.', 'Granola in yogurt as a snack'),
+      3,
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it('accepts "Costco Pot Roast with Mashed Potatoes" when the user said "Costco pot roast and mashed potatoes for dinner"', () => {
+    const res = validateSaveAgainstRecent(
+      'save_food_entry',
+      false,
+      [{ candidateTitle: 'Costco Pot Roast with Mashed Potatoes', candidateDesc: '', label: 'Costco Pot Roast with Mashed Potatoes' }],
+      r('Costco pot roast and mashed potatoes for dinner'),
+      3,
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it('accepts "Kirkland Signature Organic Whole Milk" when the user said "whole milk"', () => {
+    const res = validateSaveAgainstRecent(
+      'save_food_entry',
+      false,
+      [{ candidateTitle: 'Kirkland Signature Organic Whole Milk', candidateDesc: '', label: 'Kirkland Signature Organic Whole Milk' }],
+      r('I had whole milk with lunch'),
+      3,
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it('still rejects "Kirkland Grass-Fed Beef Stick" against "Just one fritter" (no overlap)', () => {
+    // The bundling protection is preserved: titles with ZERO content-
+    // token overlap with the recent window still reject. This is the
+    // actual prior-turn bundling signature.
+    const res = validateSaveAgainstRecent(
+      'save_food_entry',
+      false,
+      [{ candidateTitle: 'Kirkland Grass-Fed Beef Stick', candidateDesc: '', label: 'Kirkland Grass-Fed Beef Stick' }],
+      r('Just one fritter'),
+      3,
+    )
+    expect(res.ok).toBe(false)
+    expect(res.rejection).toMatch(/REJECTED/)
+  })
+
+  it('still rejects a bulk call where 2+ items have zero overlap', () => {
+    // Joe's actual turn produced this shape — the fritter would now
+    // pass on its own but the beef stick is still a no-overlap, and
+    // with 2 of 2 failing (only fritter passes) the bulk rule still
+    // catches genuine bundling.
+    const res = validateSaveAgainstRecent(
+      'save_food_entries',
+      true,
+      [
+        { candidateTitle: 'Kirkland Grass-Fed Beef Stick', candidateDesc: '', label: 'Kirkland Grass-Fed Beef Stick' },
+        { candidateTitle: 'Random Mystery Wrap', candidateDesc: '', label: 'Random Mystery Wrap' },
+      ],
+      r('Just one fritter'),
+      3,
+    )
+    expect(res.ok).toBe(false)
+  })
+
+  it('description-only fallback still uses the 50% ratio (title empty path)', () => {
+    // When the AI omits a title, fall back to ≥50% on description.
+    // Single matching token is not enough on this path (we're being
+    // strict because the description is freeform commentary, not the
+    // food identity).
+    const res = validateSaveAgainstRecent(
+      'save_food_entry',
+      false,
+      [{ candidateTitle: '', candidateDesc: 'a leftover slice from yesterday', label: 'slice' }],
+      r('slice'),
+      3,
+    )
+    // 1 hit / 4 description tokens (after stopword filter) = 25% < 50%
+    expect(res.ok).toBe(false)
+  })
+})
+
 describe('validateSaveAgainstRecent — UPDATE flow', () => {
   it('accepts an update when the existing-row title overlaps with a message a few turns back', () => {
     // Simulates the Tru Fru scenario: user logged "Tru Fru Strawberries"
