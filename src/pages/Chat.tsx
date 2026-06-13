@@ -924,10 +924,19 @@ export function ChatPage() {
    * state, optimistic bubble, deletion-queue snapshot/clear, and
    * error surface. Throws so callers can detect failures (the drain
    * effect uses that to pause).
+   *
+   * `opts.silent` (devnote #134): for the synthetic "Continue."
+   * auto-fires from the continuation chain. Skips the optimistic
+   * user bubble so the chat thread doesn't render "Continue." (the
+   * user never typed it) AND sets `continuation: true` on the
+   * request so the server skips persisting that message to
+   * ChatHistory. The manual Continue button does NOT pass silent —
+   * that one IS a user action and persists+renders normally.
    */
   async function fireMessage(
     content: ChatMessage['content'],
     attachments: NocoAttachmentMeta[],
+    opts: { silent?: boolean } = {},
   ): Promise<void> {
     const userMsg: ChatMessage = {
       id: uid(),
@@ -936,7 +945,9 @@ export function ChatPage() {
       createdAt: Date.now(),
     }
     pinnedToBottomRef.current = true
-    setMessages((cur) => [...cur, userMsg])
+    if (!opts.silent) {
+      setMessages((cur) => [...cur, userMsg])
+    }
     setPending(true)
     setUiError(null)
     try {
@@ -968,6 +979,10 @@ export function ChatPage() {
           clientNow: localIsoNow(),
           ...(userActionContext ? { userActionContext } : {}),
           ...(attachments.length ? { userMessageAttachments: attachments } : {}),
+          // #134 — tell the server this is an auto-fired continuation
+          // so it skips the user-message persist. Server still appends
+          // body.message to fullMessages for the AI's context.
+          ...(opts.silent ? { continuation: true as const } : {}),
         },
         {
           onPhase: (label) =>
@@ -1360,7 +1375,9 @@ export function ChatPage() {
       setAutoContinueProgress(0)
       return
     }
-    void fireMessage('Continue.', [])
+    // #134 — silent fire: no optimistic user bubble, server skips
+    // persistMessage. The chat thread shows continuous AI work.
+    void fireMessage('Continue.', [], { silent: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoContinueTick, pending, queue, paused, isQueuing])
 

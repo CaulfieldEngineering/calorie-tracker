@@ -295,3 +295,48 @@ No load-bearing single-user assumptions in the new auth code.
 | Tests | 152 passing (no change — auth surface is hard to unit-test cleanly; e2e covers it once env vars land) |
 
 Pipeline: tsc / lint / build / 152 tests — all green.
+
+---
+
+## Pattern reference — non-persisted chat messages (#134)
+
+The chat endpoint usually persists every message to ChatHistory: the
+user's input first, then each assistant/tool message as the streaming
+loop produces them. There is now one exception worth knowing about.
+
+**`ChatRequest.continuation: boolean`** — when true, the server SKIPS
+`persistMessage(body.message, ...)` for this turn. The message is
+still appended to `fullMessages` before the OpenRouter call, so the AI
+sees it in conversation context. Nothing reaches ChatHistory.
+
+Used today for the synthetic `"Continue."` auto-fire from the
+client's continuation chain (#128). Joe's UX feedback: those bubbles
+looked weird in the chat because he never typed them. Hiding them
+makes the thread read as continuous AI work.
+
+**The rule:** before adding any new path that calls `postChatStream`
+or the chat endpoint directly, ask:
+
+  *"If this fires successfully, should the user see a `user` bubble
+   in the chat thread the next time they open the app?"*
+
+- **Yes** → normal call. Don't set `continuation`.
+- **No** → set `continuation: true` AND skip the optimistic
+  `setMessages` bubble on the client side. The two changes go
+  together: persist + render, or neither.
+
+The two operations MUST stay coupled. Persisting without rendering
+strands an invisible bubble in ChatHistory; rendering without
+persisting leaks ghost bubbles that vanish on reload. The
+`fireMessage(content, attachments, { silent: true })` helper in
+`src/pages/Chat.tsx` enforces both halves.
+
+Counter-example (manual Continue button at the post-ceiling
+fallback): that fires through `dispatchTextNow('Continue.')` →
+`fireMessage(..., { silent: false })` → normal persist + render path.
+It's a deliberate user action; it belongs in history.
+
+If you need a third bucket (e.g. server-initiated nudge, scheduled
+reminder fire) — extend `ChatRequest` with the right flag and the
+matching client-side skip; do NOT overload `continuation`. Document
+the new flag here.
