@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseNocoWhere, translateSort } from './supabase'
+import { expandExactDateBoundary, parseNocoWhere, translateSort } from './supabase'
 
 /**
  * Regression coverage for the NocoDB-where-string → PostgREST
@@ -29,13 +29,40 @@ describe('parseNocoWhere', () => {
     ])
   })
 
-  it('handles the exactDate sub-op (DateTime range filter)', () => {
+  it('expands exactDate boundaries (#131) so the upper bound covers the full day', () => {
+    // The Joe-pot-roast regression: was emitting bare YYYY-MM-DD
+    // which PostgREST treats as midnight UTC, dropping entries
+    // logged 0–24h into the upper-bound day. Now the lower bound
+    // pins to start-of-day and the upper bound pins to end-of-day.
     const out = parseNocoWhere(
       '(DateTime,ge,exactDate,2026-05-21)~and(DateTime,le,exactDate,2026-05-22)',
     )
     expect(out).toEqual([
-      { col: 'DateTime', op: 'gte', val: '2026-05-21' },
-      { col: 'DateTime', op: 'lte', val: '2026-05-22' },
+      { col: 'DateTime', op: 'gte', val: '2026-05-21T00:00:00+00:00' },
+      { col: 'DateTime', op: 'lte', val: '2026-05-22T23:59:59.999+00:00' },
+    ])
+  })
+
+  it('lt + exactDate pins to start-of-day (strictly-before-this-day semantics)', () => {
+    const out = parseNocoWhere('(DateTime,lt,exactDate,2026-05-22)')
+    expect(out).toEqual([
+      { col: 'DateTime', op: 'lt', val: '2026-05-22T00:00:00+00:00' },
+    ])
+  })
+
+  it('gt + exactDate pins to end-of-day (strictly-after-this-day semantics)', () => {
+    const out = parseNocoWhere('(DateTime,gt,exactDate,2026-05-22)')
+    expect(out).toEqual([
+      { col: 'DateTime', op: 'gt', val: '2026-05-22T23:59:59.999+00:00' },
+    ])
+  })
+
+  it('leaves non-date values untouched even when sub-op slot is misused', () => {
+    // Sanity check: parser shouldn't try to date-expand a non-YYYY-MM-DD
+    // value that somehow lands in the exactDate slot.
+    const out = parseNocoWhere('(DateTime,le,exactDate,not-a-date)')
+    expect(out).toEqual([
+      { col: 'DateTime', op: 'lte', val: 'not-a-date' },
     ])
   })
 
@@ -49,6 +76,28 @@ describe('parseNocoWhere', () => {
   it('skips malformed clauses without crashing', () => {
     expect(parseNocoWhere('(broken')).toEqual([])
     expect(parseNocoWhere('(too,few)')).toEqual([])
+  })
+})
+
+describe('expandExactDateBoundary (#131)', () => {
+  it('ge / gte → start of day', () => {
+    expect(expandExactDateBoundary('gte', '2026-06-13')).toBe('2026-06-13T00:00:00+00:00')
+  })
+
+  it('le / lte → end of day with millisecond precision', () => {
+    expect(expandExactDateBoundary('lte', '2026-06-13')).toBe('2026-06-13T23:59:59.999+00:00')
+  })
+
+  it('lt → start of day (strictly before this calendar day)', () => {
+    expect(expandExactDateBoundary('lt', '2026-06-13')).toBe('2026-06-13T00:00:00+00:00')
+  })
+
+  it('gt → end of day (strictly after this calendar day)', () => {
+    expect(expandExactDateBoundary('gt', '2026-06-13')).toBe('2026-06-13T23:59:59.999+00:00')
+  })
+
+  it('unknown ops fall back to start of day', () => {
+    expect(expandExactDateBoundary('eq', '2026-06-13')).toBe('2026-06-13T00:00:00+00:00')
   })
 })
 

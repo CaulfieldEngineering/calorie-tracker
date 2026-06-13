@@ -528,7 +528,7 @@ export interface ToolResult {
  *  4. Date-only input (`YYYY-MM-DD`): pad with `00:00:00` of the user's
  *     local timezone (offset from clientNow).
  */
-function normalizeDateTime(v: unknown, clientNowIso?: string): string {
+export function normalizeDateTime(v: unknown, clientNowIso?: string): string {
   let raw: string
   if (typeof v === 'string' && v.trim()) {
     raw = v.trim()

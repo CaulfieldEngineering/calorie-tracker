@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { classifyThrown, validateSaveAgainstRecent } from './tools'
+import { classifyThrown, normalizeDateTime, validateSaveAgainstRecent } from './tools'
 
 /**
  * Coverage for the #88 → #97 save/update guardrail validator.
@@ -279,6 +279,56 @@ describe('validateSaveAgainstRecent — UPDATE flow', () => {
       3,
     )
     expect(res.ok).toBe(true)
+  })
+})
+
+describe('normalizeDateTime (#131 audit)', () => {
+  // The whole point of normalizeDateTime is to take whatever the AI
+  // proposes + the client's local clock and produce a real UTC
+  // instant. Coverage that locks in the no-TZ-marker path so a future
+  // refactor doesn't accidentally re-stamp naive timestamps as UTC.
+
+  it('naive timestamp + EDT clientNow → UTC instant 4 hours later', () => {
+    // Joe in EDT (UTC-04:00). AI proposes "2026-06-12 20:57:00" as
+    // the wall-clock time when the user said "I had dinner at 9".
+    // Expected: stored as 2026-06-13 00:57:00 UTC.
+    const out = normalizeDateTime('2026-06-12 20:57:00', '2026-06-12T20:58:00-04:00')
+    expect(out).toBe('2026-06-13 00:57:00')
+  })
+
+  it('naive timestamp + UTC clientNow → unchanged (no shift)', () => {
+    const out = normalizeDateTime('2026-06-12 14:30:00', '2026-06-12T14:30:00Z')
+    expect(out).toBe('2026-06-12 14:30:00')
+  })
+
+  it('explicit Z suffix is respected verbatim (no double-shift)', () => {
+    const out = normalizeDateTime('2026-06-13T00:57:00Z', '2026-06-12T20:58:00-04:00')
+    expect(out).toBe('2026-06-13 00:57:00')
+  })
+
+  it('explicit ±HH:MM offset is respected verbatim', () => {
+    // 2026-06-12T20:57-04:00 = 2026-06-13T00:57Z
+    const out = normalizeDateTime('2026-06-12T20:57:00-04:00', '2026-06-12T20:58:00-04:00')
+    expect(out).toBe('2026-06-13 00:57:00')
+  })
+
+  it('date-only input pads to midnight local then converts to UTC', () => {
+    // EDT midnight = UTC 04:00 the same calendar day.
+    const out = normalizeDateTime('2026-06-12', '2026-06-12T20:58:00-04:00')
+    expect(out).toBe('2026-06-12 04:00:00')
+  })
+
+  it('falls back to clientNow when no datetime supplied', () => {
+    // clientNow is local-with-offset; the function should parse it
+    // as an instant and emit UTC. 2026-06-12T20:58-04:00 = 00:58Z
+    const out = normalizeDateTime(undefined, '2026-06-12T20:58:00-04:00')
+    expect(out).toBe('2026-06-13 00:58:00')
+  })
+
+  it('handles westward-most case (PST, UTC-08:00)', () => {
+    // Naive "2026-06-12 23:30:00" PST → 2026-06-13 07:30 UTC
+    const out = normalizeDateTime('2026-06-12 23:30:00', '2026-06-12T23:30:00-08:00')
+    expect(out).toBe('2026-06-13 07:30:00')
   })
 })
 

@@ -289,15 +289,64 @@ export function parseNocoWhere(where: string): WhereClause[] {
     const op = parts[1].trim()
     // If the third part is "exactDate", value is parts[3..]
     let val: string
+    let isExactDate = false
     if (parts[2].trim() === 'exactDate' && parts.length >= 4) {
       val = parts.slice(3).join(',').trim()
+      isExactDate = true
     } else {
       val = parts.slice(2).join(',').trim()
     }
     const pgOp = OP_MAP[op] ?? 'eq'
+    // #131 — `exactDate` is NocoDB shorthand for "match this calendar
+    // day", but PostgREST treats a bare "YYYY-MM-DD" as midnight UTC.
+    // That meant `le,exactDate,2026-06-13` actually filtered to
+    // `DateTime <= 2026-06-13T00:00:00Z`, dropping every entry logged
+    // in the 24h AFTER midnight on the upper-bound day. Joe hit this
+    // on the pot-roast (logged 2026-06-13T00:57Z, EDT 20:57 June 12)
+    // — server filtered it out of Diary's UTC `to=2026-06-13` window
+    // before the client's local-date post-filter could rescue it.
+    // Expand the boundary by op direction so the calendar-day intent
+    // becomes a real timestamp range.
+    if (isExactDate && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      val = expandExactDateBoundary(pgOp, val)
+    }
     clauses.push({ col, op: pgOp, val })
   }
   return clauses
+}
+
+/**
+ * Expand a NocoDB `exactDate` (YYYY-MM-DD) into the appropriate ISO
+ * timestamp for the chosen comparison op (#131). The intent in
+ * NocoDB grammar is "this calendar day"; we convert to the matching
+ * timestamp boundary so PostgREST compares against the full day.
+ *
+ *   ge / gte → start of day → `YYYY-MM-DDT00:00:00+00:00`
+ *   le / lte → end of day   → `YYYY-MM-DDT23:59:59.999+00:00`
+ *   gt       → end of day   (strictly after this day → next day onward)
+ *   lt       → start of day (strictly before this day → previous day backward)
+ *   eq / neq → start of day (legacy: NocoDB's eq+exactDate compared
+ *              just the date part; PostgREST has no equivalent so we
+ *              keep the literal midnight value — eq+exactDate isn't
+ *              used in practice today but documented here for the
+ *              "if you ever wire it up" case).
+ *
+ * Storing dates in UTC means the calendar day is implicitly the UTC
+ * day. That's consistent with how the Diary fetch widens its window
+ * by ±1 day on the client (`fetchBounds` in src/pages/Diary.tsx) to
+ * cover UTC-vs-local edge cases.
+ */
+export function expandExactDateBoundary(pgOp: string, date: string): string {
+  switch (pgOp) {
+    case 'gte':
+    case 'lt':
+      return `${date}T00:00:00+00:00`
+    case 'lte':
+    case 'gt':
+      return `${date}T23:59:59.999+00:00`
+    default:
+      return `${date}T00:00:00+00:00`
+  }
 }
 
 /**
