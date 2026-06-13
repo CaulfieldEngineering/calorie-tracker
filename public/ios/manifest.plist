@@ -15,7 +15,7 @@
       <key>metadata</key>
       <dict>
         <key>bundle-identifier</key><string>com.caulfieldengineering.calorietracker</string>
-        <key>bundle-version</key><string>1.0.7</string>
+        <key>bundle-version</key><string>1.0.8</string>
         <key>kind</key><string>software</string>
         <key>title</key><string>Calorie Tracker</string>
       </dict>
