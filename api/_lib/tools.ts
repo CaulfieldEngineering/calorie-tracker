@@ -8,7 +8,7 @@ import {
   updateRecord,
   type NocoAttachmentMeta,
 } from './supabase.js'
-import { entryLocalDate, parseClientNow, shiftDateString } from './time.js'
+import { entryLocalDate, localDayToUtcRange, parseClientNow } from './time.js'
 import { isWebSearchConfigured, tavilySearch, type TavilySearchResponse } from './web-search.js'
 import { denormalizeEscapes } from './markdown-normalize.js'
 
@@ -1315,17 +1315,26 @@ export async function executeTool(
     if (name === 'list_entries') {
       const from = String(args.from ?? '')
       const to = String(args.to ?? '')
-      // Convert AI-supplied LOCAL dates into a wider UTC fetch window, then
-      // post-filter by local-date-of-entry so the assistant gets the same
-      // local-day view the diary uses. Without this, an evening entry
-      // crosses UTC midnight and lands a day off (devnote #41).
+      // #133 — was: ±1-day UTC widening + exactDate filter, with a JS
+      // post-filter that mapped each row back to its local date and
+      // dropped the over-fetched neighbours. Replaced with a precise
+      // local-day-to-UTC-instant query via the #131b helper so the
+      // server returns exactly the local range the AI asked for. The
+      // post-filter below stays as defense-in-depth (e.g., DST edge
+      // cases where the client's offset disagrees with ours).
       const offsetMinutes = parseClientNow(ctx.clientNow)?.offsetMinutes ?? 0
-      const fetchFrom = from ? shiftDateString(from, -1) : ''
-      const fetchTo = to ? shiftDateString(to, 1) : ''
-      const where = [
-        fetchFrom ? `(DateTime,ge,exactDate,${fetchFrom})` : null,
-        fetchTo ? `(DateTime,le,exactDate,${fetchTo})` : null,
-      ].filter(Boolean).join('~and')
+      let where: string | undefined
+      if (from && to && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        const range = localDayToUtcRange(from, to, offsetMinutes)
+        where = `(DateTime,ge,${range.gte})~and(DateTime,le,${range.lte})`
+      } else if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+        // Open-ended upper bound — pin lower to start-of-local-day.
+        const range = localDayToUtcRange(from, from, offsetMinutes)
+        where = `(DateTime,ge,${range.gte})`
+      } else if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        const range = localDayToUtcRange(to, to, offsetMinutes)
+        where = `(DateTime,le,${range.lte})`
+      }
       // Paginate (devnote #90) — a wide date range can easily blow
       // past NocoDBs single-page 100-row cap; the previous limit:200
       // was actually 100 in practice and the AI was getting a
