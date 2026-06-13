@@ -73,6 +73,20 @@ export interface ChatRequest {
    * subject to Vercel's ~4.5 MB function-payload limit).
    */
   userMessageAttachments?: NocoAttachmentMeta[]
+  /**
+   * Marks this request as the synthetic "Continue." auto-fire from
+   * the client's continuation chain (#128 → #134). The server uses
+   * this to:
+   *   - skip persisting the user message to ChatHistory (so the
+   *     "Continue." bubble doesn't appear in the chat thread)
+   *   - skip the persistError fallback paths for the user message
+   * The AI STILL sees the message in conversation context — it's
+   * appended to fullMessages just before the OpenRouter call, just
+   * not written to the DB. The manual Continue button (the post-
+   * ceiling fallback) does NOT set this flag — that one IS a user
+   * action and should be persisted normally.
+   */
+  continuation?: boolean
 }
 
 export interface ChatResponse {

@@ -1421,16 +1421,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // This guarantees the user's input is never lost — even if OpenRouter is
     // down, the rate limiter trips, or the model selection is bad. The model
     // call happens in step 3 below.
+    //
+    // #134 — EXCEPTION: the synthetic "Continue." that the client
+    // auto-fires when the soft watchdog returned a partialContinuation
+    // (#128) is NOT persisted. Joe's UX feedback: those bubbles look
+    // weird in the chat because he never typed them. The message is
+    // still appended to fullMessages below so the AI sees it in
+    // conversation context — we just skip the ChatHistory write so the
+    // thread shows continuous AI work instead of "Continue. / reply /
+    // Continue. / reply / Continue. / reply". The manual Continue
+    // button (post-ceiling fallback) does NOT set body.continuation
+    // and follows the normal persist path — that one IS a user action.
     let userRewritten: ORMessage = body.message
     let userImagesUploaded = false
     let recentUserAttachments: NocoAttachmentMeta[] = []
-    try {
-      const out = await persistMessage(body.message, tableId, body.userMessageAttachments, auth)
-      userRewritten = out.rewritten
-      userImagesUploaded = out.rewroteImages
-      recentUserAttachments = out.attachments
-    } catch (err) {
-      persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
+    if (body.continuation === true) {
+      console.log('[chat] continuation auto-fire — skipping user-message persist (#134)')
+    } else {
+      try {
+        const out = await persistMessage(body.message, tableId, body.userMessageAttachments, auth)
+        userRewritten = out.rewritten
+        userImagesUploaded = out.rewroteImages
+        recentUserAttachments = out.attachments
+      } catch (err) {
+        persistErrors.push(`user message: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
 
     // Extract the user's most-recent text + image presence for the
