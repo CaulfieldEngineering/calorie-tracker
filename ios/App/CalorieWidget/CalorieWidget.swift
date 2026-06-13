@@ -1,10 +1,18 @@
 import WidgetKit
 import SwiftUI
+import os
 
 /// Shared App Group container — written by the web layer through
 /// WidgetBridgePlugin, read here. Keep in sync with App.entitlements.
 private let appGroup = "group.com.caulfieldengineering.calorietracker"
 private let summaryKey = "widgetSummary"
+
+/// Logger so Console.app traces show what iOS is asking the widget for.
+/// #136 — added because the accessory widgets were rendering blank on
+/// Joe's lock screen with no client-side signal of why; the only way
+/// to diagnose widget lifecycle from a real device is os.Logger calls
+/// visible in Console.app while the phone is plugged in.
+private let log = Logger(subsystem: "com.caulfieldengineering.calorietracker.widget", category: "widget")
 
 /// Snapshot of today's intake the web app pushes after every change.
 struct Summary: Codable {
@@ -42,6 +50,9 @@ private func localDateString(_ date: Date = Date()) -> String {
 
 struct Provider: TimelineProvider {
     func placeholder(in context: Context) -> Entry {
+        // Returns the same shape for every family — CalorieWidgetView
+        // switches by @Environment(\.widgetFamily) so each family
+        // renders its own placeholder layout from this single Entry.
         Entry(date: Date(), summary: Summary(
             calories: 1420, proteinG: 96, carbsG: 130, fatG: 48,
             kcalTarget: 2200, proteinTarget: 160,
@@ -51,11 +62,13 @@ struct Provider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
         let s = loadSummary()
+        log.info("getSnapshot family=\(String(describing: context.family), privacy: .public) hasSummary=\(s != nil, privacy: .public)")
         completion(Entry(date: Date(), summary: s, staleDay: s.map { $0.date != localDateString() } ?? false))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let s = loadSummary()
+        log.info("getTimeline family=\(String(describing: context.family), privacy: .public) hasSummary=\(s != nil, privacy: .public)")
         let entry = Entry(date: Date(), summary: s, staleDay: s.map { $0.date != localDateString() } ?? false)
         // Refresh every 30 min as a backstop; the app reloads timelines
         // explicitly whenever data changes.
@@ -151,14 +164,16 @@ struct CalorieWidgetView: View {
     }
 
     var body: some View {
-        // #132 — switch by family so the same widget covers home-screen
-        // (systemMedium / systemLarge) AND lock-screen (.accessoryInline
-        // / .accessoryCircular / .accessoryRectangular). The accessory
-        // views must be terse — lock screen draws them tinted /
-        // monochrome so colour can't carry meaning. Each lock-screen
-        // family attaches the camera deep-link via .widgetURL so tapping
-        // the complication opens the chat composer with the viewfinder
-        // ready (same intent as the home-widget Camera button below).
+        // #136 — every variant ends in .widgetBackground(...). On iOS
+        // 17+ that resolves to .containerBackground(_:for: .widget),
+        // which iOS REQUIRES on every widget body; without it the
+        // widget renders blank. The previous accessoryInlineView was
+        // just Text(...).widgetURL(...) with no background modifier,
+        // which is what Joe was seeing on his lock screen (empty
+        // complication slot after picking the widget). The accessory
+        // variants pass .clear so iOS's own lock-screen vibrant
+        // backdrop shows through; the home-screen variant fills with
+        // the slate-950 brand background.
         switch family {
         case .accessoryInline:
             accessoryInlineView
@@ -219,18 +234,24 @@ struct CalorieWidgetView: View {
         .widgetBackground(bg)
     }
 
-    // MARK: - Lock-screen accessories (#132)
+    // MARK: - Lock-screen accessories (#132 → fixed in #136)
 
     /// One-line summary for the inline complication slot above the
-    /// clock or in the inline row above a CircleSmall ring. iOS
-    /// renders this with the system font in the active tint; we
-    /// supply the text only.
+    /// clock. iOS renders this with the system font in the active
+    /// tint; we supply the text only.
+    ///
+    /// #136 — was rendering blank on Joe's lock screen because the
+    /// view never called .widgetBackground. On iOS 17+ that's a
+    /// containerBackground violation and the system shows nothing.
+    /// Now ends in .widgetBackground(.clear) like the other two
+    /// accessory variants.
     private var accessoryInlineView: some View {
         // Comma-grouped numerals match the home-screen widget's
         // typographic feel. Middle dot separator (·) keeps the line
         // scannable in the constrained inline slot.
         Text("\(formatted(eaten)) / \(formatted(target)) kcal · \(remaining >= 0 ? "\(formatted(remaining)) left" : "\(formatted(-remaining)) over")")
             .widgetURL(URL(string: "calorietracker://camera"))
+            .widgetBackground(.clear)
     }
 
     /// Ring gauge for the circular complication — eaten/target as a
@@ -312,7 +333,10 @@ struct CalorieWidgetView: View {
 }
 
 extension View {
-    /// containerBackground is mandatory on iOS 17+, unavailable before.
+    /// containerBackground is mandatory on iOS 17+ — without it the
+    /// widget renders blank in StandBy and (most relevantly for #136)
+    /// on the lock screen. iOS 16 doesn't have the API; fall back to
+    /// plain .background so the call site stays uniform.
     @ViewBuilder
     func widgetBackground(_ color: Color) -> some View {
         if #available(iOSApplicationExtension 17.0, *) {
@@ -323,7 +347,8 @@ extension View {
     }
 }
 
-@main
+// MARK: - CalorieWidget (data display)
+
 struct CalorieWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "CalorieWidget", provider: Provider()) { entry in
@@ -348,5 +373,108 @@ struct CalorieWidget: Widget {
             ])
         }
         return families
+    }
+}
+
+// MARK: - CameraQuickLaunchWidget (#136 — separate tap-only widget)
+
+/// Trivial timeline — the camera widget has no state, just a tap
+/// target. One entry, never refreshes.
+struct CameraEntry: TimelineEntry {
+    let date: Date
+}
+
+struct CameraProvider: TimelineProvider {
+    func placeholder(in context: Context) -> CameraEntry { CameraEntry(date: Date()) }
+    func getSnapshot(in context: Context, completion: @escaping (CameraEntry) -> Void) {
+        completion(CameraEntry(date: Date()))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<CameraEntry>) -> Void) {
+        // .never policy: nothing changes; iOS shouldn't waste cycles
+        // calling getTimeline again until the user explicitly removes
+        // and re-adds the widget.
+        completion(Timeline(entries: [CameraEntry(date: Date())], policy: .never))
+    }
+}
+
+/// SwiftUI body for the camera-only widget. Three accessory family
+/// variants: icon-only circular for the standalone lock-screen slot,
+/// icon + label rectangular for the wider slot, and a text+symbol
+/// inline that reads as a tap affordance ("📷 Log a meal") in the
+/// system font.
+struct CameraQuickLaunchView: View {
+    @Environment(\.widgetFamily) private var family
+    var entry: CameraEntry
+
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryInline:
+                // SF Symbols inside SwiftUI Text concatenation render
+                // as a glyph; iOS picks the right weight automatically.
+                Text(Image(systemName: "camera.fill")) + Text(" Log a meal")
+            case .accessoryCircular:
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.25), lineWidth: 1.5)
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                }
+                .padding(2)
+            case .accessoryRectangular:
+                HStack(spacing: 8) {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Log a meal")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Tap to open camera")
+                            .font(.system(size: 10))
+                            .opacity(0.7)
+                    }
+                    Spacer(minLength: 0)
+                }
+            default:
+                // Safety: we don't register home-screen families for
+                // this widget, but a defensive fallback keeps the body
+                // total before SwiftUI's exhaustiveness check.
+                Image(systemName: "camera.fill")
+            }
+        }
+        .widgetURL(URL(string: "calorietracker://camera"))
+        .widgetBackground(.clear)
+    }
+}
+
+struct CameraQuickLaunchWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "CameraQuickLaunchWidget", provider: CameraProvider()) { entry in
+            CameraQuickLaunchView(entry: entry)
+        }
+        .configurationDisplayName("Camera Quick Log")
+        .description("Tap to open the camera and log a meal instantly. Lock screen only.")
+        .supportedFamilies(cameraSupportedFamilies)
+    }
+
+    /// Accessory families only — the data widget already covers home
+    /// screen with its Chat + Camera buttons. The camera quick-launch
+    /// is purely a lock-screen affordance.
+    private var cameraSupportedFamilies: [WidgetFamily] {
+        if #available(iOSApplicationExtension 16.0, *) {
+            return [.accessoryInline, .accessoryCircular, .accessoryRectangular]
+        }
+        return []
+    }
+}
+
+// MARK: - WidgetBundle (#136 — both widgets co-exist)
+
+/// Bundle entry point. The previous @main lived on CalorieWidget; with
+/// two widgets it has to live on the bundle. Both widgets show up in
+/// the iOS picker so Joe can pick whichever (or both).
+@main
+struct CalorieWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        CalorieWidget()
+        CameraQuickLaunchWidget()
     }
 }
