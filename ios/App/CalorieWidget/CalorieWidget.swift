@@ -136,14 +136,43 @@ struct ActionButton: View {
 }
 
 struct CalorieWidgetView: View {
+    @Environment(\.widgetFamily) private var family
     var entry: Entry
 
     private var s: Summary? { entry.staleDay ? nil : entry.summary }
     private var eaten: Int { Int(s?.calories ?? 0) }
     private var target: Int { Int(s?.kcalTarget ?? entry.summary?.kcalTarget ?? 2200) }
     private var remaining: Int { target - eaten }
+    /// Filled portion of the calorie target — clamped to [0, 1] so the
+    /// ring / progress reads correctly even on an over-budget day.
+    private var calorieProgress: CGFloat {
+        guard target > 0 else { return 0 }
+        return CGFloat(min(1, max(0, Double(eaten) / Double(target))))
+    }
 
     var body: some View {
+        // #132 — switch by family so the same widget covers home-screen
+        // (systemMedium / systemLarge) AND lock-screen (.accessoryInline
+        // / .accessoryCircular / .accessoryRectangular). The accessory
+        // views must be terse — lock screen draws them tinted /
+        // monochrome so colour can't carry meaning. Each lock-screen
+        // family attaches the camera deep-link via .widgetURL so tapping
+        // the complication opens the chat composer with the viewfinder
+        // ready (same intent as the home-widget Camera button below).
+        switch family {
+        case .accessoryInline:
+            accessoryInlineView
+        case .accessoryCircular:
+            accessoryCircularView
+        case .accessoryRectangular:
+            accessoryRectangularView
+        default:
+            homeScreenView
+        }
+    }
+
+    /// systemMedium / systemLarge — the existing rich layout.
+    private var homeScreenView: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -189,6 +218,97 @@ struct CalorieWidgetView: View {
         .padding(14)
         .widgetBackground(bg)
     }
+
+    // MARK: - Lock-screen accessories (#132)
+
+    /// One-line summary for the inline complication slot above the
+    /// clock or in the inline row above a CircleSmall ring. iOS
+    /// renders this with the system font in the active tint; we
+    /// supply the text only.
+    private var accessoryInlineView: some View {
+        // Comma-grouped numerals match the home-screen widget's
+        // typographic feel. Middle dot separator (·) keeps the line
+        // scannable in the constrained inline slot.
+        Text("\(formatted(eaten)) / \(formatted(target)) kcal · \(remaining >= 0 ? "\(formatted(remaining)) left" : "\(formatted(-remaining)) over")")
+            .widgetURL(URL(string: "calorietracker://camera"))
+    }
+
+    /// Ring gauge for the circular complication — eaten/target as a
+    /// filled arc, kcal value (rounded to 100s) at the centre. iOS
+    /// 16+ exposes Gauge with .accessoryCircularCapacity which gives
+    /// us the platform-native ring style for free; we fall back to a
+    /// hand-rolled ZStack on older OSes so the older codepath stays
+    /// readable too.
+    private var accessoryCircularView: some View {
+        Group {
+            if #available(iOSApplicationExtension 16.0, *) {
+                Gauge(value: calorieProgress) {
+                    Text("kcal")
+                } currentValueLabel: {
+                    Text(compactKcal(eaten))
+                }
+                .gaugeStyle(.accessoryCircularCapacity)
+            } else {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.25), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: calorieProgress)
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text(compactKcal(eaten))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                }
+                .padding(2)
+            }
+        }
+        .widgetURL(URL(string: "calorietracker://camera"))
+        .widgetBackground(.clear)
+    }
+
+    /// Small block: kcal in the top row, macros (P/C/F) in the bottom
+    /// row. Lock-screen rectangular slot is ~165×60 pt — enough for
+    /// two compact lines if we keep typography small + monospaced
+    /// numerals.
+    private var accessoryRectangularView: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(formatted(eaten))
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                Text("/ \(formatted(target)) kcal")
+                    .font(.system(size: 10, design: .monospaced))
+                    .opacity(0.7)
+            }
+            HStack(spacing: 8) {
+                Text("P \(Int(s?.proteinG ?? 0))")
+                Text("C \(Int(s?.carbsG ?? 0))")
+                Text("F \(Int(s?.fatG ?? 0))")
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .opacity(0.85)
+        }
+        .widgetURL(URL(string: "calorietracker://camera"))
+        .widgetBackground(.clear)
+    }
+
+    // MARK: - Lock-screen accessory helpers
+
+    /// Comma-grouped integer for the numeric labels.
+    private func formatted(_ n: Int) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f.string(from: NSNumber(value: n)) ?? "\(n)"
+    }
+
+    /// "1.4k" style for the circular ring's centre label — keeps the
+    /// number readable inside the ~38pt circle even at 4-digit values.
+    private func compactKcal(_ n: Int) -> String {
+        if n >= 1000 {
+            let k = Double(n) / 1000
+            return String(format: "%.1fk", k)
+        }
+        return "\(n)"
+    }
 }
 
 extension View {
@@ -211,6 +331,22 @@ struct CalorieWidget: Widget {
         }
         .configurationDisplayName("Calories Today")
         .description("Calories and macros vs goal, with quick chat and camera.")
-        .supportedFamilies([.systemLarge, .systemMedium])
+        .supportedFamilies(supportedFamilies)
+    }
+
+    /// Build the family list at runtime so the lock-screen entries are
+    /// only registered when running on iOS 16+ (#132). The previous
+    /// flat literal couldn't reference `.accessory*` symbols without
+    /// breaking older deployment targets.
+    private var supportedFamilies: [WidgetFamily] {
+        var families: [WidgetFamily] = [.systemLarge, .systemMedium]
+        if #available(iOSApplicationExtension 16.0, *) {
+            families.append(contentsOf: [
+                .accessoryInline,
+                .accessoryCircular,
+                .accessoryRectangular,
+            ])
+        }
+        return families
     }
 }
