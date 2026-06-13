@@ -8,9 +8,9 @@ private let appGroup = "group.com.caulfieldengineering.calorietracker"
 private let summaryKey = "widgetSummary"
 
 /// Logger so Console.app traces show what iOS is asking the widget for.
-/// #136 — added because the accessory widgets were rendering blank on
-/// Joe's lock screen with no client-side signal of why; the only way
-/// to diagnose widget lifecycle from a real device is os.Logger calls
+/// Added in #136 because the accessory widgets were rendering blank on
+/// the lock screen with no client-side signal of why; the only way to
+/// diagnose widget lifecycle from a real device is os.Logger calls
 /// visible in Console.app while the phone is plugged in.
 private let log = Logger(subsystem: "com.caulfieldengineering.calorietracker.widget", category: "widget")
 
@@ -156,29 +156,17 @@ struct CalorieWidgetView: View {
     private var eaten: Int { Int(s?.calories ?? 0) }
     private var target: Int { Int(s?.kcalTarget ?? entry.summary?.kcalTarget ?? 2200) }
     private var remaining: Int { target - eaten }
-    /// Filled portion of the calorie target — clamped to [0, 1] so the
-    /// ring / progress reads correctly even on an over-budget day.
-    private var calorieProgress: CGFloat {
-        guard target > 0 else { return 0 }
-        return CGFloat(min(1, max(0, Double(eaten) / Double(target))))
-    }
 
     var body: some View {
-        // #136 — every variant ends in .widgetBackground(...). On iOS
-        // 17+ that resolves to .containerBackground(_:for: .widget),
-        // which iOS REQUIRES on every widget body; without it the
-        // widget renders blank. The previous accessoryInlineView was
-        // just Text(...).widgetURL(...) with no background modifier,
-        // which is what Joe was seeing on his lock screen (empty
-        // complication slot after picking the widget). The accessory
-        // variants pass .clear so iOS's own lock-screen vibrant
-        // backdrop shows through; the home-screen variant fills with
-        // the slate-950 brand background.
+        // #138 — accessoryInline + accessoryCircular variants were
+        // dropped. Joe's lock-screen layout uses two rectangular
+        // widgets side-by-side (CalorieWidget on the left, the
+        // CameraQuickLaunch on the right). Inline and circular are
+        // less useful for the side-by-side row use case and just
+        // added noise to the picker. The home-screen variants
+        // (.systemMedium, .systemLarge) stay — Joe might still use
+        // the rich layout on the home screen.
         switch family {
-        case .accessoryInline:
-            accessoryInlineView
-        case .accessoryCircular:
-            accessoryCircularView
         case .accessoryRectangular:
             accessoryRectangularView
         default:
@@ -186,7 +174,7 @@ struct CalorieWidgetView: View {
         }
     }
 
-    /// systemMedium / systemLarge — the existing rich layout.
+    /// systemMedium / systemLarge — the existing rich layout, unchanged.
     private var homeScreenView: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
@@ -234,85 +222,44 @@ struct CalorieWidgetView: View {
         .widgetBackground(bg)
     }
 
-    // MARK: - Lock-screen accessories (#132 → fixed in #136)
+    // MARK: - Lock-screen rectangular (#138 paired-set layout)
 
-    /// One-line summary for the inline complication slot above the
-    /// clock. iOS renders this with the system font in the active
-    /// tint; we supply the text only.
-    ///
-    /// #136 — was rendering blank on Joe's lock screen because the
-    /// view never called .widgetBackground. On iOS 17+ that's a
-    /// containerBackground violation and the system shows nothing.
-    /// Now ends in .widgetBackground(.clear) like the other two
-    /// accessory variants.
-    private var accessoryInlineView: some View {
-        // Comma-grouped numerals match the home-screen widget's
-        // typographic feel. Middle dot separator (·) keeps the line
-        // scannable in the constrained inline slot.
-        Text("\(formatted(eaten)) / \(formatted(target)) kcal · \(remaining >= 0 ? "\(formatted(remaining)) left" : "\(formatted(-remaining)) over")")
-            .widgetURL(URL(string: "calorietracker://camera"))
-            .widgetBackground(.clear)
-    }
-
-    /// Ring gauge for the circular complication — eaten/target as a
-    /// filled arc, kcal value (rounded to 100s) at the centre. iOS
-    /// 16+ exposes Gauge with .accessoryCircularCapacity which gives
-    /// us the platform-native ring style for free; we fall back to a
-    /// hand-rolled ZStack on older OSes so the older codepath stays
-    /// readable too.
-    private var accessoryCircularView: some View {
-        Group {
-            if #available(iOSApplicationExtension 16.0, *) {
-                Gauge(value: calorieProgress) {
-                    Text("kcal")
-                } currentValueLabel: {
-                    Text(compactKcal(eaten))
-                }
-                .gaugeStyle(.accessoryCircularCapacity)
-            } else {
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.25), lineWidth: 3)
-                    Circle()
-                        .trim(from: 0, to: calorieProgress)
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text(compactKcal(eaten))
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                }
-                .padding(2)
-            }
-        }
-        .widgetURL(URL(string: "calorietracker://camera"))
-        .widgetBackground(.clear)
-    }
-
-    /// Small block: kcal in the top row, macros (P/C/F) in the bottom
-    /// row. Lock-screen rectangular slot is ~165×60 pt — enough for
-    /// two compact lines if we keep typography small + monospaced
-    /// numerals.
+    /// Two-line layout designed to pair visually with the camera
+    /// widget on its right:
+    ///   Line 1: bold "1,240 / 1,700 kcal · 460 left"
+    ///   Line 2: monospaced "P54 C32 F12"
+    /// The whole tile taps through to chat — the user usually wants
+    /// the chat composer when reviewing the day's totals (continue
+    /// the conversation, ask "how am I doing", etc). Camera lives on
+    /// the sibling widget.
     private var accessoryRectangularView: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(formatted(eaten))
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                Text("/ \(formatted(target)) kcal")
-                    .font(.system(size: 10, design: .monospaced))
-                    .opacity(0.7)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(headlineString)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            HStack(spacing: 10) {
+                Text("P\(Int(s?.proteinG ?? 0))")
+                Text("C\(Int(s?.carbsG ?? 0))")
+                Text("F\(Int(s?.fatG ?? 0))")
             }
-            HStack(spacing: 8) {
-                Text("P \(Int(s?.proteinG ?? 0))")
-                Text("C \(Int(s?.carbsG ?? 0))")
-                Text("F \(Int(s?.fatG ?? 0))")
-            }
-            .font(.system(size: 11, design: .monospaced))
+            .font(.system(size: 12, design: .monospaced))
             .opacity(0.85)
         }
-        .widgetURL(URL(string: "calorietracker://camera"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .widgetURL(URL(string: "calorietracker://chat"))
         .widgetBackground(.clear)
     }
 
-    // MARK: - Lock-screen accessory helpers
+    /// "1,240 / 1,700 kcal · 460 left" — extracted so the long
+    /// concatenation doesn't make the SwiftUI body unreadable.
+    private var headlineString: String {
+        let lead = "\(formatted(eaten)) / \(formatted(target)) kcal"
+        let tail = remaining >= 0
+            ? "\(formatted(remaining)) left"
+            : "\(formatted(-remaining)) over"
+        return "\(lead) · \(tail)"
+    }
 
     /// Comma-grouped integer for the numeric labels.
     private func formatted(_ n: Int) -> String {
@@ -320,23 +267,13 @@ struct CalorieWidgetView: View {
         f.numberStyle = .decimal
         return f.string(from: NSNumber(value: n)) ?? "\(n)"
     }
-
-    /// "1.4k" style for the circular ring's centre label — keeps the
-    /// number readable inside the ~38pt circle even at 4-digit values.
-    private func compactKcal(_ n: Int) -> String {
-        if n >= 1000 {
-            let k = Double(n) / 1000
-            return String(format: "%.1fk", k)
-        }
-        return "\(n)"
-    }
 }
 
 extension View {
     /// containerBackground is mandatory on iOS 17+ — without it the
-    /// widget renders blank in StandBy and (most relevantly for #136)
-    /// on the lock screen. iOS 16 doesn't have the API; fall back to
-    /// plain .background so the call site stays uniform.
+    /// widget renders blank in StandBy and on the lock screen (#136
+    /// regression). iOS 16 doesn't have the API; fall back to plain
+    /// .background so the call site stays uniform.
     @ViewBuilder
     func widgetBackground(_ color: Color) -> some View {
         if #available(iOSApplicationExtension 17.0, *) {
@@ -359,24 +296,20 @@ struct CalorieWidget: Widget {
         .supportedFamilies(supportedFamilies)
     }
 
-    /// Build the family list at runtime so the lock-screen entries are
-    /// only registered when running on iOS 16+ (#132). The previous
-    /// flat literal couldn't reference `.accessory*` symbols without
-    /// breaking older deployment targets.
+    /// #138 — dropped .accessoryInline and .accessoryCircular. Joe's
+    /// preferred lock-screen layout is the rectangular variant
+    /// paired with the camera rectangular widget side-by-side. Less
+    /// picker noise, no half-supported variants.
     private var supportedFamilies: [WidgetFamily] {
         var families: [WidgetFamily] = [.systemLarge, .systemMedium]
         if #available(iOSApplicationExtension 16.0, *) {
-            families.append(contentsOf: [
-                .accessoryInline,
-                .accessoryCircular,
-                .accessoryRectangular,
-            ])
+            families.append(.accessoryRectangular)
         }
         return families
     }
 }
 
-// MARK: - CameraQuickLaunchWidget (#136 — separate tap-only widget)
+// MARK: - CameraQuickLaunchWidget (#136, polished in #138)
 
 /// Trivial timeline — the camera widget has no state, just a tap
 /// target. One entry, never refreshes.
@@ -397,11 +330,11 @@ struct CameraProvider: TimelineProvider {
     }
 }
 
-/// SwiftUI body for the camera-only widget. Three accessory family
-/// variants: icon-only circular for the standalone lock-screen slot,
-/// icon + label rectangular for the wider slot, and a text+symbol
-/// inline that reads as a tap affordance ("📷 Log a meal") in the
-/// system font.
+/// SwiftUI body for the camera-only widget. Rectangular variant
+/// designed to pair visually with the CalorieWidget rectangular on
+/// its left — same height, same padding, balanced typographic weight.
+/// The icon dominates so the tile reads as a tap-target on first
+/// glance.
 struct CameraQuickLaunchView: View {
     @Environment(\.widgetFamily) private var family
     var entry: CameraEntry
@@ -409,33 +342,23 @@ struct CameraQuickLaunchView: View {
     var body: some View {
         Group {
             switch family {
-            case .accessoryInline:
-                // SF Symbols inside SwiftUI Text concatenation render
-                // as a glyph; iOS picks the right weight automatically.
-                Text(Image(systemName: "camera.fill")) + Text(" Log a meal")
-            case .accessoryCircular:
-                ZStack {
-                    Circle().stroke(Color.white.opacity(0.25), lineWidth: 1.5)
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                }
-                .padding(2)
             case .accessoryRectangular:
-                HStack(spacing: 8) {
+                // Vertical stack — icon dominates, subline hints
+                // tap behavior. .frame(maxWidth/maxHeight: .infinity)
+                // centers the content within the rectangular tile so
+                // it visually balances the left-aligned calorie text
+                // on the sibling widget.
+                VStack(spacing: 2) {
                     Image(systemName: "camera.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Log a meal")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("Tap to open camera")
-                            .font(.system(size: 10))
-                            .opacity(0.7)
-                    }
-                    Spacer(minLength: 0)
+                        .font(.system(size: 26, weight: .semibold))
+                    Text("Tap to log")
+                        .font(.system(size: 10, weight: .medium))
+                        .opacity(0.75)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             default:
-                // Safety: we don't register home-screen families for
-                // this widget, but a defensive fallback keeps the body
+                // Safety: we don't register other families for this
+                // widget, but a defensive fallback keeps the body
                 // total before SwiftUI's exhaustiveness check.
                 Image(systemName: "camera.fill")
             }
@@ -455,12 +378,13 @@ struct CameraQuickLaunchWidget: Widget {
         .supportedFamilies(cameraSupportedFamilies)
     }
 
-    /// Accessory families only — the data widget already covers home
-    /// screen with its Chat + Camera buttons. The camera quick-launch
-    /// is purely a lock-screen affordance.
+    /// #138 — rectangular only. Paired side-by-side with CalorieWidget
+    /// rectangular makes "one nice full-width setup" per Joe's spec.
+    /// Inline + circular dropped along with their counterparts on
+    /// CalorieWidget.
     private var cameraSupportedFamilies: [WidgetFamily] {
         if #available(iOSApplicationExtension 16.0, *) {
-            return [.accessoryInline, .accessoryCircular, .accessoryRectangular]
+            return [.accessoryRectangular]
         }
         return []
     }
