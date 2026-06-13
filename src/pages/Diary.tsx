@@ -426,8 +426,26 @@ export function DiaryPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Diary">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1" role="tablist" aria-label="Range">
+        {/*
+          Header chrome layout (#132). On mobile we stack into two
+          rows: row 1 = range tabs (left) + Export menu (right),
+          row 2 = the DayNavigator (full-width, day view only). On
+          desktop everything collapses to a single justify-between
+          row: tabs left, DayNavigator middle, Export right.
+
+          The previous single-row mobile layout overflowed (~410–460px
+          of content against ~358px iPhone usable width), clipping the
+          right chevron + the Export button off the visible area. The
+          flex-wrap + order trick keeps one DOM tree while letting CSS
+          re-arrange across breakpoints — no duplicated components, no
+          state to thread across two render sites.
+        */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 md:flex-nowrap md:justify-between md:gap-x-3">
+          <div
+            className="order-1 flex items-center gap-1"
+            role="tablist"
+            aria-label="Range"
+          >
             {(['day', 'week', 'month'] as Range[]).map((r) => (
               <button
                 key={r}
@@ -444,8 +462,8 @@ export function DiaryPage() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2">
-            {range === 'day' && (
+          {range === 'day' && (
+            <div className="order-3 flex basis-full items-center md:order-2 md:basis-auto">
               <DayNavigator
                 anchor={anchor}
                 onPrev={() => shiftDay(-1)}
@@ -453,13 +471,17 @@ export function DiaryPage() {
                 onToday={() => setAnchor(new Date())}
                 onPick={pickDate}
               />
-            )}
-            {/*
-              Image export (devnote #131). Disabled until entries are
-              loaded so we don't capture skeletons. Empty periods still
-              export — the image shows the empty-state copy from
-              DayView / RangeView, which is the right thing.
-            */}
+            </div>
+          )}
+          {/*
+            Image export (devnote #131). order-2 on mobile keeps it
+            on row 1 to the right of the tabs (ml-auto pushes it to
+            the row's right edge); md:order-3 moves it after the
+            DayNavigator on desktop. Disabled until entries load so
+            we don't capture skeletons; empty periods still export
+            (image shows the empty-state copy).
+          */}
+          <div className="order-2 ml-auto md:order-3 md:ml-0">
             <DiaryExportMenu
               getCaptureNode={() => exportRef.current}
               rangeLabel={buildExportRangeLabel(range, local.from, local.to)}
