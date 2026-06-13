@@ -91,7 +91,7 @@ export function DevNotesModal({ onClose }: Props) {
             </button>
           </header>
           <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5">
-            <DevNotesPanel bare />
+            <DevNotesPanel />
           </div>
         </div>
       </div>
