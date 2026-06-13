@@ -596,7 +596,13 @@ function DayNavigator({
       <label className="relative">
         <span className="sr-only">Pick date</span>
         <span
-          className="block min-w-[7rem] rounded-md bg-slate-800/40 px-2.5 py-1 text-center text-xs font-medium text-slate-200"
+          // #131c — was min-w-[7rem] unconditionally. On iPhone day
+          // view, that pinned width plus the always-visible Export
+          // label (#131c) overflowed the header. Day-view labels
+          // ("Today"/"Yesterday"/"Jun 12") fit comfortably in 5.5rem
+          // on mobile; restore the 7rem floor on sm+ so the desktop
+          // header doesn't look cramped.
+          className="block min-w-[5.5rem] rounded-md bg-slate-800/40 px-2.5 py-1 text-center text-xs font-medium text-slate-200 sm:min-w-[7rem]"
           aria-hidden="true"
         >
           {formatNavLabel(anchor)}
