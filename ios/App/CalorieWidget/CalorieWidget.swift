@@ -467,7 +467,7 @@ struct CameraQuickLaunchWidget: Widget {
 /// Capacitor URL plugin → the JS handler. JS-side routing remains the
 /// single source of truth for "where does camera/chat go."
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOSApplicationExtension 18.0, *)
 struct OpenCameraIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Camera"
     static let openAppWhenRun: Bool = true
@@ -479,7 +479,7 @@ struct OpenCameraIntent: AppIntent {
     }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOSApplicationExtension 18.0, *)
 struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let openAppWhenRun: Bool = true
@@ -493,16 +493,19 @@ struct OpenChatIntent: AppIntent {
 
 // MARK: - CombinedCalorieWidget (#139 — stats + camera in one tile)
 
-/// Joe's "full width + centered" combined view. iOS 17+ only because
-/// it relies on the Button(intent:) initializer; iOS 16 users keep the
-/// existing two-widget pair (CalorieWidget + CameraQuickLaunchWidget).
+/// Joe's "full width + centered" combined view. iOS 18+ only because
+/// the intents return `.result(opensIntent: OpenURLIntent(url))` and
+/// OpenURLIntent is only available inside an application extension on
+/// iOS 18+. iOS 16 / 17 users keep the existing two-widget pair
+/// (CalorieWidget + CameraQuickLaunchWidget); they just don't see the
+/// combined option in the picker (see bundle gate below).
 ///
 /// Layout: HStack with two equal-width Button regions split by a thin
 /// Divider. Left half = stats (tap → chat), right half = fork.knife
 /// (tap → camera). Each Button uses .plain style so it doesn't pick up
 /// system blue tint; lock-screen vibrant rendering tints the glyphs +
 /// text uniformly.
-@available(iOSApplicationExtension 17.0, *)
+@available(iOSApplicationExtension 18.0, *)
 struct CombinedCalorieWidgetView: View {
     @Environment(\.widgetFamily) private var family
     var entry: Entry
@@ -568,7 +571,7 @@ struct CombinedCalorieWidgetView: View {
     }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOSApplicationExtension 18.0, *)
 struct CombinedCalorieWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "CombinedCalorieWidget", provider: Provider()) { entry in
@@ -582,16 +585,18 @@ struct CombinedCalorieWidget: Widget {
 
 // MARK: - WidgetBundle (#136 — three widgets co-exist as of #139)
 
-/// Bundle entry point. iOS 17+ users see all three widgets in the
-/// picker; iOS 16 users see two (CalorieWidget + CameraQuickLaunchWidget)
-/// because the combined variant relies on the iOS 17 Button(intent:)
-/// initializer.
+/// Bundle entry point. iOS 18+ users see all three widgets in the
+/// picker; iOS 16 / 17 users see two (CalorieWidget +
+/// CameraQuickLaunchWidget) because the combined variant relies on
+/// OpenURLIntent which is only available in application extensions
+/// on iOS 18+ (a 17→18 surprise discovered in CI run 27484325904 —
+/// see #139c devnote follow-up).
 @main
 struct CalorieWidgetBundle: WidgetBundle {
     var body: some Widget {
         CalorieWidget()
         CameraQuickLaunchWidget()
-        if #available(iOSApplicationExtension 17.0, *) {
+        if #available(iOSApplicationExtension 18.0, *) {
             CombinedCalorieWidget()
         }
     }
