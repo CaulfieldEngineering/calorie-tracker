@@ -448,64 +448,75 @@ struct CameraQuickLaunchWidget: Widget {
     }
 }
 
-// MARK: - App Intents (#139 — Button targets in CombinedCalorieWidget)
+// MARK: - App Intents (#139d — Plan C, App Group handoff)
 
-/// Both intents return `.result(opensIntent: OpenURLIntent(url))` so
-/// the system handles the URL open without us touching UIApplication
-/// directly. `UIApplication.shared` is unavailable in extension
-/// targets at COMPILE time (NS_EXTENSION_UNAVAILABLE_IOS) — even
-/// though openAppWhenRun = true would bring the main app forward at
-/// runtime, the compiler still rejects the reference. OpenURLIntent
-/// (iOS 16.4+, built-in AppIntents) is a declarative URL-open
-/// descriptor that iOS resolves in the right process context, so it
-/// passes the extension API check.
+/// Joe's screenshot of build 1.0.18 showed the combined widget
+/// rendering but the buttons not firing. The OpenURLIntent path
+/// `return .result(opensIntent: OpenURLIntent(url))` apparently
+/// doesn't actually trigger a URL-open on the lock-screen — the
+/// `opensIntent` slot is for chaining intents into Shortcuts, not for
+/// "open this URL right now from a widget Button." Apple's docs
+/// don't clearly distinguish.
 ///
-/// The URLs the intents open are the existing calorietracker://camera
-/// and calorietracker://chat schemes — the same handoff the prior
-/// widgetURL(_:) path used. Route lands at AppDelegate's
-/// application(_:open:options:) → ApplicationDelegateProxy → the
-/// Capacitor URL plugin → the JS handler. JS-side routing remains the
-/// single source of truth for "where does camera/chat go."
+/// Switching to the App Group handoff pattern that's known to work:
+///   1. perform() writes the target deep-link to shared UserDefaults
+///   2. openAppWhenRun = true brings the main app forward
+///   3. AppDelegate.applicationDidBecomeActive (in the host app)
+///      reads + clears the marker and dispatches the URL through
+///      ApplicationDelegateProxy → Capacitor URL plugin → JS handler
+///
+/// Side benefits:
+///   • Drops the iOS 18 gate back to iOS 17 (no more OpenURLIntent,
+///     so no more extension-API-restriction surprise)
+///   • Works on iOS 17 too — Joe's iOS 17 holdouts (if any) regain
+///     access to the combined widget
+///   • UserDefaults write is a clear observable side-effect for
+///     diagnosing widget Button dispatch in the future (if perform()
+///     runs the key gets set; if not, no key)
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOSApplicationExtension 17.0, *)
 struct OpenCameraIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Camera"
     static let openAppWhenRun: Bool = true
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(
-            opensIntent: OpenURLIntent(URL(string: "calorietracker://camera")!)
-        )
+    func perform() async throws -> some IntentResult {
+        writePendingDeepLink("calorietracker://camera")
+        return .result()
     }
 }
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOSApplicationExtension 17.0, *)
 struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let openAppWhenRun: Bool = true
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(
-            opensIntent: OpenURLIntent(URL(string: "calorietracker://chat")!)
-        )
+    func perform() async throws -> some IntentResult {
+        writePendingDeepLink("calorietracker://chat")
+        return .result()
     }
+}
+
+/// Shared between both intents. Logged so widget extension lifecycle
+/// shows up in Console.app traces if a tap dispatch ever fails.
+private func writePendingDeepLink(_ url: String) {
+    log.info("widget intent → pending deep link: \(url, privacy: .public)")
+    UserDefaults(suiteName: appGroup)?.set(url, forKey: "pendingWidgetDeepLink")
 }
 
 // MARK: - CombinedCalorieWidget (#139 — stats + camera in one tile)
 
-/// Joe's "full width + centered" combined view. iOS 18+ only because
-/// the intents return `.result(opensIntent: OpenURLIntent(url))` and
-/// OpenURLIntent is only available inside an application extension on
-/// iOS 18+. iOS 16 / 17 users keep the existing two-widget pair
-/// (CalorieWidget + CameraQuickLaunchWidget); they just don't see the
-/// combined option in the picker (see bundle gate below).
+/// Joe's "full width + centered" combined view. iOS 17+ (needs the
+/// Button(intent:) initializer). The intents themselves write a
+/// deep-link marker to App Group UserDefaults; the main app's
+/// AppDelegate drains the marker on next foreground transition. See
+/// the App Intents section below for the full handoff rationale.
 ///
 /// Layout: HStack with two equal-width Button regions split by a thin
 /// Divider. Left half = stats (tap → chat), right half = fork.knife
 /// (tap → camera). Each Button uses .plain style so it doesn't pick up
 /// system blue tint; lock-screen vibrant rendering tints the glyphs +
 /// text uniformly.
-@available(iOSApplicationExtension 18.0, *)
+@available(iOSApplicationExtension 17.0, *)
 struct CombinedCalorieWidgetView: View {
     @Environment(\.widgetFamily) private var family
     var entry: Entry
@@ -514,8 +525,15 @@ struct CombinedCalorieWidgetView: View {
         Group {
             switch family {
             case .accessoryRectangular:
+                // #139d — reproportion: stats greedy, icon fixed at
+                // ~50pt. The prior 50/50 split (both halves maxWidth:
+                // .infinity) gave the stats only ~82pt, which truncated
+                // the macros line to "P80 · C1... · F1...". The fork.
+                // knife icon only needs ~26pt + padding; pinning it to
+                // 50pt frees ~30pt for the stats side and the full
+                // "P80 · C189 · F134" string fits.
                 HStack(spacing: 4) {
-                    // Left half — stats, tap → chat
+                    // Left half — stats, tap → chat. greedy width.
                     Button(intent: OpenChatIntent()) {
                         VStack(alignment: .center, spacing: 1) {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -528,17 +546,15 @@ struct CombinedCalorieWidgetView: View {
                             }
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
-                            HStack(spacing: 4) {
-                                Text("P\(Int(entry.displaySummary?.proteinG ?? 0))")
-                                Text("·").opacity(0.45)
-                                Text("C\(Int(entry.displaySummary?.carbsG ?? 0))")
-                                Text("·").opacity(0.45)
-                                Text("F\(Int(entry.displaySummary?.fatG ?? 0))")
-                            }
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .opacity(0.85)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                            // Single Text (not HStack of three) so
+                            // .minimumScaleFactor scales the full
+                            // string uniformly instead of letting iOS
+                            // truncate one cell while others fit.
+                            Text(macrosLine)
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .opacity(0.85)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -552,12 +568,13 @@ struct CombinedCalorieWidgetView: View {
                         .fill(Color.primary.opacity(0.2))
                         .frame(width: 1)
 
-                    // Right half — food glyph, tap → camera
+                    // Right half — food glyph, tap → camera. Fixed
+                    // width so it doesn't claim half the tile.
                     Button(intent: OpenCameraIntent()) {
                         Image(systemName: "fork.knife")
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .frame(width: 50, height: 50)
                     }
                     .buttonStyle(.plain)
                 }
@@ -569,9 +586,21 @@ struct CombinedCalorieWidgetView: View {
         }
         .widgetBackground(.clear)
     }
+
+    /// Single-string macros line (#139d) — "P80 · C189 · F134". Built
+    /// as one Text so minimumScaleFactor scales the whole line
+    /// uniformly when horizontal room is tight. The prior HStack-of-
+    /// three approach let iOS truncate individual cells while others
+    /// fit (Joe's "P80 · C1... · F1..." truncation).
+    private var macrosLine: String {
+        let p = Int(entry.displaySummary?.proteinG ?? 0)
+        let c = Int(entry.displaySummary?.carbsG ?? 0)
+        let f = Int(entry.displaySummary?.fatG ?? 0)
+        return "P\(p) · C\(c) · F\(f)"
+    }
 }
 
-@available(iOSApplicationExtension 18.0, *)
+@available(iOSApplicationExtension 17.0, *)
 struct CombinedCalorieWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "CombinedCalorieWidget", provider: Provider()) { entry in
@@ -585,18 +614,20 @@ struct CombinedCalorieWidget: Widget {
 
 // MARK: - WidgetBundle (#136 — three widgets co-exist as of #139)
 
-/// Bundle entry point. iOS 18+ users see all three widgets in the
-/// picker; iOS 16 / 17 users see two (CalorieWidget +
+/// Bundle entry point. iOS 17+ users see all three widgets in the
+/// picker; iOS 16 users see two (CalorieWidget +
 /// CameraQuickLaunchWidget) because the combined variant relies on
-/// OpenURLIntent which is only available in application extensions
-/// on iOS 18+ (a 17→18 surprise discovered in CI run 27484325904 —
-/// see #139c devnote follow-up).
+/// the iOS 17 Button(intent:) initializer. #139d switched the intent
+/// dispatch from OpenURLIntent (which was iOS-18-only in extensions
+/// AND didn't actually dispatch the URL — see CI run 27484325904 +
+/// Joe's screenshot of build 1.0.18) to an App Group UserDefaults
+/// marker drained by AppDelegate.applicationDidBecomeActive.
 @main
 struct CalorieWidgetBundle: WidgetBundle {
     var body: some Widget {
         CalorieWidget()
         CameraQuickLaunchWidget()
-        if #available(iOSApplicationExtension 18.0, *) {
+        if #available(iOSApplicationExtension 17.0, *) {
             CombinedCalorieWidget()
         }
     }

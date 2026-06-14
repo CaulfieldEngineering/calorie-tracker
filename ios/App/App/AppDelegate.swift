@@ -26,7 +26,27 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
+        // #139d — drain pending widget deep-link.
+        //
+        // The lock-screen Combined widget's Button(intent:) targets fire
+        // OpenChatIntent / OpenCameraIntent. Those intents can't call
+        // UIApplication.shared directly (extension API restriction), so
+        // they write the target URL to App Group UserDefaults under
+        // "pendingWidgetDeepLink" and set openAppWhenRun=true. iOS then
+        // brings this app forward; applicationDidBecomeActive fires;
+        // we read + clear + dispatch through ApplicationDelegateProxy
+        // so Capacitor's URL plugin emits the same appUrlOpen event the
+        // JS app already handles for calorietracker:// schemes.
+        //
+        // Runs on every foreground transition. Cheap when no key is set.
+        let appGroup = "group.com.caulfieldengineering.calorietracker"
+        let key = "pendingWidgetDeepLink"
+        if let store = UserDefaults(suiteName: appGroup),
+           let raw = store.string(forKey: key),
+           let url = URL(string: raw) {
+            store.removeObject(forKey: key)
+            _ = ApplicationDelegateProxy.shared.application(application, open: url, options: [:])
+        }
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
