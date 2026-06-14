@@ -235,21 +235,19 @@ struct CalorieWidgetView: View {
     /// look; Joe's "a little prettier" feedback ask.
     private var accessoryRectangularView: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // #138d — dropped the trailing "N left" / "N over" delta.
+            // Joe's call: the eaten / target ratio is enough information
+            // for the at-a-glance read; the explicit remaining number
+            // was visual noise. Removing the Spacer + trailing Text
+            // also lets the headline left-align naturally instead of
+            // stretching across the tile.
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 // Kcal eaten — the visual anchor of the widget.
                 Text(formatted(eaten))
                     .font(.system(size: 17, weight: .bold, design: .rounded))
-                Text(" / \(formatted(target))")
+                Text(" / \(formatted(target)) kcal")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .opacity(0.7)
-                Spacer(minLength: 6)
-                // Remaining tagged with " left" / " over". When over,
-                // we keep the same muted styling — colour can't carry
-                // meaning on lock-screen monochrome, so the prior
-                // attempt to use rose/green wouldn't have helped.
-                Text(remainingLabel)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .opacity(0.75)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
@@ -269,13 +267,6 @@ struct CalorieWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .widgetURL(URL(string: "calorietracker://chat"))
         .widgetBackground(.clear)
-    }
-
-    /// "460 left" or "120 over" — extracted to keep the HStack tidy.
-    private var remainingLabel: String {
-        remaining >= 0
-            ? "\(formatted(remaining)) left"
-            : "\(formatted(-remaining)) over"
     }
 
     /// Comma-grouped integer for the numeric labels.
