@@ -2,7 +2,6 @@ import WidgetKit
 import SwiftUI
 import os
 import AppIntents
-import UIKit
 
 /// Shared App Group container — written by the web layer through
 /// WidgetBridgePlugin, read here. Keep in sync with App.entitlements.
@@ -451,34 +450,32 @@ struct CameraQuickLaunchWidget: Widget {
 
 // MARK: - App Intents (#139 — Button targets in CombinedCalorieWidget)
 
-/// Both intents use the same pattern:
-///   - openAppWhenRun = true so iOS launches the main app process
-///     before perform() runs (without this, the URL open below would
-///     route to no foreground app and silently drop)
-///   - perform() routes through UIApplication.shared.open which hands
-///     the URL to the AppDelegate's application(_:open:options:) →
-///     ApplicationDelegateProxy → the Capacitor URL plugin → the JS
-///     handler that already understands "calorietracker://" deep-links
-///     today. Reusing the URL handoff keeps the routing single-sourced;
-///     a future change to where camera/chat lives only touches the JS
-///     side.
+/// Both intents return `.result(opensIntent: OpenURLIntent(url))` so
+/// the system handles the URL open without us touching UIApplication
+/// directly. `UIApplication.shared` is unavailable in extension
+/// targets at COMPILE time (NS_EXTENSION_UNAVAILABLE_IOS) — even
+/// though openAppWhenRun = true would bring the main app forward at
+/// runtime, the compiler still rejects the reference. OpenURLIntent
+/// (iOS 16.4+, built-in AppIntents) is a declarative URL-open
+/// descriptor that iOS resolves in the right process context, so it
+/// passes the extension API check.
 ///
-/// `@MainActor` on perform() is required because UIApplication.shared
-/// is a main-actor API. The annotation also lets perform() run after
-/// openAppWhenRun has finished bringing the app forward, which is
-/// when UIApplication.shared becomes addressable.
+/// The URLs the intents open are the existing calorietracker://camera
+/// and calorietracker://chat schemes — the same handoff the prior
+/// widgetURL(_:) path used. Route lands at AppDelegate's
+/// application(_:open:options:) → ApplicationDelegateProxy → the
+/// Capacitor URL plugin → the JS handler. JS-side routing remains the
+/// single source of truth for "where does camera/chat go."
 
 @available(iOSApplicationExtension 17.0, *)
 struct OpenCameraIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Camera"
     static let openAppWhenRun: Bool = true
 
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        if let url = URL(string: "calorietracker://camera") {
-            await UIApplication.shared.open(url)
-        }
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(
+            opensIntent: OpenURLIntent(URL(string: "calorietracker://camera")!)
+        )
     }
 }
 
@@ -487,12 +484,10 @@ struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let openAppWhenRun: Bool = true
 
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        if let url = URL(string: "calorietracker://chat") {
-            await UIApplication.shared.open(url)
-        }
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(
+            opensIntent: OpenURLIntent(URL(string: "calorietracker://chat")!)
+        )
     }
 }
 
