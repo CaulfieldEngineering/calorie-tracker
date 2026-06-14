@@ -355,21 +355,34 @@ and `supportedFamilies`.
 
 The intents intentionally route through the existing
 `calorietracker://` URL scheme rather than implementing the camera /
-chat navigation natively in Swift:
+chat navigation natively in Swift. **The handoff goes through App
+Group UserDefaults**, not `UIApplication.shared.open` (extension API
+restriction) and not `OpenURLIntent` (iOS 18+ in extensions AND
+empirically doesn't dispatch from `.opensIntent` slot — see #139c/d
+devnote history):
 
 ```swift
-@MainActor
+// In the widget extension's AppIntent:
 func perform() async throws -> some IntentResult {
-    if let url = URL(string: "calorietracker://camera") {
-        await UIApplication.shared.open(url)
-    }
+    UserDefaults(suiteName: "group.com.caulfieldengineering.calorietracker")?
+        .set("calorietracker://camera", forKey: "pendingWidgetDeepLink")
     return .result()
+}
+// + static let openAppWhenRun: Bool = true on the intent
+
+// In the main app's AppDelegate.applicationDidBecomeActive:
+let appGroup = "group.com.caulfieldengineering.calorietracker"
+if let store = UserDefaults(suiteName: appGroup),
+   let raw = store.string(forKey: "pendingWidgetDeepLink"),
+   let url = URL(string: raw) {
+    store.removeObject(forKey: "pendingWidgetDeepLink")
+    _ = ApplicationDelegateProxy.shared.application(application, open: url, options: [:])
 }
 ```
 
-`openAppWhenRun = true` brings the Capacitor host app forward; the
-`UIApplication.shared.open` call lands at the AppDelegate URL handler,
-which forwards into Capacitor's URL plugin, which fires the JS event
+`openAppWhenRun = true` on the intent brings the Capacitor host app
+forward; `applicationDidBecomeActive` fires; the URL dispatches
+through Capacitor's URL plugin which emits the same `appUrlOpen` event
 the existing web app already listens for. **The JS-side routing is
 the single source of truth** — Swift only knows the deep-link scheme.
 
