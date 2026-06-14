@@ -26,6 +26,21 @@ export interface ExportImageOptions {
  * Capture an element as a PNG blob at 2x pixel ratio (Retina-crisp).
  * Mutates+restores the descendant scroll container so the full
  * scrollHeight is visible during capture.
+ *
+ * #140b — the prior version un-clipped the inner scroll container but
+ * still let html-to-image fall back to the captured node's
+ * getBoundingClientRect() for canvas dimensions. The outer captured
+ * node has `flex-1` inside an `h-full` parent, so its measured height
+ * stayed viewport-clipped even after the inner scroller un-clipped.
+ * Result: image rendered at viewport-height; everything past the
+ * visible portion got cropped.
+ *
+ * Fix: after un-clipping, force a synchronous layout pass
+ * (getBoundingClientRect + a requestAnimationFrame tick) so the
+ * browser actually re-flows, then measure the post-unclip content
+ * height and pass explicit `width` + `height` to toBlob(). The
+ * library uses those numbers verbatim for its off-screen render
+ * canvas, bypassing the viewport-bound measurement.
  */
 export async function captureDiaryAsPng(
   node: HTMLElement,
@@ -62,11 +77,36 @@ export async function captureDiaryAsPng(
     node.insertBefore(label, node.firstChild)
   }
 
+  // Force a synchronous layout pass + one animation frame tick so the
+  // browser actually re-flows after the style mutations above before
+  // we measure. Without this, scrollHeight reads were the pre-mutation
+  // values (Joe's truncated-image bug).
+  void node.getBoundingClientRect()
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+
+  // Measure the true post-unclip content height. node.scrollHeight is
+  // "height required to contain all descendants" — after un-clipping
+  // the inner scroller it reflects the full inner content.
+  // node.offsetWidth stays the visible width (we don't want to stretch
+  // horizontally; the un-clip is vertical only).
+  const captureWidth = node.offsetWidth
+  const captureHeight = node.scrollHeight
+
   try {
     const blob = await toBlob(node, {
       backgroundColor: '#020617', // tailwind slate-950
       pixelRatio: 2,
       cacheBust: true,
+      // #140b — explicit dimensions so the library's off-screen render
+      // canvas covers the full unclipped content, not the viewport-
+      // clipped measurement of the still-flex-constrained outer node.
+      width: captureWidth,
+      height: captureHeight,
+      // Same width/height in canvasWidth/Height so the underlying
+      // canvas matches; without these the canvas could fall back to
+      // the device viewport size.
+      canvasWidth: captureWidth,
+      canvasHeight: captureHeight,
       filter: (el) => {
         if (!(el instanceof HTMLElement)) return true
         return el.dataset?.exportExclude == null
