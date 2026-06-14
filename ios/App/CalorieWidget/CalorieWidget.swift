@@ -234,13 +234,14 @@ struct CalorieWidgetView: View {
     /// Rounded) reads as friendlier vs the prior monospaced-numeric
     /// look; Joe's "a little prettier" feedback ask.
     private var accessoryRectangularView: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            // #138d — dropped the trailing "N left" / "N over" delta.
-            // Joe's call: the eaten / target ratio is enough information
-            // for the at-a-glance read; the explicit remaining number
-            // was visual noise. Removing the Spacer + trailing Text
-            // also lets the headline left-align naturally instead of
-            // stretching across the tile.
+        // #138f — center both lines. Was left-aligned; Joe's screenshot
+        // showed the content hugging the left edge of the tile while
+        // the right half sat empty. Centering reads as a more
+        // deliberate composition next to the centered camera widget.
+        // The HStacks inside use their own horizontal centering by
+        // default (sum of children); the outer VStack centers itself
+        // within the rectangular tile via the .frame alignment below.
+        VStack(alignment: .center, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 // Kcal eaten — the visual anchor of the widget.
                 // #138e — green when under daily target, red when over.
@@ -276,7 +277,8 @@ struct CalorieWidgetView: View {
             .font(.system(size: 12, weight: .medium, design: .rounded))
             .opacity(0.85)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .widgetURL(URL(string: "calorietracker://chat"))
         .widgetBackground(.clear)
     }
@@ -350,19 +352,19 @@ struct CameraProvider: TimelineProvider {
     }
 }
 
-/// SwiftUI body for the camera-only widget. Rectangular variant
+/// SwiftUI body for the food-log widget. Rectangular variant
 /// designed to pair visually with the CalorieWidget rectangular on
 /// its left — same height, same padding. Pure icon, no text — the
 /// tile IS the tap target.
 ///
-/// #138c — Joe pushed back on the prior camera-primary composition:
-/// "the right widget looks too much like iOS's stock lock-screen
-/// camera button." Inverted the hierarchy. Now fork.knife is the
-/// primary glyph (the food signal — what Joe is actually logging)
-/// with a small camera.fill badge in the bottom-right corner. Reads
-/// as "food → tap to photograph" instead of "camera → with a food
-/// label." Unambiguously distinct from the iOS-built-in camera
-/// shortcut even at lock-screen size.
+/// #138f — Joe simplified further: "that camera icon is not great
+/// with the fork and knife overlaid. Perhaps we just use the fork
+/// knife icon and no camera." Dropped the camera.fill badge entirely.
+/// The widget is now a single centered fork.knife glyph. The tap
+/// target still deep-links to calorietracker://camera; the icon
+/// doesn't need to "look like a camera" because tap-the-food-icon =
+/// food-log = camera by app convention. Food is the right semantic
+/// affordance.
 struct CameraQuickLaunchView: View {
     @Environment(\.widgetFamily) private var family
     var entry: CameraEntry
@@ -371,23 +373,14 @@ struct CameraQuickLaunchView: View {
         Group {
             switch family {
             case .accessoryRectangular:
-                // ZStack with bottomTrailing alignment composites the
-                // camera as a small badge over the fork.knife. Negative
-                // offset nudges the badge into the primary glyph's
-                // body so the two read as one unified food-photo icon.
-                // .foregroundStyle(.primary) hands rendering to iOS —
-                // on lock screen the system applies the active wallpaper
-                // tint to everything in the .primary style automatically,
-                // same treatment Apple's system widgets get.
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "fork.knife")
-                        .font(.system(size: 34, weight: .bold))
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .offset(x: -2, y: -2)
-                }
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Single centered fork.knife. .foregroundStyle(.primary)
+                // hands rendering to iOS so the lock-screen wallpaper
+                // tint is applied automatically — same treatment Apple's
+                // system widgets get.
+                Image(systemName: "fork.knife")
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             default:
                 // Safety: we don't register other families for this
                 // widget, but a defensive fallback keeps the body
