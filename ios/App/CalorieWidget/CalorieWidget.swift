@@ -1,6 +1,8 @@
 import WidgetKit
 import SwiftUI
 import os
+import AppIntents
+import UIKit
 
 /// Shared App Group container — written by the web layer through
 /// WidgetBridgePlugin, read here. Keep in sync with App.entitlements.
@@ -32,6 +34,32 @@ struct Entry: TimelineEntry {
     /// True when the stored summary is for a previous local day — show
     /// zeros instead of yesterday's totals after midnight.
     let staleDay: Bool
+}
+
+/// Shared display computeds (#139). Both CalorieWidgetView and
+/// CombinedCalorieWidgetView need the same eaten/target/remaining
+/// arithmetic AND the same staleDay→nil shape; centralising here keeps
+/// the two render paths in lock-step and means a future "show 0 vs
+/// hide entirely" policy change only edits one place.
+extension Entry {
+    /// nil after midnight (staleDay rolled over) so views render the
+    /// "no data yet today" zeros. The original summary stays readable
+    /// via `entry.summary` for things that should persist across the
+    /// day boundary — currently just the kcal target fallback.
+    var displaySummary: Summary? { staleDay ? nil : summary }
+    var eatenKcal: Int { Int(displaySummary?.calories ?? 0) }
+    var targetKcal: Int {
+        Int(displaySummary?.kcalTarget ?? summary?.kcalTarget ?? 2200)
+    }
+    var remainingKcal: Int { targetKcal - eatenKcal }
+}
+
+/// Comma-grouped integer for widget numeric labels. Free function so
+/// every widget view body can use it without copy-paste (#139 audit).
+private func formattedInt(_ n: Int) -> String {
+    let f = NumberFormatter()
+    f.numberStyle = .decimal
+    return f.string(from: NSNumber(value: n)) ?? "\(n)"
 }
 
 private func loadSummary() -> Summary? {
@@ -152,10 +180,13 @@ struct CalorieWidgetView: View {
     @Environment(\.widgetFamily) private var family
     var entry: Entry
 
-    private var s: Summary? { entry.staleDay ? nil : entry.summary }
-    private var eaten: Int { Int(s?.calories ?? 0) }
-    private var target: Int { Int(s?.kcalTarget ?? entry.summary?.kcalTarget ?? 2200) }
-    private var remaining: Int { target - eaten }
+    // #139 — these are thin aliases over the shared Entry extension so
+    // the existing call sites in homeScreenView / accessoryRectangularView
+    // read unchanged. Single source of truth lives on Entry.
+    private var s: Summary? { entry.displaySummary }
+    private var eaten: Int { entry.eatenKcal }
+    private var target: Int { entry.targetKcal }
+    private var remaining: Int { entry.remainingKcal }
 
     var body: some View {
         // #138 — accessoryInline + accessoryCircular variants were
@@ -283,12 +314,11 @@ struct CalorieWidgetView: View {
         .widgetBackground(.clear)
     }
 
-    /// Comma-grouped integer for the numeric labels.
-    private func formatted(_ n: Int) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f.string(from: NSNumber(value: n)) ?? "\(n)"
-    }
+    /// Thin alias over the file-scoped helper so the existing call
+    /// sites in this struct keep their familiar shape. #139 audit
+    /// extracted the actual NumberFormatter logic to formattedInt(_:)
+    /// because CombinedCalorieWidgetView needs the same formatting.
+    private func formatted(_ n: Int) -> String { formattedInt(n) }
 }
 
 extension View {
@@ -419,15 +449,155 @@ struct CameraQuickLaunchWidget: Widget {
     }
 }
 
-// MARK: - WidgetBundle (#136 — both widgets co-exist)
+// MARK: - App Intents (#139 — Button targets in CombinedCalorieWidget)
 
-/// Bundle entry point. The previous @main lived on CalorieWidget; with
-/// two widgets it has to live on the bundle. Both widgets show up in
-/// the iOS picker so Joe can pick whichever (or both).
+/// Both intents use the same pattern:
+///   - openAppWhenRun = true so iOS launches the main app process
+///     before perform() runs (without this, the URL open below would
+///     route to no foreground app and silently drop)
+///   - perform() routes through UIApplication.shared.open which hands
+///     the URL to the AppDelegate's application(_:open:options:) →
+///     ApplicationDelegateProxy → the Capacitor URL plugin → the JS
+///     handler that already understands "calorietracker://" deep-links
+///     today. Reusing the URL handoff keeps the routing single-sourced;
+///     a future change to where camera/chat lives only touches the JS
+///     side.
+///
+/// `@MainActor` on perform() is required because UIApplication.shared
+/// is a main-actor API. The annotation also lets perform() run after
+/// openAppWhenRun has finished bringing the app forward, which is
+/// when UIApplication.shared becomes addressable.
+
+@available(iOSApplicationExtension 17.0, *)
+struct OpenCameraIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Camera"
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        if let url = URL(string: "calorietracker://camera") {
+            await UIApplication.shared.open(url)
+        }
+        return .result()
+    }
+}
+
+@available(iOSApplicationExtension 17.0, *)
+struct OpenChatIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Chat"
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        if let url = URL(string: "calorietracker://chat") {
+            await UIApplication.shared.open(url)
+        }
+        return .result()
+    }
+}
+
+// MARK: - CombinedCalorieWidget (#139 — stats + camera in one tile)
+
+/// Joe's "full width + centered" combined view. iOS 17+ only because
+/// it relies on the Button(intent:) initializer; iOS 16 users keep the
+/// existing two-widget pair (CalorieWidget + CameraQuickLaunchWidget).
+///
+/// Layout: HStack with two equal-width Button regions split by a thin
+/// Divider. Left half = stats (tap → chat), right half = fork.knife
+/// (tap → camera). Each Button uses .plain style so it doesn't pick up
+/// system blue tint; lock-screen vibrant rendering tints the glyphs +
+/// text uniformly.
+@available(iOSApplicationExtension 17.0, *)
+struct CombinedCalorieWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    var entry: Entry
+
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryRectangular:
+                HStack(spacing: 4) {
+                    // Left half — stats, tap → chat
+                    Button(intent: OpenChatIntent()) {
+                        VStack(alignment: .center, spacing: 1) {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                Text(formattedInt(entry.eatenKcal))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundStyle(entry.remainingKcal >= 0 ? Color.green : Color.red)
+                                Text(" / \(formattedInt(entry.targetKcal))")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .opacity(0.7)
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            HStack(spacing: 4) {
+                                Text("P\(Int(entry.displaySummary?.proteinG ?? 0))")
+                                Text("·").opacity(0.45)
+                                Text("C\(Int(entry.displaySummary?.carbsG ?? 0))")
+                                Text("·").opacity(0.45)
+                                Text("F\(Int(entry.displaySummary?.fatG ?? 0))")
+                            }
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .opacity(0.85)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .buttonStyle(.plain)
+
+                    // Vertical divider — subtle, just enough to separate
+                    // the two tap regions visually. Rectangle (vs SwiftUI's
+                    // Divider()) lets us control opacity directly so it
+                    // doesn't compete with the foreground glyphs.
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.2))
+                        .frame(width: 1)
+
+                    // Right half — food glyph, tap → camera
+                    Button(intent: OpenCameraIntent()) {
+                        Image(systemName: "fork.knife")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                }
+            default:
+                // Safety fallback; we only register .accessoryRectangular
+                // but SwiftUI's switch exhaustiveness needs a default.
+                Image(systemName: "fork.knife")
+            }
+        }
+        .widgetBackground(.clear)
+    }
+}
+
+@available(iOSApplicationExtension 17.0, *)
+struct CombinedCalorieWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "CombinedCalorieWidget", provider: Provider()) { entry in
+            CombinedCalorieWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Calories + Camera")
+        .description("Stats and a tap-to-log camera, side by side in one tile.")
+        .supportedFamilies([.accessoryRectangular])
+    }
+}
+
+// MARK: - WidgetBundle (#136 — three widgets co-exist as of #139)
+
+/// Bundle entry point. iOS 17+ users see all three widgets in the
+/// picker; iOS 16 users see two (CalorieWidget + CameraQuickLaunchWidget)
+/// because the combined variant relies on the iOS 17 Button(intent:)
+/// initializer.
 @main
 struct CalorieWidgetBundle: WidgetBundle {
     var body: some Widget {
         CalorieWidget()
         CameraQuickLaunchWidget()
+        if #available(iOSApplicationExtension 17.0, *) {
+            CombinedCalorieWidget()
+        }
     }
 }

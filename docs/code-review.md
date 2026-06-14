@@ -340,3 +340,60 @@ If you need a third bucket (e.g. server-initiated nudge, scheduled
 reminder fire) — extend `ChatRequest` with the right flag and the
 matching client-side skip; do NOT overload `continuation`. Document
 the new flag here.
+
+---
+
+## Pattern reference — widget Buttons that deep-link via AppIntents (#139)
+
+`ios/App/CalorieWidget/CalorieWidget.swift` defines two `AppIntent`
+types — `OpenCameraIntent` and `OpenChatIntent` — and the
+`CombinedCalorieWidget` mounts them via `Button(intent: …)` so the
+left half opens chat and the right half opens the camera. Both
+intents are iOS 17+ (the `Button(intent:)` initializer requires it);
+the combined widget is gated on iOS 17 in `CalorieWidgetBundle.body`
+and `supportedFamilies`.
+
+The intents intentionally route through the existing
+`calorietracker://` URL scheme rather than implementing the camera /
+chat navigation natively in Swift:
+
+```swift
+@MainActor
+func perform() async throws -> some IntentResult {
+    if let url = URL(string: "calorietracker://camera") {
+        await UIApplication.shared.open(url)
+    }
+    return .result()
+}
+```
+
+`openAppWhenRun = true` brings the Capacitor host app forward; the
+`UIApplication.shared.open` call lands at the AppDelegate URL handler,
+which forwards into Capacitor's URL plugin, which fires the JS event
+the existing web app already listens for. **The JS-side routing is
+the single source of truth** — Swift only knows the deep-link scheme.
+
+**The rule**: when adding a new widget Button affordance, mirror this
+pattern instead of inventing native navigation:
+
+1. New `AppIntent` per affordance, iOS 17+ availability-gated.
+2. `openAppWhenRun = true` + `@MainActor perform()` that opens the
+   appropriate `calorietracker://` URL.
+3. `Button(intent: YourIntent()) { … }.buttonStyle(.plain)` in the
+   widget body (`.plain` so the system blue tint doesn't override the
+   widget's own glyph styling).
+4. Make sure the JS handler already routes the URL — extend it first
+   if not.
+
+**Counter-example**: don't try to use `Link(destination: URL)` inside
+an `accessoryRectangular` body — it's a no-op on lock-screen widgets
+(`widgetURL(_:)` is the lock-screen equivalent for *single* tap
+targets). The `Button(intent:)` path is the only way to have
+**multiple** tap regions in one widget.
+
+**Shared data computeds** for widget views live as an `Entry`
+extension (`displaySummary`, `eatenKcal`, `targetKcal`,
+`remainingKcal`) so the existing `CalorieWidgetView` and the new
+`CombinedCalorieWidgetView` stay in lock-step. If you add a fourth
+widget that reads the same data, use the extension — don't repeat the
+`Int(staleDay ? nil : summary?.calories ?? 0)` chain.
