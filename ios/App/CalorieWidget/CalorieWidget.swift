@@ -222,28 +222,48 @@ struct CalorieWidgetView: View {
         .widgetBackground(bg)
     }
 
-    // MARK: - Lock-screen rectangular (#138 paired-set layout)
+    // MARK: - Lock-screen rectangular (#138c — typographic hierarchy polish)
 
-    /// Two-line layout designed to pair visually with the camera
-    /// widget on its right:
-    ///   Line 1: bold "1,240 / 1,700 kcal · 460 left"
-    ///   Line 2: monospaced "P54 C32 F12"
-    /// The whole tile taps through to chat — the user usually wants
-    /// the chat composer when reviewing the day's totals (continue
-    /// the conversation, ask "how am I doing", etc). Camera lives on
-    /// the sibling widget.
+    /// Two-line layout designed to pair with the camera widget on its
+    /// right:
+    ///   Line 1: bold-rounded "1,240" (kcal punch) + smaller
+    ///           "/ 1,700 kcal" + right-side "460 left" muted
+    ///   Line 2: rounded "P80 · C189 · F134" with bullets between
+    ///           macros so the values are scannable
+    /// The whole tile taps through to chat. Rounded design (SF Pro
+    /// Rounded) reads as friendlier vs the prior monospaced-numeric
+    /// look; Joe's "a little prettier" feedback ask.
     private var accessoryRectangularView: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(headlineString)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                // Kcal eaten — the visual anchor of the widget.
+                Text(formatted(eaten))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                Text(" / \(formatted(target))")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .opacity(0.7)
+                Spacer(minLength: 6)
+                // Remaining tagged with " left" / " over". When over,
+                // we keep the same muted styling — colour can't carry
+                // meaning on lock-screen monochrome, so the prior
+                // attempt to use rose/green wouldn't have helped.
+                Text(remainingLabel)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .opacity(0.75)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            // Macros with bullet separators read as a single line of
+            // related values vs the prior space-separated "P80 C189
+            // F134" which looked like three disconnected tokens.
+            HStack(spacing: 6) {
                 Text("P\(Int(s?.proteinG ?? 0))")
+                Text("·").opacity(0.45)
                 Text("C\(Int(s?.carbsG ?? 0))")
+                Text("·").opacity(0.45)
                 Text("F\(Int(s?.fatG ?? 0))")
             }
-            .font(.system(size: 12, design: .monospaced))
+            .font(.system(size: 12, weight: .medium, design: .rounded))
             .opacity(0.85)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -251,14 +271,11 @@ struct CalorieWidgetView: View {
         .widgetBackground(.clear)
     }
 
-    /// "1,240 / 1,700 kcal · 460 left" — extracted so the long
-    /// concatenation doesn't make the SwiftUI body unreadable.
-    private var headlineString: String {
-        let lead = "\(formatted(eaten)) / \(formatted(target)) kcal"
-        let tail = remaining >= 0
+    /// "460 left" or "120 over" — extracted to keep the HStack tidy.
+    private var remainingLabel: String {
+        remaining >= 0
             ? "\(formatted(remaining)) left"
             : "\(formatted(-remaining)) over"
-        return "\(lead) · \(tail)"
     }
 
     /// Comma-grouped integer for the numeric labels.
@@ -335,13 +352,14 @@ struct CameraProvider: TimelineProvider {
 /// its left — same height, same padding. Pure icon, no text — the
 /// tile IS the tap target.
 ///
-/// #138-follow-up — Joe's request: drop the "Tap to log" subline,
-/// use a stylized food-associated camera glyph. Option A from the
-/// spec: large camera.fill as the primary verb (the user is reaching
-/// for the camera) with a small fork.knife badge offset into its
-/// bottom-right corner to anchor the food context. Reads at-a-glance
-/// even at the lock-screen accessory size and renders cleanly in the
-/// monochrome lock-screen tint.
+/// #138c — Joe pushed back on the prior camera-primary composition:
+/// "the right widget looks too much like iOS's stock lock-screen
+/// camera button." Inverted the hierarchy. Now fork.knife is the
+/// primary glyph (the food signal — what Joe is actually logging)
+/// with a small camera.fill badge in the bottom-right corner. Reads
+/// as "food → tap to photograph" instead of "camera → with a food
+/// label." Unambiguously distinct from the iOS-built-in camera
+/// shortcut even at lock-screen size.
 struct CameraQuickLaunchView: View {
     @Environment(\.widgetFamily) private var family
     var entry: CameraEntry
@@ -351,19 +369,19 @@ struct CameraQuickLaunchView: View {
             switch family {
             case .accessoryRectangular:
                 // ZStack with bottomTrailing alignment composites the
-                // fork.knife as a badge over the camera body. Negative
-                // offset on the badge nudges it slightly into the camera
-                // body (vs hanging off the bottom-right corner) so the
-                // two glyphs read as one unified icon, not two separate
-                // images. .foregroundStyle(.primary) hands rendering to
-                // iOS — on lock screen the system applies the active
-                // tint to everything in the .primary style automatically.
+                // camera as a small badge over the fork.knife. Negative
+                // offset nudges the badge into the primary glyph's
+                // body so the two read as one unified food-photo icon.
+                // .foregroundStyle(.primary) hands rendering to iOS —
+                // on lock screen the system applies the active wallpaper
+                // tint to everything in the .primary style automatically,
+                // same treatment Apple's system widgets get.
                 ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 38, weight: .semibold))
                     Image(systemName: "fork.knife")
-                        .font(.system(size: 13, weight: .bold))
-                        .offset(x: -4, y: -6)
+                        .font(.system(size: 34, weight: .bold))
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .offset(x: -2, y: -2)
                 }
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -371,7 +389,7 @@ struct CameraQuickLaunchView: View {
                 // Safety: we don't register other families for this
                 // widget, but a defensive fallback keeps the body
                 // total before SwiftUI's exhaustiveness check.
-                Image(systemName: "camera.fill")
+                Image(systemName: "fork.knife")
             }
         }
         .widgetURL(URL(string: "calorietracker://camera"))
