@@ -21,37 +21,19 @@ export const TOOLS = [
     function: {
       name: 'save_food_entry',
       description:
-        'Log a new food/drink entry. Call this once you have enough info to estimate calories with at least medium confidence. For low confidence, ask one clarifying question instead of calling this.\n\nMANDATORY (#114): every call MUST include at least one entry in the `citations` array. NO EXCEPTIONS — a call without citations is rejected.\n\nMULTI-COMPONENT meals (smoothie, salad, sandwich, bowl): the `description` MUST itemize each component with its own macros in the format documented in BASE_SYSTEM (Components: bulleted list, **Name** (portion) — kcal · PX CY FZ). Component macros sum to the entry totals within ±5 kcal / ±1g per macro. Simple single-item entries (banana, plain coffee) skip itemization.\n\nSERVER GUARDRAIL (devnote #88): the server REJECTS this call if the title does not have meaningful token overlap with the user\'s MOST RECENT message text. Only log items the user explicitly named in their current message. Items from earlier turns are NOT allowed unless the user said "log all those" or similar.',
+        'Log a new food/drink entry. MANDATORY (#114): every call MUST include at least one entry in the `citations` array. NO EXCEPTIONS — a call without citations is rejected. MULTI-COMPONENT meals MUST itemize components in `description`. SERVER GUARDRAIL (#88): rejects if title does not have meaningful token overlap with user\'s MOST RECENT message text.',
       parameters: {
         type: 'object',
         properties: {
           title: {
             type: 'string',
             description:
-              'Short label (≤ 50 chars) for list views, in AP Title Case. Capitalize major words; lowercase short articles/prepositions/conjunctions (a/an/the/and/or/of/in/on/at/with/for/to/by/from/etc.) UNLESS first or last. Preserve brand-internal casing ("Uber Eats", "Chick-fil-A", "iPhone"). Preserve foreign-language parentheticals as written ("(Burrito de Pollo)" stays). Examples: "Uber Eats Chicken Burrito", "Garden Salad with Iceberg Lettuce", "Two Scrambled Eggs". Optional — derived from description if omitted.',
+              'Short label (≤ 50 chars), AP Title Case. Preserve brand-internal casing (e.g. "Chick-fil-A"). Optional — derived from description if omitted.',
           },
           description: {
             type: 'string',
             description:
-              // #122 — example MUST use real newlines (not the \\n\\n
-              // escape sequence we used before). The previous string
-              // taught the model to copy the literal `\n` chars into
-              // its JSON output, which then persisted as backslash + n
-              // and rendered as the literal text "\n" in markdown.
-              `Markdown description. SHAPE depends on whether the dish has 2+ identifiable components (#114).
-
-SIMPLE (1 component): one sentence. **bold the dish**, mention any calorie-meaningful specifics.
-  Example: "**Two scrambled eggs**, cooked with butter."
-
-MULTI-COMPONENT (smoothie, salad, sandwich, bowl, plate): lead sentence + Components: list with per-component macros. Macros sum to the entry totals.
-  Example:
-    "**FlavCity chocolate protein powder shake** — 1 scoop mixed with 400 ml Silk Coconut Milk.
-
-**Components:**
-- **FlavCity Chocolate Protein Powder** (1 scoop, 35 g) — 130 kcal · P25 C2 F2
-- **Silk Coconut Milk** (400 ml) — 150 kcal · P2 C14 F9"
-
-Use ACTUAL newline characters in your JSON output (not the literal characters backslash + n).`,
+              'Markdown. SIMPLE (1 component): one sentence, **bold the dish**. MULTI-COMPONENT: lead sentence + `**Components:**` list with `- **Name** (portion) — N kcal · PX CY FZ` bullets summing to entry totals (#114).',
           },
           datetime: {
             type: 'string',
@@ -71,22 +53,19 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
           citations: {
             type: 'array',
             description:
-              'MANDATORY (#114) — at least one citation per call. NO EXCEPTIONS. Sources backing the calorie/macro estimate, ordered by quality. Tier 1 (photographed nutrition label) is highest, tier 6 (AI training knowledge alone) is lowest. If only tier 6 is available, set ai_confidence to "low" AND still include a citation entry with title "AI training knowledge" and tier 6.',
+              'MANDATORY (#114) — at least one citation per call. NO EXCEPTIONS. If only tier 6 (training) is available, set ai_confidence="low" AND include a tier-6 citation titled "AI training knowledge".',
             items: {
               type: 'object',
               properties: {
                 tier: {
                   type: 'integer',
                   description:
-                    '1: photographed nutrition label. 2: photographed menu/packaging. 3: brand or restaurant official page. 4: USDA FoodData Central. 5: reputable database (Cronometer, verified MyFitnessPal). 6: AI training knowledge.',
+                    '1: photo of nutrition label. 2: photo of menu/packaging. 3: brand/restaurant page. 4: USDA FDC. 5: Cronometer / verified MFP. 6: AI training.',
                 },
-                title: {
-                  type: 'string',
-                  description: 'Short human-readable label, e.g. "Chick-fil-A nutrition page" or "USDA FDC #173410 — egg, whole, raw".',
-                },
-                url: { type: 'string', description: 'URL when available (omit for tier 1/2 photo or tier 6 training).' },
-                source_type: { type: 'string', description: 'Optional source category, e.g. "brand", "USDA", "training".' },
-                snippet: { type: 'string', description: 'Optional short quote/excerpt supporting the numbers.' },
+                title: { type: 'string', description: 'Short label, e.g. "Chick-fil-A nutrition page".' },
+                url: { type: 'string' },
+                source_type: { type: 'string' },
+                snippet: { type: 'string' },
               },
               required: ['tier', 'title'],
             },
@@ -101,7 +80,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'save_food_entries',
       description:
-        'Log MULTIPLE food/drink entries in a single tool call. ONLY use when the user\'s MOST RECENT message names 2+ items co-mentioned in that one message (e.g., "I had a burger and fries"). NEVER use to bundle items from earlier conversation turns — that is the failure mode that produced phantom entries (devnotes #84/#88).\n\nMANDATORY (#114) per entry: at least one `citations` entry AND component-itemized `description` for any multi-component dish. Same rules as save_food_entry, applied per entry.\n\nSERVER GUARDRAIL: if MORE than 1 of the proposed entries doesn\'t have token overlap with the user\'s current message text, the WHOLE batch is REJECTED. Server writes the (valid) entries serially with a short delay between each so a batch of 4-5 lands cleanly.',
+        'Log MULTIPLE entries in one call. ONLY when the user\'s MOST RECENT message names 2+ items co-mentioned there (e.g. "I had a burger and fries"). NEVER bundle items from earlier turns (#84/#88). MANDATORY (#114) per entry: `citations` + component-itemized `description` for multi-component dishes. SERVER GUARDRAIL: if MORE than 1 entry lacks token overlap with the user\'s current message, the WHOLE batch is REJECTED.',
       parameters: {
         type: 'object',
         properties: {
@@ -111,9 +90,9 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
             items: {
               type: 'object',
               properties: {
-                title: { type: 'string', description: 'Same as save_food_entry.title.' },
-                description: { type: 'string', description: 'Same as save_food_entry.description.' },
-                datetime: { type: 'string', description: 'ISO datetime "YYYY-MM-DD HH:mm:ss". Defaults to the current local time if omitted.' },
+                title: { type: 'string' },
+                description: { type: 'string' },
+                datetime: { type: 'string', description: 'ISO "YYYY-MM-DD HH:mm:ss". Defaults to now.' },
                 meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
                 calories: { type: 'number' },
                 protein_g: { type: 'number' },
@@ -122,7 +101,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
                 ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
                 citations: {
                   type: 'array',
-                  description: 'Same as save_food_entry.citations — required per-entry.',
+                  description: 'Required per entry — same shape as save_food_entry.citations.',
                   items: {
                     type: 'object',
                     properties: {
@@ -141,8 +120,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
           },
           attach_recent_images: {
             type: 'boolean',
-            description:
-              'When true, images from the most recent user turn are attached to ALL entries in this batch. Use when the user shared a single photo covering several items (e.g. a tray with multiple snacks).',
+            description: 'Attach recent-turn images to ALL entries in this batch (e.g. tray photo covering several items).',
           },
         },
         required: ['entries'],
@@ -154,7 +132,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'update_food_entry',
       description:
-        'Modify a SINGLE entry. Use the entry_id from the conversation context (today\'s entries list or a prior list_entries call). Pass only the fields that change.\n\n#114: if you change Calories / Protein_g / Carbs_g / Fat_g, you MUST include fresh `citations` backing the new values. If you change `description` for a multi-component dish, follow the Components: itemization shape from BASE_SYSTEM.\n\nSERVER GUARDRAIL (devnote #88): if you are RENAMING the title, the new title must have token overlap with the user\'s current message — the same scope rule as save_food_entry applies. For TWO OR MORE updates in one user message ("move these to yesterday", "change all of these to lunch"), prefer update_food_entries.',
+        'Modify a SINGLE entry by entry_id. Pass only changed fields. #114: if changing macros, MUST include fresh `citations`. SERVER GUARDRAIL (#88): if renaming title, the new title must have token overlap with user\'s current message. For 2+ updates in one message, use update_food_entries.',
       parameters: {
         type: 'object',
         properties: {
@@ -170,8 +148,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
           ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
           citations: {
             type: 'array',
-            description:
-              'REQUIRED when changing any macro field (#114). Same shape as save_food_entry.citations. Omit only on pure meal/time/title-rename updates that leave macros untouched.',
+            description: 'REQUIRED when any macro changes (#114). Same shape as save_food_entry.citations.',
           },
         },
         required: ['entry_id'],
@@ -183,7 +160,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'update_food_entries',
       description:
-        'Bulk-update multiple entries in one tool call. Use whenever the user asks to change two or more entries at once — "move these to yesterday\'s dinner", "switch all of these to snack", "bump the calories on these by 50". Each item carries its own entry_id plus only the fields that change.\n\n#114: if you change Calories / Protein_g / Carbs_g / Fat_g on an item, you MUST include fresh `citations` on that item. Description changes on multi-component dishes must use the Components: itemization shape from BASE_SYSTEM.\n\nServer writes them sequentially with a short pacing delay so the rate limiter doesn\'t drop updates mid-batch. Returns per-item failure positions in `failed_indices` if any couldn\'t be applied. SERVER GUARDRAIL (devnote #88): if you\'re renaming titles, the same current-message-only rule applies as save_food_entries — invented titles from prior turns will be REJECTED.',
+        'Bulk-update entries. Use for 2+ changes in one message ("move these to yesterday\'s dinner", "bump these by 50"). Each item: entry_id + changed fields only. #114: if changing macros on an item, MUST include fresh `citations` on it. SERVER GUARDRAIL (#88): same current-message-only rule as save_food_entries for title renames.',
       parameters: {
         type: 'object',
         properties: {
@@ -196,7 +173,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
                 entry_id: { type: 'number' },
                 title: { type: 'string' },
                 description: { type: 'string' },
-                datetime: { type: 'string', description: 'ISO datetime "YYYY-MM-DD HH:mm:ss". When moving an entry to a different day, set the date portion here.' },
+                datetime: { type: 'string', description: 'ISO "YYYY-MM-DD HH:mm:ss". Set date here to move to another day.' },
                 meal: { type: 'string', enum: MEAL_VALUES as unknown as string[] },
                 calories: { type: 'number' },
                 protein_g: { type: 'number' },
@@ -205,7 +182,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
                 ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
                 citations: {
                   type: 'array',
-                  description: 'REQUIRED when this item changes any macro field (#114). Same shape as save_food_entry.citations.',
+                  description: 'REQUIRED when this item changes any macro field (#114).',
                 },
               },
               required: ['entry_id'],
@@ -220,7 +197,7 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     type: 'function',
     function: {
       name: 'delete_food_entry',
-      description: 'Remove a SINGLE entry from the log. For removing two or more entries at once, prefer delete_food_entries — fewer tool rounds and matches the user\'s "delete all the X" request shape.',
+      description: 'Remove a SINGLE entry. For 2+, use delete_food_entries.',
       parameters: {
         type: 'object',
         properties: {
@@ -235,14 +212,14 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'delete_food_entries',
       description:
-        'Bulk-delete entries by ID. Use this when the user asks to remove more than one entry at a time — e.g. "delete all the garden salad entries", "remove those test entries", "they\'re not real, get rid of them". Combine with list_entries first when you need to find candidates by name. Returns the rows that were deleted (parallel to delete_food_entry\'s `before`) so the chat can summarise what was removed without a second list call.',
+        'Bulk-delete entries by ID. Use for "delete all the X" / "remove those" / multi-row cleanups. Combine with list_entries first to find candidates by name. Returns the deleted rows.',
       parameters: {
         type: 'object',
         properties: {
           entry_ids: {
             type: 'array',
             items: { type: 'number' },
-            description: 'IDs of the entries to remove. Order does not matter; duplicates are deduped server-side.',
+            description: 'IDs to remove. Duplicates deduped server-side.',
           },
         },
         required: ['entry_ids'],
@@ -270,19 +247,15 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'log_devnote',
       description:
-        'Log a developer note: a bug report, feature request, or general note about the app itself (NOT about food). Call this when the user describes app behavior that seems wrong/broken/missing, or proposes a feature/improvement, or wants to remember something about the app for later. Do NOT use this for calorie disagreements or food-related complaints. If the user has shared images relevant to the report (e.g. a screenshot of the bug), set attach_recent_images to true so the attached images are pulled from the most recent user turn into the devnote.',
+        'Log a bug report, feature request, or note about the APP itself (not food). Do NOT use for calorie disagreements. Set attach_recent_images=true when the user just shared a relevant screenshot.',
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short summary, < 80 chars.' },
-          description: { type: 'string', description: 'Full details of what the user said. Quote them where helpful.' },
+          description: { type: 'string', description: 'Full details; quote the user where helpful.' },
           type: { type: 'string', enum: ['bug', 'feature', 'note'] },
-          severity: { type: 'string', enum: ['low', 'medium', 'high'], description: 'For bugs: how broken. For features: how important. Default medium.' },
-          attach_recent_images: {
-            type: 'boolean',
-            description:
-              'Pull image attachments from the most recent user turn (typically a screenshot) into the devnote. Use when the report is clearly about something the user just shared visually.',
-          },
+          severity: { type: 'string', enum: ['low', 'medium', 'high'], description: 'Default medium.' },
+          attach_recent_images: { type: 'boolean' },
         },
         required: ['title', 'type'],
       },
@@ -294,20 +267,15 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'list_saved_meals',
       description:
-        'List the user\'s saved-meal TEMPLATES (the Meals table — distinct from FoodEntries which are individual logs). Use this to find a meal when the user says "log my usual X" / "submit my usual X", asks "what meals do I have saved", or wants to pick from their saved list. Returns id + title + brief description + macros + usage count.',
+        'List saved-meal TEMPLATES (Meals table, distinct from FoodEntries). Use for "log my usual X" or "what meals do I have saved". Returns id + title + description + macros + usage count.',
       parameters: {
         type: 'object',
         properties: {
-          query: {
-            type: 'string',
-            description:
-              'Optional fuzzy filter — matched against Title, Description, and Tags. Use to resolve "my usual salad" to a specific saved meal.',
-          },
+          query: { type: 'string', description: 'Fuzzy filter on Title/Description/Tags.' },
           sort: {
             type: 'string',
             enum: ['recent', 'usage'],
-            description:
-              '"recent" (default) sorts by CreatedAt desc; "usage" sorts by UsageCount desc — useful when the user references "the one I usually log".',
+            description: '"recent" (default) by CreatedAt; "usage" by UsageCount.',
           },
         },
       },
@@ -318,30 +286,20 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'save_meal',
       description:
-        'Create a saved-meal template the user can log quickly later. Call this when the user explicitly asks to save a meal ("save this as a meal", "remember this", "save my usual lunch"). If source_entry_id is provided, the server seeds title/description/macros from that FoodEntry — useful for "save my last lunch as a meal".',
+        'Create a saved-meal template. Use when the user says "save this as a meal" / "save my usual lunch". Pass source_entry_id to seed title/description/macros from an existing FoodEntry ("save my last lunch as a meal").',
       parameters: {
         type: 'object',
         properties: {
-          title: {
-            type: 'string',
-            description: 'AP Title Case label (≤ 50 chars), same casing rule as save_food_entry.title.',
-          },
-          description: {
-            type: 'string',
-            description: 'Light markdown — same style as save_food_entry.description.',
-          },
+          title: { type: 'string', description: 'AP Title Case (≤ 50 chars).' },
+          description: { type: 'string', description: 'Light markdown, same style as save_food_entry.' },
           kcal: { type: 'number' },
           p: { type: 'number' },
           c: { type: 'number' },
           f: { type: 'number' },
-          tags: {
-            type: 'string',
-            description: 'Optional comma-separated tags (e.g. "salad,lunch") for filtering.',
-          },
+          tags: { type: 'string', description: 'Comma-separated, e.g. "salad,lunch".' },
           source_entry_id: {
             type: 'number',
-            description:
-              'Optional FoodEntry.Id to inherit defaults from. When set, the server reads that row\'s Title / Description / macros and uses them where the explicit args are missing. Use for "save my last X as a meal" where the explicit args from the user are sparse.',
+            description: 'FoodEntry.Id to inherit Title/Description/macros where args are missing.',
           },
         },
         required: ['title'],
@@ -353,58 +311,28 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'log_saved_meal',
       description:
-        "Submit a saved meal as a fresh FoodEntry. Increments the meal's UsageCount on success.\n\n" +
-        "If no modifier is given, the server copies the meal's Title / Description / macros into the new FoodEntry as-is.\n\n" +
-        "If a modifier IS given, YOU (the AI) do the math, NOT the server. The modifier is a single natural-language string covering BOTH proportional scaling ('twice as much', '50% more', 'half') AND ingredient changes ('without cheese', 'minus dressing', 'extra avocado'). Read the meal's description to know what's in it; reason about the modifier's effect on each macro; pass the adjusted values via the override params (title, description, calories, protein_g, carbs_g, fat_g). The override params are otherwise omitted.\n\n" +
-        "Examples:\n" +
-        "  • 'log my usual salad'\n" +
-        "      → log_saved_meal({ meal_id: <id> })\n" +
-        "  • 'log my usual salad but with 50% more dressing'\n" +
-        "      → reason: salad description says ~3 tbsp blue-cheese (~150 kcal, ~16g fat); 50% more = +75 kcal, +8g fat; macros become kcal+75, fat+8.\n" +
-        "      → log_saved_meal({ meal_id, modifier: 'with 50% more dressing', title: 'Garden Salad (more dressing)', description: '**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and **~4½ tbsp** (50% more) blue-cheese dressing.', calories: 395, protein_g: 8, carbs_g: 22, fat_g: 30 })\n" +
-        "  • 'log my usual salad without the cheese'\n" +
-        "      → reason: subtract the cheese contribution (~110 kcal, ~9g fat from blue-cheese dressing's cheese fraction).\n" +
-        "      → log_saved_meal({ meal_id, modifier: 'without cheese', title: 'Garden Salad (no cheese)', description: '**Garden salad** with iceberg lettuce, tomato, red onion, croutons, and a light blue-cheese-style vinaigrette **(no cheese)**.', calories: 210, protein_g: 5, carbs_g: 21, fat_g: 13 })\n" +
-        "  • 'I had two of my usual breakfast burritos'\n" +
-        "      → reason: 2× across all macros.\n" +
-        "      → log_saved_meal({ meal_id, modifier: 'had two', title: 'Breakfast Burrito (×2)', description: '**Two breakfast burritos** — same as saved (×2 portion).', calories: <2×kcal>, ... })\n\n" +
-        "TRADE-OFF: when a modifier is present, accuracy depends on YOUR reasoning over the meal's description. If the user gives precise quantities ('100g extra chicken', '50% less rice'), use them. If the modifier is vague, give your best estimate and set ai_confidence='low'.",
+        "Log a saved meal as a fresh FoodEntry; bumps UsageCount. No modifier → server copies Title/Description/macros as-is. WITH a modifier (scaling like 'half'/'×2' or ingredient changes like 'no cheese'/'extra avocado'): YOU do the math — read the meal's description, compute adjusted macros, and pass title/description/calories/protein_g/carbs_g/fat_g overrides. Vague modifier → ai_confidence='low'. Example: 'usual salad with 50% more dressing' → pass modifier + adjusted title 'Garden Salad (more dressing)' + recomputed macros.",
       parameters: {
         type: 'object',
         properties: {
           meal_id: { type: 'number' },
           modifier: {
             type: 'string',
-            description:
-              'Optional free-form change ("with 50% more dressing", "without cheese", "had two", "double the chicken"). When set, you must also pass the adjusted-macros / title / description override params below.',
+            description: 'Free-form change ("with 50% more dressing", "no cheese", "had two"). Pair with override params below.',
           },
           meal_type: {
             type: 'string',
             enum: MEAL_VALUES as unknown as string[],
-            description: 'Breakfast / Lunch / etc. Defaults to inferred-from-time (same heuristic as save_food_entry).',
+            description: 'Defaults to inferred-from-time.',
           },
-          at_time: {
-            type: 'string',
-            description: 'When the meal was eaten. ISO local string. Defaults to now.',
-          },
-          // Adjusted-value overrides — only set when a modifier is in play.
-          title: {
-            type: 'string',
-            description: "Override the entry's Title — typically the saved meal's title with a parenthetical note (e.g. 'Garden Salad (no cheese)', 'Breakfast Burrito (×2)'). AP Title Case.",
-          },
-          description: {
-            type: 'string',
-            description: 'Override the FoodEntry description with markdown that reflects the modifier inline (e.g. **with 50% more dressing**, **(no cheese)**). Same markdown style as save_food_entry.description.',
-          },
-          calories: { type: 'number', description: 'Adjusted Calories.' },
-          protein_g: { type: 'number', description: 'Adjusted Protein in grams.' },
-          carbs_g: { type: 'number', description: 'Adjusted Carbs in grams.' },
-          fat_g: { type: 'number', description: 'Adjusted Fat in grams.' },
-          ai_confidence: {
-            type: 'string',
-            enum: CONFIDENCE_VALUES as unknown as string[],
-            description: "Confidence in the modifier-adjusted estimate. Use 'low' when the modifier is vague.",
-          },
+          at_time: { type: 'string', description: 'ISO local. Defaults to now.' },
+          title: { type: 'string', description: 'Override Title (typically saved title + parenthetical, e.g. "Salad (no cheese)").' },
+          description: { type: 'string', description: 'Override description reflecting the modifier inline.' },
+          calories: { type: 'number' },
+          protein_g: { type: 'number' },
+          carbs_g: { type: 'number' },
+          fat_g: { type: 'number' },
+          ai_confidence: { type: 'string', enum: CONFIDENCE_VALUES as unknown as string[] },
         },
         required: ['meal_id'],
       },
@@ -416,18 +344,15 @@ Use ACTUAL newline characters in your JSON output (not the literal characters ba
     function: {
       name: 'web_search',
       description:
-        'Search the web (Tavily) for current information backing a calorie/macro estimate. Use this when you need authoritative nutrition data you don\'t have in training: restaurant menu items, packaged food labels by brand, "look it up" requests from the user. Returns title/url/snippet for up to 5 results plus a short AI-summary answer when Tavily provides one. ALWAYS cite the URLs you use in the resulting save_food_entry / update_food_entry citations array.\n\nDo NOT use for general food questions you can answer from training (USDA-style basics, common ingredients). Do NOT chain multiple searches for the same query in one turn.',
+        'Tavily web search for authoritative nutrition data (restaurant menus, brand labels, "look it up" requests). ALWAYS cite the URLs you use in the resulting save/update citations. DO NOT use for USDA basics. DO NOT chain multiple searches for the same query.',
       parameters: {
         type: 'object',
         properties: {
           query: {
             type: 'string',
-            description: 'Search query. Be specific — include the brand and "nutrition" or "calories" for nutrition lookups. Examples: "FlavCity Chocolate Protein Powder nutrition", "Chick-fil-A grilled chicken sandwich calories", "Tru Fru frozen strawberries dark chocolate nutrition".',
+            description: 'Specific query — include brand + "nutrition" or "calories". E.g. "Chick-fil-A grilled chicken sandwich calories".',
           },
-          max_results: {
-            type: 'integer',
-            description: 'Max results to return (1-5). Default 5.',
-          },
+          max_results: { type: 'integer', description: '1-5. Default 5.' },
         },
         required: ['query'],
       },

@@ -822,8 +822,23 @@ function attachmentToImagePart(att: NocoAttachmentMeta) {
   return { type: 'image_url' as const, image_url: { url } }
 }
 
-/** Convert a ChatHistory NocoDB row back into an OpenRouter message shape. */
-function rowToMessage(row: Record<string, unknown>): ORMessage | null {
+/**
+ * Convert a ChatHistory NocoDB row back into an OpenRouter message shape.
+ *
+ * #143-2 — image stripping. When `keepImages` is false, this drops the
+ * `image_url` parts from the rebuilt message AND drops the legacy parts
+ * that are images. The textual content (incl. any prior text part) is
+ * preserved. The point: prior-turn images get re-shipped on EVERY
+ * subsequent chat call inside the 6-user-turn window (each image is
+ * ~1750 vision tokens = ~$0.005 per re-send). Joe's spec: vision is only
+ * needed on the turn the photo lands; later turns can rely on the
+ * textual log of what the AI identified. Project-lifetime savings ≈
+ * $4/account at his usage rate.
+ */
+function rowToMessage(
+  row: Record<string, unknown>,
+  keepImages = true,
+): ORMessage | null {
   const role = row.Role as ORMessage['role'] | undefined
   if (!role) return null
 
@@ -841,9 +856,11 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
     }
   }
 
-  const attachments = parseAttachments(row.Attachments)
-    .map(attachmentToImagePart)
-    .filter((p): p is NonNullable<typeof p> => p !== null)
+  const attachments = keepImages
+    ? parseAttachments(row.Attachments)
+        .map(attachmentToImagePart)
+        .filter((p): p is NonNullable<typeof p> => p !== null)
+    : []
 
   let content: ORMessage['content']
   if (attachments.length > 0) {
@@ -856,7 +873,14 @@ function rowToMessage(row: Record<string, unknown>): ORMessage | null {
     for (const a of attachments) parts.push(a)
     content = parts as ORMessage['content']
   } else if (legacyParts) {
-    content = legacyParts as ORMessage['content']
+    // #143-2 — when stripping images, also strip image parts from the
+    // legacy inline-content path. Text parts survive.
+    if (!keepImages) {
+      const textOnly = legacyParts.filter((p) => p.type === 'text')
+      content = textOnly.length > 0 ? (textOnly as ORMessage['content']) : null
+    } else {
+      content = legacyParts as ORMessage['content']
+    }
   } else {
     content = raw
   }
@@ -1523,8 +1547,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       historyDegraded = true
       console.warn('[chat] history fetch DEGRADED — proceeding with empty history:', err instanceof Error ? err.message : err)
     }
+    // #143-3 — runaway-loop hard cap. Count assistant rows since the
+    // most recent user row in DB history; if that's already ≥ N, the
+    // client is in some kind of retry storm (manual or via the #128
+    // auto-continue chain after #141's effect-toggle fix) and we
+    // refuse to add another OpenRouter call to the pile.
+    //
+    // Defense in depth — #141 fixed the useEffect re-fire bug on the
+    // client, but ANY future client regression that hits the chain
+    // can no longer rack up server cost: the server itself enforces
+    // the ceiling. MAX_CONSECUTIVE_ASSISTANTS is generous (10) so
+    // legitimate long tool-loop turns finish; only true runaways
+    // trip the cap.
+    //
+    // The token audit (#143) found that the 6/14 runaway emitted 51
+    // assistant rows for one user msg — well above any legitimate
+    // tool-loop budget. 10 is past MAX_TOOL_ROUNDS=8 (server
+    // per-invocation cap) plus a couple of MAX_AUTO_CONTINUE=5
+    // chain extensions — i.e. anything legitimate would have
+    // finished well before this triggers.
+    const MAX_CONSECUTIVE_ASSISTANTS = 10
+    let consecutiveAssistantsSinceUser = 0
+    for (let i = historyRows.length - 1; i >= 0; i--) {
+      const role = historyRows[i].Role as string | undefined
+      if (role === 'user') break
+      if (role === 'assistant') consecutiveAssistantsSinceUser++
+    }
+    if (consecutiveAssistantsSinceUser >= MAX_CONSECUTIVE_ASSISTANTS) {
+      console.warn(
+        `[chat] runaway-loop guard tripped — ${consecutiveAssistantsSinceUser} consecutive assistants since last user msg, refusing to call OpenRouter`,
+      )
+      clearTimeout(watchdogTimer)
+      emit('final', {
+        newMessages: [],
+        modelError:
+          'This turn already used the full round budget. Send a new message to start a fresh turn.',
+      })
+      endStream()
+      return
+    }
+
+    // #143-2 — strip images from historical user messages. The CURRENT
+    // turn's image lives on body.message (appended below) and is the
+    // only one the model needs to vision against. Older turns keep
+    // their textual log; rewinding to re-vision a prior photo would
+    // mean re-sending ~1750 tokens per image per call, $0.005 each.
     const fromDb = historyRows
-      .map(rowToMessage)
+      .map((row) => rowToMessage(row, /* keepImages */ false))
       .filter((m): m is ORMessage => m !== null)
 
     const baseHistory = [...fromDb]
