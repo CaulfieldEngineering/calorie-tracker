@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { copyBlobToClipboard, downloadBlobAsFile, shareBlobAsFile } from './export-diary-image'
+import { downloadBlobAsFile, shareBlobAsFile } from './export-diary-image'
 
 /**
  * Unit coverage for the Diary export side-effect helpers (#131).
@@ -7,46 +7,12 @@ import { copyBlobToClipboard, downloadBlobAsFile, shareBlobAsFile } from './expo
  * canvas rendering which doesn't run cleanly under happy-dom; that path is
  * verified manually in-browser. These tests lock in the dispatch logic so a
  * future refactor doesn't accidentally break the iOS-Safari fallback chain.
+ *
+ * #140 — the prior `copyBlobToClipboard` helper + its 4-case test block
+ * was dropped along with the popover UI that called it. Single-tap
+ * export goes straight to the OS share sheet, which surfaces Copy
+ * natively; the in-app JS clipboard path is no longer needed.
  */
-
-describe('copyBlobToClipboard', () => {
-  beforeEach(() => {
-    // Reset clipboard between tests.
-    vi.unstubAllGlobals()
-  })
-
-  it('returns false when navigator.clipboard.write is missing', async () => {
-    vi.stubGlobal('navigator', { clipboard: {} })
-    const blob = new Blob(['x'], { type: 'image/png' })
-    expect(await copyBlobToClipboard(blob)).toBe(false)
-  })
-
-  it('returns false when ClipboardItem is missing (iOS Safari pre-13.4)', async () => {
-    const write = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { clipboard: { write } })
-    vi.stubGlobal('ClipboardItem', undefined)
-    const blob = new Blob(['x'], { type: 'image/png' })
-    expect(await copyBlobToClipboard(blob)).toBe(false)
-    expect(write).not.toHaveBeenCalled()
-  })
-
-  it('returns true after a successful write', async () => {
-    const write = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { clipboard: { write } })
-    vi.stubGlobal('ClipboardItem', class FakeClipboardItem {})
-    const blob = new Blob(['x'], { type: 'image/png' })
-    expect(await copyBlobToClipboard(blob)).toBe(true)
-    expect(write).toHaveBeenCalledTimes(1)
-  })
-
-  it('returns false when write rejects (permissions, focus, etc.)', async () => {
-    const write = vi.fn().mockRejectedValue(new Error('NotAllowedError'))
-    vi.stubGlobal('navigator', { clipboard: { write } })
-    vi.stubGlobal('ClipboardItem', class FakeClipboardItem {})
-    const blob = new Blob(['x'], { type: 'image/png' })
-    expect(await copyBlobToClipboard(blob)).toBe(false)
-  })
-})
 
 describe('shareBlobAsFile', () => {
   let originalUrl: typeof URL
