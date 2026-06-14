@@ -2042,7 +2042,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     //      server-side state needed beyond the persisted messages)
     // The client renders a "Continue" button on bubbles flagged
     // with the matching partialContinuation marker (see below).
-    const continuationInfo = softTimedOut
+    // #146 — narrow continuationInfo so it only fires when the turn
+    // actually has unfinished work. The previous logic set it any
+    // time softTimedOut was true, which mis-triggered the auto-
+    // continue chain on turns where the AI had ALREADY produced a
+    // visible final response and the watchdog just happened to fire
+    // at the tail end (long save chains routinely land at ~55-58s).
+    // Once auto-continue started churning on a "done" turn, the
+    // 120s client pending-watchdog tripped 1-2 minutes later and
+    // surfaced "That took longer than expected. Your last message
+    // may still be on the server — refresh and check, or try again."
+    // even though the response was already on screen. Joe's
+    // recurring false-positive bug report (#146).
+    //
+    // Now: skip continuation when tailIsAssistantText (the AI did
+    // produce a final user-facing text response). The user got
+    // their answer; the continuation would just churn.
+    const continuationInfo = softTimedOut && !tailIsAssistantText
       ? summarizeCompletedWork(newMessages)
       : null
 
