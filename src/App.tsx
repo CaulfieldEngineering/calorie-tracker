@@ -1,8 +1,9 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { DesktopNav, MobileNav } from './components/Nav'
 import { NativeBridges } from './components/NativeBridges'
 import { CircuitBanner } from './components/CircuitBanner'
 import { AuthGate } from './components/AuthGate'
+import { WhatsNewAutoLauncher } from './components/WhatsNewAutoLauncher'
 import { ChatPage } from './pages/Chat'
 import { DiaryPage } from './pages/Diary'
 import { MealsPage } from './pages/Meals'
@@ -32,6 +33,11 @@ export default function App() {
             operation. */}
         <CircuitBanner />
         <DesktopNav />
+        {/* #144 — first-launch-after-update changelog popup. Renders
+            nothing on steady-state (same SHA as last visit) or pre-auth
+            routes; opens the WhatsNewModal once when the build SHA
+            differs from the localStorage-stored last-seen value. */}
+        <ChangelogGate />
         <main className="min-h-0 flex-1">
           <Routes>
             {/* Auth routes — unauthenticated, no AuthGate wrap.
@@ -56,4 +62,16 @@ export default function App() {
       </div>
     </BrowserRouter>
   )
+}
+
+/**
+ * Pre-auth route filter for the WhatsNewAutoLauncher (#144). Login
+ * and the magic-link callback shouldn't be decorated with a popup —
+ * the user has no context for "what's new" before they're inside the
+ * app. Once they land on any other route the launcher takes over.
+ */
+function ChangelogGate() {
+  const { pathname } = useLocation()
+  if (pathname === '/login' || pathname === '/auth/callback') return null
+  return <WhatsNewAutoLauncher />
 }

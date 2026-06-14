@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BellRing, ChevronRight, LogOut, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { BellRing, ChevronRight, LogOut, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { loadSettings, saveSettings, type MealReminder, type UserSettings } from '../lib/settings'
 import {
   ensureNotificationPermission,
@@ -10,6 +10,7 @@ import {
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { DevNotesModal } from '../components/DevNotesModal'
+import { WhatsNewModal } from '../components/WhatsNewModal'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -30,6 +31,7 @@ const VISION_PRESETS = [
 export function SettingsPage() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings())
   const [devNotesOpen, setDevNotesOpen] = useState(false)
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false)
   const [openNoteCount, setOpenNoteCount] = useState<number | null>(null)
   const { user, configured, signOut } = useAuth()
   const navigate = useNavigate()
@@ -294,6 +296,29 @@ export function SettingsPage() {
           </section>
 
           {/*
+            #144 — user-facing changelog. Opens the same WhatsNewModal
+            the first-launch auto-popup uses, but without a `since`
+            cap so the user sees the full 60-day window. Visually
+            distinct from the Dev Notes row below: green sparkle icon
+            on the left, plus a slightly more prominent border to
+            telegraph "tap me, this is for you" — DevNotes is a
+            developer-facing affordance.
+          */}
+          <button
+            type="button"
+            onClick={() => setWhatsNewOpen(true)}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/60 sm:p-5"
+          >
+            <span className="flex items-center gap-2.5">
+              <Sparkles size={15} strokeWidth={1.75} className="text-emerald-400" />
+              <span className="text-sm font-semibold tracking-tight text-slate-100">
+                What&apos;s new
+              </span>
+            </span>
+            <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
+          </button>
+
+          {/*
             Dev Notes was an inline section with a filter, copy-as-md
             button, and the full list of notes — too much chrome on a
             settings page. It's now behind this row trigger; tap to open
@@ -365,6 +390,7 @@ export function SettingsPage() {
       </div>
 
       {devNotesOpen && <DevNotesModal onClose={() => setDevNotesOpen(false)} />}
+      {whatsNewOpen && <WhatsNewModal onClose={() => setWhatsNewOpen(false)} />}
     </div>
   )
 }
