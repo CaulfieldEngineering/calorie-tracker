@@ -368,6 +368,20 @@ export function ChatPage() {
    */
   const [autoContinueTick, setAutoContinueTick] = useState(0)
   /**
+   * #141 — runaway-loop guard. The auto-continue effect below has
+   * [autoContinueTick, pending, queue, paused, isQueuing] in its deps,
+   * so it re-runs every time ANY of those change — not just when the
+   * tick bumps. Without a per-tick dedupe, a stuck non-zero tick (e.g.
+   * the tick was bumped once on a real partialContinuation, then a
+   * later turn errored without resetting it) re-fires `Continue.` on
+   * every subsequent pending-toggle, producing the 47-retry 402 spam
+   * Joe hit on 2026-06-12. This ref records the last tick we actually
+   * dispatched for; the effect skips if the tick value hasn't moved.
+   * Reset alongside the counter on user-initiated send and on every
+   * chain-ending path (success-no-continuation, modelError, catch).
+   */
+  const lastFiredTickRef = useRef(0)
+  /**
    * UI surface for the chain. When > 1 the live-status indicator
    * shows "(continuation N of 5)" so the user can tell a long
    * task is running.
@@ -1095,6 +1109,16 @@ export function ChatPage() {
           model,
           attachmentCount: attachments.length,
         })
+        // #141 — hard-abort any in-flight auto-continue chain on a
+        // model-side failure (402 Insufficient Credits, model 5xx,
+        // rate-limit, etc). Without this, the chain's prior tick
+        // value stays > 0 and the auto-continue effect re-fires
+        // `Continue.` on every subsequent state toggle, producing
+        // the 47-retry runaway Joe saw. Resetting tick to 0 trips
+        // the effect's `if (autoContinueTick === 0) return` guard.
+        autoContinueCountRef.current = 0
+        setAutoContinueProgress(0)
+        setAutoContinueTick(0)
         throw new Error(msg)
       }
       // #127/#128 — soft-timeout is silent (no red banner; the
@@ -1134,6 +1158,11 @@ export function ChatPage() {
           autoContinueCountRef.current = 0
           setAutoContinueProgress(0)
         }
+        // #141 — also clear the tick. Otherwise a stale non-zero
+        // value re-fires the auto-continue effect on subsequent
+        // pending/queue toggles even though there's nothing to
+        // continue.
+        setAutoContinueTick(0)
       }
       if (res.persistError) {
         setUiError(`Some messages did not save: ${res.persistError}`, {
@@ -1151,6 +1180,14 @@ export function ChatPage() {
           attachmentCount: attachments.length,
         })
       }
+      // #141 — outer catch covers transport errors, server 5xx, and
+      // any modelError re-throw. In every case the auto-continue
+      // chain must die: a stuck non-zero tick re-fires the effect
+      // on subsequent state toggles. Belt-and-suspenders with the
+      // modelError-path reset above.
+      autoContinueCountRef.current = 0
+      setAutoContinueProgress(0)
+      setAutoContinueTick(0)
       // Optimistic-rollback safety net (#100). The user message was
       // already added to local state at the top of fireMessage. If
       // the chat call surfaced a CLIENT-side timeout / network error
@@ -1205,6 +1242,12 @@ export function ChatPage() {
     // sees a queued user message).
     autoContinueCountRef.current = 0
     setAutoContinueProgress(0)
+    // #141 — reset the dedupe ref + tick so a fresh chain can fire.
+    // Without resetting lastFiredTickRef the FIRST new tick (which
+    // may equal a value we already fired for in the prior chain)
+    // would be deduped to a no-op.
+    lastFiredTickRef.current = 0
+    setAutoContinueTick(0)
     // Diagnostic log (devnote #93). Joe was seeing a permanently
     // greyed-out Send button after the first message of a session.
     // Capture the state values at submit time so any future regression
@@ -1366,6 +1409,15 @@ export function ChatPage() {
    */
   useEffect(() => {
     if (autoContinueTick === 0) return
+    // #141 — per-tick dedupe. The effect's deps include pending /
+    // queue / paused / isQueuing, so it re-runs every time any of
+    // those flip. Without this guard, a still-non-zero tick re-fires
+    // `Continue.` on every state change — which is exactly what
+    // produced the 47-retry 402 loop on 2026-06-12 (each post-error
+    // pending-toggle re-armed the next Continue). One fire per
+    // discrete tick value; the success path bumps tick to trigger
+    // the next one.
+    if (autoContinueTick === lastFiredTickRef.current) return
     if (pending || drainingRef.current || isQueuing || paused) return
     if (queue.length > 0) {
       // User typed something mid-chain — drop the auto-continue
@@ -1375,6 +1427,7 @@ export function ChatPage() {
       setAutoContinueProgress(0)
       return
     }
+    lastFiredTickRef.current = autoContinueTick
     // #134 — silent fire: no optimistic user bubble, server skips
     // persistMessage. The chat thread shows continuous AI work.
     void fireMessage('Continue.', [], { silent: true })
