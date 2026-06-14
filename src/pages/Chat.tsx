@@ -1265,28 +1265,19 @@ export function ChatPage() {
   // refetchHistorySilent — see top-of-component declaration.
 
   /**
-   * #142 — Manual Stop. Aborts any in-flight chat fetch, clears
-   * the auto-continue chain, drops the queue (with confirm if
-   * non-empty), and unwinds the in-flight UI state so the user
-   * gets back to a quiet composer. Joe asked for this after the
-   * 47-retry 402 runaway loop on 2026-06-12 — even though #141
-   * stopped that specific loop class from auto-perpetuating,
-   * any future runaway needs a manual escape hatch.
+   * #142 — Manual Stop. Aborts any in-flight chat fetch and kills
+   * any active auto-continue chain. Originally also dropped the
+   * queue, but #142b reverted that: tapping Stop now ONLY interrupts
+   * the AI's current response. Anything Joe queued while the AI was
+   * thinking stays queued and drains naturally after the abort
+   * propagates and pending flips back to false. Joe's spec
+   * verbatim: "Stop doesn't accidentally clear queued messages."
    *
-   * NOT exposed when `pending` is false (the button is "Send"
-   * then). Idempotent: tapping Stop twice is harmless.
+   * Exposed as a dedicated red Stop button next to (not replacing)
+   * the Send button while pending=true (#142b layout). Idempotent:
+   * tapping Stop twice is harmless.
    */
   function handleStop() {
-    // Drop the queue first — confirm only when there's actually
-    // user-typed work to lose. Pure auto-continuation chains
-    // have nothing in the queue.
-    if (queue.length > 0) {
-      const ok = window.confirm(
-        `Stop the AI and discard ${queue.length} queued message${queue.length === 1 ? '' : 's'}?`,
-      )
-      if (!ok) return
-      setQueue([])
-    }
     // Abort the in-flight fetch. The catch path in fireMessage
     // sees the "chat: stopped by user" sentinel error and
     // swallows the banner. The finally clears chatAbortRef and
@@ -1299,20 +1290,33 @@ export function ChatPage() {
     // Hard-kill any active auto-continue chain. The #141 fix
     // resets these in fireMessage's catch, but we also reset here
     // so the chain is dead the instant Stop fires — independent
-    // of fireMessage's catch ordering.
+    // of fireMessage's catch ordering. Without this, an in-flight
+    // auto-continued turn could fire ONE MORE Continue. after the
+    // abort if the catch hasn't run yet by the next render.
     autoContinueCountRef.current = 0
     setAutoContinueProgress(0)
     setAutoContinueTick(0)
     lastFiredTickRef.current = 0
-    // Reset paused (the drain-failure pause is meaningless once
-    // the queue is empty and the chain is dead).
+    // Reset paused. If the user previously paused after a drain
+    // failure, tapping Stop is a clear signal they want fresh
+    // forward motion — re-enable auto-drain so any queued items
+    // proceed once the abort completes.
     setPaused(false)
     // Drain ref doesn't need clearing — fireMessage's drain
     // .finally() handler runs after the abort propagates and
-    // resets it itself. drainingRef is a synchronous-only guard.
+    // resets it itself.
     // setPending(false) is owned by fireMessage's finally — let
     // it run there so the in-flight cleanup (refetchHistorySilent,
     // scrollToBottom) still happens.
+    // #142b — queued messages SURVIVE the Stop. The drain effect
+    // upstream fires once pending flips false; whatever Joe
+    // queued during the AI's response auto-sends as the next turn.
+    // The previous version of this function emptied the queue with
+    // a confirm dialog — removed because (a) you'd only Stop if
+    // you wanted to interrupt the AI, not your own queued work,
+    // and (b) Joe needed both Stop AND queue-tap-Send simultaneously
+    // (the prior coexistence of Send-while-pending was killed when
+    // Stop replaced Send; #142b restores both buttons side-by-side).
     // Surface a transient confirmation. The chip is the live status
     // line we already use for tool narration ("Reading today's
     // diary…"). Reset to empty after a beat.
@@ -1909,6 +1913,42 @@ export function ChatPage() {
               // even with extreme content + 11+ attached photos.
               className="max-h-[30vh] flex-1 resize-none overflow-y-auto rounded-md border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus:border-slate-600 focus:outline-none"
             />
+            {/*
+              #142b — Stop and Send COEXIST while pending. The first
+              cut of #142 replaced Send with Stop, which killed Joe's
+              ability to queue a follow-up while the AI was thinking.
+              Now: while pending, Stop renders to the LEFT of Send
+              (icon-only, square, red); Send stays in its amber
+              "queue mode" tint. Idle state shows Send only.
+
+              Layout order (reading L→R): [Stop] [Send] — natural
+              parsing as "stop the current thing, then send the new
+              one". Stop is icon-only (Square glyph, 44pt tap min via
+              min-h/min-w + p-2.5) so the composer row doesn't get
+              crowded; Send keeps its text label for affordance.
+            */}
+            {pending && (
+              <button
+                type="button"
+                aria-label="Stop AI response"
+                onMouseDown={(e) => {
+                  // Same iOS-blur defense as Send (#71). Tapping Stop
+                  // shouldn't blur the textarea — Joe might be
+                  // mid-typing a follow-up.
+                  console.log('[stop-tap] queue=', queue.length, 'isQueuing=', isQueuing)
+                  e.preventDefault()
+                }}
+                onClick={() => {
+                  console.log('[stop-click] firing handleStop()')
+                  handleStop()
+                }}
+                // min-w 44 = 44pt tap target on mobile (Apple HIG).
+                // Square aspect ratio + py-2.5 keeps icon centered.
+                className="inline-flex h-[44px] min-w-[44px] items-center justify-center rounded-md bg-rose-600 text-white transition-colors hover:bg-rose-500"
+              >
+                <StopIcon size={14} strokeWidth={2.5} fill="currentColor" />
+              </button>
+            )}
             <button
               // type="button" not "submit" (#94). Joe reported that
               // tapping Send was occasionally navigating to /settings.
@@ -1920,33 +1960,27 @@ export function ChatPage() {
               // exceptions in the handler, hot-reload artifacts in a
               // standalone PWA, etc.) would yank the user out of the
               // SPA. Switching to type="button" + an explicit onClick
-              // eliminates that pathway entirely; the click handler
-              // is the ONLY thing this button does. Cmd/Ctrl+Enter on
-              // the textarea calls send() directly (see onKeyDown
-              // above), so we don't need the form-submit machinery.
+              // eliminates that pathway entirely; send() is now the
+              // ONLY thing this button does. Cmd/Ctrl+Enter on the
+              // textarea calls send() directly (see onKeyDown above),
+              // so we don't need the form-submit machinery anyway.
               type="button"
-              // #142 — button behaves as Send OR Stop based on
-              // pending. While the AI is responding (pending=true),
-              // tapping aborts the in-flight chat call, kills the
-              // auto-continue chain, and drops the queue (with
-              // confirm if non-empty). Otherwise it sends.
-              //
-              // The Stop variant is always enabled regardless of
-              // composer state — the user needs to be able to stop
-              // even with an empty composer. The Send variant gates
-              // on isQueuing (uploads only, per #93) and
-              // composer-empty as before.
-              disabled={pending
-                ? false
-                : isQueuing || (!input.trim() && staged.length === 0)}
-              aria-label={pending ? 'Stop AI response' : 'Send'}
+              // disabled gates on isQueuing (uploads in flight ONLY —
+              // see #93 fix in send(); previously isQueuing wrapped
+              // the entire fire-now call so the button stayed grey
+              // for the whole AI reply window) and composer-empty —
+              // NOT on `pending` (#78). When a chat call is in flight
+              // the button stays enabled so the user can queue
+              // follow-ups. Joe's spec verbatim:
+              // disabled = isQueuing || (empty text AND empty staged).
+              disabled={isQueuing || (!input.trim() && staged.length === 0)}
+              aria-label={pending ? 'Queue follow-up message' : 'Send'}
               // preventDefault on mousedown stops the textarea from
-              // blurring when the user taps the button (#71). On iOS
-              // that first tap previously did "blur textarea + close
+              // blurring when the user taps Send (#71). On iOS that
+              // first tap previously did "blur textarea + close
               // keyboard + show MobileNav" — the layout shift moved
               // the button mid-tap so the click missed and only the
-              // SECOND tap actually fired send. Same problem would
-              // bite the Stop variant.
+              // SECOND tap actually fired send.
               //
               // The log records the gate-input values at the moment
               // the user tries to tap, regardless of whether the
@@ -1958,43 +1992,34 @@ export function ChatPage() {
               // handler at all (#93 follow-up diagnostic).
               onMouseDown={(e) => {
                 console.log(
-                  '[btn-tap] pending=', pending,
+                  '[send-tap] pending=', pending,
                   'isQueuing=', isQueuing,
                   'inputLen=', input.trim().length,
                   'staged=', staged.length,
                   'queue=', queue.length,
-                  'mode=', pending ? 'stop' : 'send',
+                  'disabledByGate=',
+                  isQueuing || (!input.trim() && staged.length === 0),
                 )
                 e.preventDefault()
               }}
               onClick={() => {
-                if (pending) {
-                  console.log('[stop-click] firing handleStop()')
-                  handleStop()
-                } else {
-                  console.log('[send-click] firing send()')
-                  void send()
-                }
+                console.log('[send-click] firing send()')
+                void send()
               }}
-              // Stop variant: red bg, square icon, generous tap area
-              // (min-w 80 matches the typical "Send" label width so
-              // the composer doesn't reflow when toggling). The
-              // explicit min-w + py-2.5 hits ~44pt on mobile, which
-              // is Apple's HIG minimum tap target.
-              className={
+              // Label stays "Send" in all states — the chip above the
+              // composer is the queue indicator. Color shifts amber
+              // when a chat call is in flight so the user sees that
+              // tapping right now queues rather than fires (#78
+              // iteration — Joe asked for color over relabel). With
+              // #142b's Stop button adjacent on the left, the amber
+              // tint reads as "queue-mode Send."
+              className={`h-[44px] min-w-[44px] rounded-md px-4 text-sm font-medium transition-colors disabled:bg-slate-800 disabled:text-slate-500 ${
                 pending
-                  ? 'inline-flex min-w-[80px] items-center justify-center gap-1.5 rounded-md bg-rose-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-rose-500'
-                  : `rounded-md px-4 py-2.5 text-sm font-medium transition-colors disabled:bg-slate-800 disabled:text-slate-500 bg-slate-100 text-slate-900 hover:bg-white`
-              }
+                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                  : 'bg-slate-100 text-slate-900 hover:bg-white'
+              }`}
             >
-              {pending ? (
-                <>
-                  <StopIcon size={14} strokeWidth={2.5} fill="currentColor" />
-                  Stop
-                </>
-              ) : (
-                'Send'
-              )}
+              Send
             </button>
           </div>
         </div>
