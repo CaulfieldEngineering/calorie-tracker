@@ -181,6 +181,11 @@ function hasImages(content: ChatMessage['content']): boolean {
 
 export function ChatPage() {
   const initial = readCache()
+  // #146 — messagesRef tracks the latest messages array WITHOUT
+  // forcing the watchdog effect to reset on every render. The
+  // 120s pending watchdog uses this ref to check "did the AI
+  // already respond?" at fire time. Sync via useEffect below.
+  const messagesRef = useRef<ChatMessage[]>([])
   const [messages, setMessages] = useState<ChatMessage[]>(
     initial?.messages.length ? initial.messages : [GREETING],
   )
@@ -551,13 +556,69 @@ export function ChatPage() {
    * is the LAST line of defence — preferred fix path is always the
    * client/server timeout layers.
    */
+  // Keep messagesRef in sync (#146 watchdog needs latest messages
+  // without forcing the watchdog effect to reset on every render).
+  useEffect(() => {
+    messagesRef.current = messages
+  }, [messages])
+
   useEffect(() => {
     if (!pending) return
     const timer = setTimeout(() => {
       console.warn('[chat] pending watchdog tripped — releasing after 120s')
       setPending(false)
+      // #146 — if the AI already produced a visible text response
+      // since the user's last message, the 120s elapsed means an
+      // auto-continue chain is internally churning. The user's
+      // question was answered; surfacing "your message may still be
+      // on the server — refresh and check" is a false alarm that
+      // erodes trust. Suppress the banner, kill any active chain,
+      // and call it done.
+      const msgs = messagesRef.current
+      const lastUserIdx = msgs.findLastIndex((m) => m.role === 'user')
+      let aiAlreadyResponded = false
+      if (lastUserIdx >= 0) {
+        for (let i = msgs.length - 1; i > lastUserIdx; i--) {
+          const m = msgs[i]
+          if (
+            m.role === 'assistant' &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0
+          ) {
+            aiAlreadyResponded = true
+            break
+          }
+        }
+      }
+      if (aiAlreadyResponded) {
+        console.warn(
+          '[chat] pending watchdog tripped but AI already responded — suppressing banner + killing chain',
+        )
+        autoContinueCountRef.current = 0
+        setAutoContinueProgress(0)
+        setAutoContinueTick(0)
+        lastFiredTickRef.current = 0
+        // Defensively abort any in-flight chat fetch. Without this,
+        // the next Continue. could still be racing somewhere.
+        const ctl = chatAbortRef.current
+        chatAbortRef.current = null
+        if (ctl) {
+          try {
+            ctl.abort(new DOMException('watchdog: ai already responded', 'AbortError'))
+          } catch {
+            /* ignore */
+          }
+        }
+        return
+      }
+      // No visible response yet — the watchdog is doing its real
+      // job (something stuck the function loop). Keep the banner
+      // but soften the copy: the original wording ("refresh and
+      // check") was confusing because most of the time by 120s the
+      // message HAS reached the server, and "refresh" doesn't do
+      // anything meaningful in this PWA.
       setUiError(
-        'That took longer than expected. Your last message may still be on the server — refresh and check, or try again.',
+        "That took longer than expected. Your message went through — give it a moment, or send it again if you don't see a reply.",
         { flow: 'chat-call', stage: 'watchdog' },
       )
     }, 120_000)
@@ -1146,21 +1207,55 @@ export function ChatPage() {
       // surface). Still file the auto-bug as a distinct signal so
       // the metric stays visible in triage.
       if (res.partialContinuation) {
-        const chainStep = autoContinueCountRef.current + 1
-        void reportError(
-          `chat soft-timeout (auto-continue ${chainStep}/${MAX_AUTO_CONTINUE}, ${res.partialContinuation.completedToolCount} tool action(s) completed)`,
-          {
-            component: 'chat-continuation',
-            detail: {
-              flow: 'chat-call',
-              stage: willAutoContinue ? 'soft-timeout-auto-continue' : 'soft-timeout-ceiling',
-              model,
-              attachmentCount: attachments.length,
-              failureCount: res.partialContinuation.completedToolCount,
-            },
-          },
+        // #146 — only file the auto-bug-report when this turn's
+        // newMessages contains NO final assistant text response.
+        // The server-side narrow in chat.ts (#146) should already
+        // prevent partialContinuation from firing in the
+        // "tail-is-assistant-text" case, but defense-in-depth: if
+        // we DID receive one, only count it as a triage signal
+        // when there's genuinely unfinished work. Otherwise the
+        // DevNotes table fills with false-positive timeout
+        // reports on turns that succeeded.
+        const hasFinalAssistantText = res.newMessages.some(
+          (m) =>
+            m.role === 'assistant' &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0 &&
+            !(m.tool_calls && m.tool_calls.length > 0),
         )
-        if (willAutoContinue) {
+        const chainStep = autoContinueCountRef.current + 1
+        if (!hasFinalAssistantText) {
+          void reportError(
+            `chat soft-timeout (auto-continue ${chainStep}/${MAX_AUTO_CONTINUE}, ${res.partialContinuation.completedToolCount} tool action(s) completed)`,
+            {
+              component: 'chat-continuation',
+              detail: {
+                flow: 'chat-call',
+                stage: willAutoContinue ? 'soft-timeout-auto-continue' : 'soft-timeout-ceiling',
+                model,
+                attachmentCount: attachments.length,
+                failureCount: res.partialContinuation.completedToolCount,
+              },
+            },
+          )
+        } else {
+          console.log(
+            '[chat] partialContinuation arrived but AI already produced final text — skipping auto-bug-report (#146)',
+          )
+        }
+        // #146 — same defense-in-depth: even if partialContinuation
+        // came through, don't chain another Continue. when the AI
+        // already gave a final text response. The auto-continue
+        // would just churn ("anything else?" → "no" → done), eating
+        // tokens and risking the 120s pending watchdog trip.
+        if (hasFinalAssistantText) {
+          console.log(
+            '[chat] skipping auto-continue chain — AI already produced final text (#146)',
+          )
+          autoContinueCountRef.current = 0
+          setAutoContinueProgress(0)
+          setAutoContinueTick(0)
+        } else if (willAutoContinue) {
           autoContinueCountRef.current += 1
           setAutoContinueProgress(autoContinueCountRef.current)
           // Schedule the next "Continue." once the current turn's
