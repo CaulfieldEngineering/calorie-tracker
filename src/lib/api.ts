@@ -1,4 +1,5 @@
 import type {
+  ChangelogEntry,
   ChatHistoryRow,
   ChatMessage,
   DevNote,
@@ -709,6 +710,21 @@ export async function recordManualDeletionEvent(entry: FoodEntry): Promise<void>
     },
     'recordManualDeletionEvent',
   )
+}
+
+/**
+ * #144 — user-facing "What's new" feed. Filtered + projected on the
+ * server (only Status=fixed, Severity≥medium, Type in [bug, feature],
+ * last 60 days). Server caches the result for 5 minutes so cold-start
+ * is the only place this hits the DB.
+ */
+export async function getChangelog(): Promise<ChangelogEntry[]> {
+  const json = await request<{ entries?: ChangelogEntry[] }>(
+    '/api/devnotes/changelog',
+    {},
+    'getChangelog',
+  )
+  return json.entries ?? []
 }
 
 export async function listDevNotes(params: {

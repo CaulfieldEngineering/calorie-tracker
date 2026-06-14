@@ -265,6 +265,25 @@ export interface DevNote {
   Attachment?: NocoAttachmentMeta[] | string | null
 }
 
+/**
+ * #144 — user-facing changelog entry. Server-side projection of a
+ * DevNote with the dev jargon stripped: just the bits a user needs
+ * to understand "what changed". Built from DevNotes where
+ * Status=fixed, Severity in [high, medium], Type in [bug, feature],
+ * created within the last 60 days. The server does the
+ * filter+project; the client renders.
+ */
+export interface ChangelogEntry {
+  id: number
+  title: string
+  /** First sentence of Description, or empty string if Description missing. */
+  summary: string
+  type: 'bug' | 'feature'
+  severity: 'high' | 'medium'
+  /** ISO 8601 string, server-resolved from CreatedAt. */
+  createdAt: string
+}
+
 /** Attachment metadata as returned by NocoDB on read. NocoDB regenerates
  *  the signedUrl on every fetch — the unsigned `url` is S3 403. */
 export interface NocoAttachmentMeta {
