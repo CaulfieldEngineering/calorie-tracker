@@ -56,8 +56,36 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
   const [zoomCaps, setZoomCaps] = useState<ZoomCaps | null>(null)
   const [zoom, setZoom] = useState(1)
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
+  /**
+   * Tap-to-focus visual indicator (#145). Key changes per tap so React
+   * re-mounts the animation. `x` and `y` are normalized 0-1 relative to
+   * the video element so the overlay matches the user's tap regardless
+   * of CSS-resized viewfinder.
+   */
+  const [focusIndicator, setFocusIndicator] = useState<{
+    x: number
+    y: number
+    key: number
+  } | null>(null)
+  const focusTimerRef = useRef<number | null>(null)
+  /**
+   * #145 — pinch-then-click suppression. Some webviews fire `click` on
+   * touchend even when the last touch was the tail of a pinch gesture.
+   * Without this guard a pinch-zoom would finish AND trigger a focus
+   * indicator at the last touch point. Set true at touchend when the
+   * gesture WAS a pinch; consumed (and cleared) by the next click.
+   */
+  const wasPinchingRef = useRef(false)
   const shotsRef = useRef<Shot[]>([])
-  shotsRef.current = shots
+
+  // #145 — sync shots into the ref via effect (not during render). The
+  // ref feeds the unmount-cleanup loop below; doing the assignment in an
+  // effect satisfies react-hooks/refs and keeps the ref one render
+  // behind state, which is fine for cleanup (the most-recent shots are
+  // the ones to revoke).
+  useEffect(() => {
+    shotsRef.current = shots
+  }, [shots])
 
   const atLimit = shots.length >= maxShots
 
@@ -95,6 +123,12 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
       streamRef.current?.getTracks().forEach((t) => t.stop())
       streamRef.current = null
       for (const s of shotsRef.current) URL.revokeObjectURL(s.url)
+      // #145 — clear any pending focus-indicator hide timer so it
+      // can't fire setState on an unmounted component.
+      if (focusTimerRef.current != null) {
+        clearTimeout(focusTimerRef.current)
+        focusTimerRef.current = null
+      }
     }
   }, [])
 
@@ -139,7 +173,121 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
     applyZoom(pinch.startZoom * ratio)
   }
   function onTouchEnd() {
+    if (pinchRef.current) {
+      // #145 — the next click (if it fires at all) is the tail of a
+      // pinch, not a fresh tap. Suppress it so focus doesn't snap to
+      // a random point.
+      wasPinchingRef.current = true
+    }
     pinchRef.current = null
+  }
+
+  /**
+   * #145 — Tap-to-focus + tap-to-meter on the live viewfinder.
+   *
+   * 1. Compute normalized (x, y) in [0,1] relative to the video element
+   *    so the constraint matches the user's intent regardless of CSS
+   *    sizing or device pixel ratio.
+   * 2. Show a yellow square at the tap location for ~600ms (iOS-style
+   *    focus reticle). Animation key changes each tap so React
+   *    re-mounts the element; old indicator's timer is cancelled to
+   *    avoid the new one disappearing early.
+   * 3. Read the track's capabilities; if focusMode supports 'single-shot'
+   *    or 'manual' AND pointsOfInterest is supported, applyConstraints
+   *    with both. Layer exposureMode (tap-to-meter) when available —
+   *    iOS typically piggybacks both on the same constraint set.
+   * 4. Silent fail on devices without focus capability. Log once so we
+   *    can confirm whether the iOS Capacitor webview actually exposes
+   *    these constraints — based on Apple Bug Reporter chatter, support
+   *    is patchy and varies between Safari and WKWebView. The console
+   *    line is the diagnostic.
+   */
+  function onVideoTap(e: React.MouseEvent<HTMLVideoElement>) {
+    if (wasPinchingRef.current) {
+      wasPinchingRef.current = false
+      return
+    }
+    const video = e.currentTarget
+    const rect = video.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) return
+    const x = (e.clientX - rect.left) / rect.width
+    const y = (e.clientY - rect.top) / rect.height
+    // Clamp into [0, 1] so a tap slightly outside the video bounds
+    // (shouldn't happen, but rounding) stays within constraint range.
+    const nx = Math.min(1, Math.max(0, x))
+    const ny = Math.min(1, Math.max(0, y))
+
+    // Visual feedback fires unconditionally — even on devices without
+    // focus capability the user gets confirmation that their tap
+    // registered. The constraint apply below may silently no-op.
+    // Date.now() gives a monotonically-increasing key per tap so React
+    // re-mounts the animation. Safe to call in event handlers (the
+    // no-Date.now rule only applies to render bodies + workflow scripts).
+    setFocusIndicator({ x: nx, y: ny, key: Date.now() })
+    if (focusTimerRef.current != null) {
+      clearTimeout(focusTimerRef.current)
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      setFocusIndicator(null)
+      focusTimerRef.current = null
+    }, 600)
+
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    const caps = track.getCapabilities?.() as
+      | (MediaTrackCapabilities & {
+          focusMode?: string[]
+          exposureMode?: string[]
+          pointsOfInterest?: unknown
+        })
+      | undefined
+
+    const focusModes = caps?.focusMode ?? []
+    const exposureModes = caps?.exposureMode ?? []
+    const focusMode = focusModes.includes('single-shot')
+      ? 'single-shot'
+      : focusModes.includes('manual')
+        ? 'manual'
+        : null
+    const exposureMode = exposureModes.includes('manual')
+      ? 'manual'
+      : exposureModes.includes('single-shot')
+        ? 'single-shot'
+        : null
+    const poiSupported = caps != null && 'pointsOfInterest' in caps
+
+    if (!focusMode && !exposureMode) {
+      console.log('[camera] focus not supported on this device')
+      return
+    }
+
+    const advanced: MediaTrackConstraintSet[] = []
+    const poi = poiSupported ? [{ x: nx, y: ny }] : undefined
+    if (focusMode) {
+      advanced.push({
+        focusMode,
+        ...(poi ? { pointsOfInterest: poi } : {}),
+      } as MediaTrackConstraintSet)
+    }
+    if (exposureMode) {
+      advanced.push({
+        exposureMode,
+        ...(poi ? { pointsOfInterest: poi } : {}),
+      } as MediaTrackConstraintSet)
+    }
+    if (advanced.length === 0) {
+      console.log('[camera] focus not supported on this device')
+      return
+    }
+    void track
+      .applyConstraints({ advanced } as MediaTrackConstraints)
+      .catch(() => {
+        // Constraint rejected (most often: the device exposes the
+        // capability but doesn't accept the specific mode the iOS
+        // webview reports). Stay silent — the visual feedback already
+        // confirmed the tap; pretending it worked is better than a
+        // red banner the user can't act on.
+      })
   }
 
   function addShotBlob(blob: Blob) {
@@ -211,6 +359,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
             autoPlay
             playsInline
             muted
+            onClick={onVideoTap}
             className="h-full w-full object-cover"
           />
         ) : (
@@ -228,6 +377,32 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
 
         {/* Shutter flash */}
         {flash && <div className="pointer-events-none absolute inset-0 bg-white/70" />}
+
+        {/*
+          #145 — Tap-to-focus indicator. Centered on the tap point via
+          translate-1/2; outer animate-ping ring expands+fades for the
+          iOS-style focus reticle visual; inner static square is the
+          steady-state focus rectangle. Whole element auto-disappears
+          after ~600ms via the focusTimerRef setTimeout. pointer-events-
+          none so taps still reach the video underneath if the user
+          double-taps.
+        */}
+        {focusIndicator && (
+          <div
+            key={focusIndicator.key}
+            className="pointer-events-none absolute"
+            style={{
+              left: `${focusIndicator.x * 100}%`,
+              top: `${focusIndicator.y * 100}%`,
+              transform: 'translate(-50%, -50%)',
+            }}
+          >
+            <div className="relative h-[60px] w-[60px]">
+              <div className="absolute inset-0 rounded-md border-2 border-yellow-400" />
+              <div className="absolute inset-0 animate-ping rounded-md border-2 border-yellow-400" />
+            </div>
+          </div>
+        )}
 
         {/* Top bar: close · system camera · counter */}
         <div className="safe-top absolute inset-x-0 top-0 flex items-center justify-between p-4">
