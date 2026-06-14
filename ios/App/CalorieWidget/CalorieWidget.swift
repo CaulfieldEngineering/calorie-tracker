@@ -243,8 +243,20 @@ struct CalorieWidgetView: View {
             // stretching across the tile.
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 // Kcal eaten — the visual anchor of the widget.
+                // #138e — green when under daily target, red when over.
+                // iOS preserves explicit foregroundStyle hues through
+                // the accessory rendering's vibrant overlay; the
+                // green/red distinction reads even after the system
+                // tint is applied. If a future iOS version flattens
+                // these to monochrome, the fallback is a small SF
+                // Symbol prefix (checkmark.circle.fill /
+                // exclamationmark.triangle.fill) with
+                // .symbolRenderingMode(.multicolor) which is the
+                // documented robust path for color-survival on
+                // accessory widgets.
                 Text(formatted(eaten))
                     .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(remaining >= 0 ? Color.green : Color.red)
                 Text(" / \(formatted(target)) kcal")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .opacity(0.7)
