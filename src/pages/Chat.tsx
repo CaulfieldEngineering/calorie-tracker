@@ -36,7 +36,7 @@ import { AttachButton } from '../components/AttachButton'
 import { CameraCapture } from '../components/CameraCapture'
 import { OPEN_CAMERA_EVENT } from '../components/NativeBridges'
 import { EventCard } from '../components/EventCard'
-import { Camera as CameraIcon } from 'lucide-react'
+import { Camera as CameraIcon, Square as StopIcon } from 'lucide-react'
 import { ImageLightbox } from '../components/ImageLightbox'
 import { Markdown } from '../components/Markdown'
 import { PageHeader } from '../components/PageHeader'
@@ -381,6 +381,14 @@ export function ChatPage() {
    * chain-ending path (success-no-continuation, modelError, catch).
    */
   const lastFiredTickRef = useRef(0)
+  /**
+   * #142 — Stop button plumbing. Each fireMessage() creates a fresh
+   * AbortController and stores it here; handleStop() reads it and
+   * aborts the in-flight chat fetch. Null between turns. Cleared in
+   * fireMessage's finally so an abort attempt after the turn settled
+   * is a harmless no-op.
+   */
+  const chatAbortRef = useRef<AbortController | null>(null)
   /**
    * UI surface for the chain. When > 1 the live-status indicator
    * shows "(continuation N of 5)" so the user can tell a long
@@ -986,6 +994,17 @@ export function ChatPage() {
       // "Logging Chicken Burrito…", etc. Replaces the old #96 polling
       // approach (which broke during NocoDB throttle because the poll
       // itself depended on NocoDB).
+      // #142 — fresh abort controller per turn. Stored in a ref so
+      // handleStop() can fire it from outside fireMessage's closure.
+      // The previous controller (if any) was already cleared in the
+      // prior turn's finally — defense-in-depth: abort it here too in
+      // case finally never ran (shouldn't happen, but cheap insurance).
+      if (chatAbortRef.current) {
+        try { chatAbortRef.current.abort() } catch { /* ignore */ }
+      }
+      const turnAbort = new AbortController()
+      chatAbortRef.current = turnAbort
+
       const res = await postChatStream(
         {
           message: { role: 'user', content },
@@ -999,6 +1018,7 @@ export function ChatPage() {
           ...(opts.silent ? { continuation: true as const } : {}),
         },
         {
+          signal: turnAbort.signal,
           onPhase: (label) =>
             setLiveStatus((cur) => (cur === label ? cur : label)),
           // #113 Phase 3 — progressive token rendering. Append each
@@ -1173,7 +1193,12 @@ export function ChatPage() {
         // Non-fatal — don't throw; the chat went through.
       }
     } catch (e) {
-      if (!error) {
+      // #142 — when the user tapped Stop, postChatStream throws
+      // "chat: stopped by user". Don't surface that as a red banner;
+      // the act of pressing Stop is its own confirmation. The
+      // chain-reset block below still runs to be safe.
+      const isUserStop = e instanceof Error && e.message === 'chat: stopped by user'
+      if (!error && !isUserStop) {
         setUiError(e instanceof Error ? e.message : String(e), {
           flow: 'chat-call',
           stage: 'thrown',
@@ -1200,12 +1225,22 @@ export function ChatPage() {
       // recovers; a persisted bubble stays.
       const msg = e instanceof Error ? e.message : String(e)
       const looksLikeTransport = /timeout|network|aborted|load failed|failed to fetch/i.test(msg)
-      if (looksLikeTransport) {
+      // #142 — user-initiated Stop leaves the user's message bubble
+      // alone: the server received + persisted it before we aborted,
+      // and rolling back here would visually erase what the user just
+      // sent. Only true transport errors (network blip, timeout where
+      // the request never landed) warrant the optimistic rollback.
+      if (looksLikeTransport && !isUserStop) {
         setMessages((cur) => cur.filter((m) => m.id !== userMsg.id))
       }
       throw e
     } finally {
       setPending(false)
+      // #142 — release the per-turn abort controller. Anything
+      // calling handleStop() after this point is a no-op (the
+      // controller is gone), which is the correct semantic: the
+      // turn already settled.
+      chatAbortRef.current = null
       requestAnimationFrame(() => scrollToBottom('smooth'))
       // Refresh chat history silently so any image attachments in
       // earlier messages get fresh NocoDB signedUrls (#86). Joe was
@@ -1228,6 +1263,64 @@ export function ChatPage() {
    * forward-reference it without TDZ shenanigans.
    */
   // refetchHistorySilent — see top-of-component declaration.
+
+  /**
+   * #142 — Manual Stop. Aborts any in-flight chat fetch, clears
+   * the auto-continue chain, drops the queue (with confirm if
+   * non-empty), and unwinds the in-flight UI state so the user
+   * gets back to a quiet composer. Joe asked for this after the
+   * 47-retry 402 runaway loop on 2026-06-12 — even though #141
+   * stopped that specific loop class from auto-perpetuating,
+   * any future runaway needs a manual escape hatch.
+   *
+   * NOT exposed when `pending` is false (the button is "Send"
+   * then). Idempotent: tapping Stop twice is harmless.
+   */
+  function handleStop() {
+    // Drop the queue first — confirm only when there's actually
+    // user-typed work to lose. Pure auto-continuation chains
+    // have nothing in the queue.
+    if (queue.length > 0) {
+      const ok = window.confirm(
+        `Stop the AI and discard ${queue.length} queued message${queue.length === 1 ? '' : 's'}?`,
+      )
+      if (!ok) return
+      setQueue([])
+    }
+    // Abort the in-flight fetch. The catch path in fireMessage
+    // sees the "chat: stopped by user" sentinel error and
+    // swallows the banner. The finally clears chatAbortRef and
+    // sets pending=false.
+    const ctl = chatAbortRef.current
+    chatAbortRef.current = null
+    if (ctl) {
+      try { ctl.abort(new DOMException('stopped by user', 'AbortError')) } catch { /* ignore */ }
+    }
+    // Hard-kill any active auto-continue chain. The #141 fix
+    // resets these in fireMessage's catch, but we also reset here
+    // so the chain is dead the instant Stop fires — independent
+    // of fireMessage's catch ordering.
+    autoContinueCountRef.current = 0
+    setAutoContinueProgress(0)
+    setAutoContinueTick(0)
+    lastFiredTickRef.current = 0
+    // Reset paused (the drain-failure pause is meaningless once
+    // the queue is empty and the chain is dead).
+    setPaused(false)
+    // Drain ref doesn't need clearing — fireMessage's drain
+    // .finally() handler runs after the abort propagates and
+    // resets it itself. drainingRef is a synchronous-only guard.
+    // setPending(false) is owned by fireMessage's finally — let
+    // it run there so the in-flight cleanup (refetchHistorySilent,
+    // scrollToBottom) still happens.
+    // Surface a transient confirmation. The chip is the live status
+    // line we already use for tool narration ("Reading today's
+    // diary…"). Reset to empty after a beat.
+    setLiveStatus('Stopped')
+    setTimeout(() => {
+      setLiveStatus((cur) => (cur === 'Stopped' ? null : cur))
+    }, 1500)
+  }
 
   /**
    * Send entry point. Routes to immediate fire OR queue based on
@@ -1827,26 +1920,33 @@ export function ChatPage() {
               // exceptions in the handler, hot-reload artifacts in a
               // standalone PWA, etc.) would yank the user out of the
               // SPA. Switching to type="button" + an explicit onClick
-              // eliminates that pathway entirely; send() is now the
-              // ONLY thing this button does. Cmd/Ctrl+Enter on the
-              // textarea calls send() directly (see onKeyDown above),
-              // so we don't need the form-submit machinery anyway.
+              // eliminates that pathway entirely; the click handler
+              // is the ONLY thing this button does. Cmd/Ctrl+Enter on
+              // the textarea calls send() directly (see onKeyDown
+              // above), so we don't need the form-submit machinery.
               type="button"
-              // disabled gates on isQueuing (uploads in flight ONLY —
-              // see #93 fix in send(); previously isQueuing wrapped
-              // the entire fire-now call so the button stayed grey
-              // for the whole AI reply window) and composer-empty —
-              // NOT on `pending` (#78). When a chat call is in flight
-              // the button stays enabled so the user can queue
-              // follow-ups. Joe's spec verbatim:
-              // disabled = isQueuing || (empty text AND empty staged).
-              disabled={isQueuing || (!input.trim() && staged.length === 0)}
+              // #142 — button behaves as Send OR Stop based on
+              // pending. While the AI is responding (pending=true),
+              // tapping aborts the in-flight chat call, kills the
+              // auto-continue chain, and drops the queue (with
+              // confirm if non-empty). Otherwise it sends.
+              //
+              // The Stop variant is always enabled regardless of
+              // composer state — the user needs to be able to stop
+              // even with an empty composer. The Send variant gates
+              // on isQueuing (uploads only, per #93) and
+              // composer-empty as before.
+              disabled={pending
+                ? false
+                : isQueuing || (!input.trim() && staged.length === 0)}
+              aria-label={pending ? 'Stop AI response' : 'Send'}
               // preventDefault on mousedown stops the textarea from
-              // blurring when the user taps Send (#71). On iOS that
-              // first tap previously did "blur textarea + close
+              // blurring when the user taps the button (#71). On iOS
+              // that first tap previously did "blur textarea + close
               // keyboard + show MobileNav" — the layout shift moved
               // the button mid-tap so the click missed and only the
-              // SECOND tap actually fired send.
+              // SECOND tap actually fired send. Same problem would
+              // bite the Stop variant.
               //
               // The log records the gate-input values at the moment
               // the user tries to tap, regardless of whether the
@@ -1858,32 +1958,43 @@ export function ChatPage() {
               // handler at all (#93 follow-up diagnostic).
               onMouseDown={(e) => {
                 console.log(
-                  '[send-tap] pending=', pending,
+                  '[btn-tap] pending=', pending,
                   'isQueuing=', isQueuing,
                   'inputLen=', input.trim().length,
                   'staged=', staged.length,
                   'queue=', queue.length,
-                  'disabledByGate=',
-                  isQueuing || (!input.trim() && staged.length === 0),
+                  'mode=', pending ? 'stop' : 'send',
                 )
                 e.preventDefault()
               }}
               onClick={() => {
-                console.log('[send-click] firing send()')
-                void send()
+                if (pending) {
+                  console.log('[stop-click] firing handleStop()')
+                  handleStop()
+                } else {
+                  console.log('[send-click] firing send()')
+                  void send()
+                }
               }}
-              // Label stays "Send" in all states — the chip above the
-              // composer is the queue indicator. Color shifts amber
-              // when a chat call is in flight so the user sees that
-              // tapping right now queues rather than fires (#78
-              // iteration — Joe asked for color over relabel).
-              className={`rounded-md px-4 py-2.5 text-sm font-medium transition-colors disabled:bg-slate-800 disabled:text-slate-500 ${
+              // Stop variant: red bg, square icon, generous tap area
+              // (min-w 80 matches the typical "Send" label width so
+              // the composer doesn't reflow when toggling). The
+              // explicit min-w + py-2.5 hits ~44pt on mobile, which
+              // is Apple's HIG minimum tap target.
+              className={
                 pending
-                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                  : 'bg-slate-100 text-slate-900 hover:bg-white'
-              }`}
+                  ? 'inline-flex min-w-[80px] items-center justify-center gap-1.5 rounded-md bg-rose-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-rose-500'
+                  : `rounded-md px-4 py-2.5 text-sm font-medium transition-colors disabled:bg-slate-800 disabled:text-slate-500 bg-slate-100 text-slate-900 hover:bg-white`
+              }
             >
-              Send
+              {pending ? (
+                <>
+                  <StopIcon size={14} strokeWidth={2.5} fill="currentColor" />
+                  Stop
+                </>
+              ) : (
+                'Send'
+              )}
             </button>
           </div>
         </div>

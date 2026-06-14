@@ -371,6 +371,13 @@ export interface ChatStreamCallbacks {
   onPhase: (label: string) => void
   onToken?: (text: string) => void
   onAssistantBoundary?: (kind: 'start' | 'end') => void
+  /**
+   * #142 — external abort signal. When the caller aborts (Stop
+   * button), the in-flight fetch is cancelled cleanly. Combined
+   * with the internal 65s timeout controller below, so either
+   * timeout OR external abort terminates the stream.
+   */
+  signal?: AbortSignal
 }
 
 export async function postChatStream(
@@ -395,6 +402,27 @@ export async function postChatStream(
     () => controller.abort(new DOMException('timeout', 'TimeoutError')),
     65_000,
   )
+  // #142 — bridge the caller-supplied signal (Stop button) into the
+  // internal controller. AbortSignal.any() isn't widely-supported
+  // enough (Safari 17.4+) to rely on here, so we forward manually:
+  // when the external signal aborts, propagate by aborting our
+  // controller, which terminates the in-flight fetch + stream reader.
+  // The forwarding listener is auto-detached when the controller's
+  // own abort fires (timeout path) because that path goes through
+  // the same code; cleanup happens in the finally block below.
+  const externalSignal = callbacks.signal
+  let detachExternal: (() => void) | null = null
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason ?? new DOMException('aborted', 'AbortError'))
+    } else {
+      const onExternalAbort = () => {
+        controller.abort(externalSignal.reason ?? new DOMException('aborted', 'AbortError'))
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      detachExternal = () => externalSignal.removeEventListener('abort', onExternalAbort)
+    }
+  }
   try {
     // #120 Phase E — same auth treatment as request(). When a
     // Supabase session is live, attach Authorization so the server
@@ -513,6 +541,13 @@ export async function postChatStream(
     // Friendlier timeout/abort messages (#104). Joe was seeing
     // raw "fetch is aborted" / "TimeoutError" surface in the
     // chat error banner. Translate to actionable English.
+    // #142 — when the caller's external signal fired (Stop button),
+    // surface a distinct, recognizable error so the caller can
+    // swallow it silently rather than show a red banner. Detected
+    // by the external signal being aborted at the moment we catch.
+    if (externalSignal?.aborted) {
+      throw new Error('chat: stopped by user', { cause: err })
+    }
     if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
       throw new Error(
         'That took too long — the database might be slow. Please try again.',
@@ -530,6 +565,7 @@ export async function postChatStream(
     throw err
   } finally {
     clearTimeout(timer)
+    if (detachExternal) detachExternal()
   }
 }
 
