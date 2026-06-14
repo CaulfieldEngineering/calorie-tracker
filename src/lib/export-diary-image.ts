@@ -106,26 +106,14 @@ function findScrollContainer(root: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Try to write the PNG blob to the OS clipboard. Returns true on
- * success. iOS Safari support is partial — callers should fall back
- * to Web Share / download when this returns false.
- */
-export async function copyBlobToClipboard(blob: Blob): Promise<boolean> {
-  if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function') return false
-  if (typeof ClipboardItem === 'undefined') return false
-  try {
-    await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
  * Trigger a download. Works everywhere. On iOS PWA the file lands in
  * Files; on macOS / Windows it lands in Downloads. The Web Share path
  * (next helper) is generally nicer on iOS — prefer that when caller
  * wants "save as photo" semantics.
+ *
+ * #140 dropped the prior `copyBlobToClipboard` helper — the popover
+ * that called it is gone (single-tap export goes straight to the OS
+ * share sheet, which surfaces Copy among many other options).
  */
 export function downloadBlobAsFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)

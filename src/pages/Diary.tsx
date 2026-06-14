@@ -13,7 +13,7 @@ import { EntryDetailModal } from '../components/EntryDetailModal'
 import { SwipeableRow } from '../components/SwipeableRow'
 import { SkeletonList } from '../components/Skeleton'
 import { ErrorBanner } from '../components/ErrorBanner'
-import { DiaryExportMenu } from '../components/DiaryExportMenu'
+import { DiaryExportButton } from '../components/DiaryExportButton'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -482,7 +482,7 @@ export function DiaryPage() {
             (image shows the empty-state copy).
           */}
           <div className="order-2 ml-auto md:order-3 md:ml-0">
-            <DiaryExportMenu
+            <DiaryExportButton
               getCaptureNode={() => exportRef.current}
               rangeLabel={buildExportRangeLabel(range, local.from, local.to)}
               filenameSlug={buildExportFilenameSlug(range, local.from, local.to)}
