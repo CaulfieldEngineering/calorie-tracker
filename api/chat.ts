@@ -11,7 +11,27 @@ import {
   type NocoAttachmentMeta,
   type SupaAuth,
 } from './_lib/supabase.js'
-import { TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
+import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
+
+/**
+ * #190 — TOOLS with cache_control on the last entry. Marks the end
+ * of the cacheable static prefix for Anthropic prompt caching.
+ * Everything up to and including this point (BASE_SYSTEM block,
+ * tools array) is served from cache on subsequent calls within
+ * the ~5 minute TTL. The shared TOOLS object is mutated once at
+ * module load — cheaper than copying per request, and the original
+ * is never referenced again in this file.
+ */
+const TOOLS =
+  RAW_TOOLS.length > 0
+    ? [
+        ...RAW_TOOLS.slice(0, -1),
+        {
+          ...RAW_TOOLS[RAW_TOOLS.length - 1],
+          cache_control: { type: 'ephemeral' as const },
+        },
+      ]
+    : RAW_TOOLS
 import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
 // Bumped from 5 → 8 (devnote #65) so a "delete all my X entries" flow
@@ -569,6 +589,18 @@ async function fetchSavedMealsContext(auth: SupaAuth): Promise<string> {
   }
 }
 
+/**
+ * Build the system prompt as TWO blocks: static BASE_SYSTEM (cached)
+ * + dynamic context (uncached). #190 — splitting at this boundary is
+ * the key to Anthropic prompt caching. Everything ABOVE the cache
+ * marker is identical on every call (BASE_SYSTEM) so the model
+ * server hits cache. Everything BELOW changes (clock, today's
+ * entries, saved meals, conversation summary, user-action deltas).
+ *
+ * Returns the two strings separately so the caller can attach
+ * `cache_control` to the static block only. The previous concat-
+ * to-one-string shape lost the boundary.
+ */
 function buildSystemPrompt(
   todayContext: string,
   savedMealsContext: string,
@@ -577,8 +609,8 @@ function buildSystemPrompt(
   userActionContext: string | null,
   staleSinceText: string | null,
   infraStatus: string | null,
-): string {
-  const blocks = [BASE_SYSTEM]
+): { staticBlock: string; dynamicBlock: string } {
+  const dynamicParts: string[] = []
   // INFRA STATUS line (devnote #102). Surfaced at the top so the AI
   // sees it BEFORE deciding whether to call any tool. When the
   // server-side circuit breaker is open, this becomes a hard
@@ -586,31 +618,34 @@ function buildSystemPrompt(
   // respond with a graceful explanation instead of issuing tool
   // calls we know will fail.
   if (infraStatus) {
-    blocks.push(`\nINFRA STATUS: ${infraStatus}`)
+    dynamicParts.push(`INFRA STATUS: ${infraStatus}`)
   }
   if (summary) {
-    blocks.push(
-      `\n[Summary of earlier conversation, compacted to save space]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user.]`,
+    dynamicParts.push(
+      `[Summary of earlier conversation, compacted to save space]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user.]`,
     )
   }
-  blocks.push(`\nCurrent local time for the user: ${nowText}`)
+  dynamicParts.push(`Current local time for the user: ${nowText}`)
   // Stale-history hint (#76). When the gap between the previous user
   // message and now is meaningful (>1 hour), tell the model so it
   // doesn't proactively reference week-old chat events as if they
   // were still under discussion.
   if (staleSinceText) {
-    blocks.push(`\n${staleSinceText}`)
+    dynamicParts.push(staleSinceText)
   }
-  blocks.push(`\n${todayContext}`)
-  blocks.push(`\n${savedMealsContext}`)
+  dynamicParts.push(todayContext)
+  dynamicParts.push(savedMealsContext)
   // [USER ACTION CONTEXT] when present (devnote #62). Goes AFTER
   // today's-entries so the model has freshly-listed entries above and
   // the deltas-since-last-chat below — chronological order, easier to
   // reason about. Skipped when empty so the prompt stays tight.
   if (userActionContext) {
-    blocks.push(`\n${userActionContext}`)
+    dynamicParts.push(userActionContext)
   }
-  return blocks.join('\n')
+  return {
+    staticBlock: BASE_SYSTEM,
+    dynamicBlock: dynamicParts.filter((p) => p && p.trim().length > 0).join('\n\n'),
+  }
 }
 
 /**
@@ -926,11 +961,22 @@ function rowToMessage(
  * uploaded something — mode 1 never rewrites because the URLs were
  * hosted to start with.
  */
+/**
+ * #190 — token-usage columns availability flag. Starts true; flipped
+ * to false the first time createRecord fails with a "column does not
+ * exist" error on InputTokens/OutputTokens/CachedTokens. Lets us ship
+ * the code BEFORE Joe runs the schema migration without breaking
+ * any persists. Once the migration runs and the function is reloaded
+ * (cold start), the flag resets to true and persisting resumes.
+ */
+let tokenColumnsAvailable = true
+
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
   preUploadedAttachments: NocoAttachmentMeta[] | undefined,
   auth: SupaAuth,
+  usage?: { input: number; output: number; cached: number },
 ): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
   const uploadedAttachments: NocoAttachmentMeta[] = []
@@ -995,13 +1041,47 @@ async function persistMessage(
     ? preUploadedAttachments
     : uploadedAttachments
 
-  await createRecord(tableId, {
+  const baseFields: Record<string, unknown> = {
     Role: msg.role,
     Content: contentField,
     Attachments: finalAttachments.length ? finalAttachments : null,
     ToolCalls: msg.tool_calls?.length ? JSON.stringify(msg.tool_calls) : null,
     ToolCallId: msg.tool_call_id ?? null,
-  }, auth)
+  }
+  // #190 — token-usage columns (assistant rows only; user/tool rows
+  // don't have meaningful usage). Gated by tokenColumnsAvailable so
+  // the code works pre-migration. CachedTokens is the Anthropic
+  // prompt-cache read count (0 = cold cache or feature disabled).
+  if (tokenColumnsAvailable && usage) {
+    baseFields.InputTokens = usage.input
+    baseFields.OutputTokens = usage.output
+    baseFields.CachedTokens = usage.cached
+  }
+  try {
+    await createRecord(tableId, baseFields, auth)
+  } catch (err) {
+    const msgText = err instanceof Error ? err.message : String(err)
+    // PostgREST returns "Could not find the 'X' column" when the
+    // schema's missing a column we're trying to write. Detect that
+    // specific failure and retry without the token columns — flag
+    // them as unavailable so we don't try again this session.
+    if (
+      tokenColumnsAvailable &&
+      usage &&
+      /column.*does not exist|could not find the .* column|PGRST204/i.test(msgText)
+    ) {
+      console.warn(
+        '[chat] InputTokens/OutputTokens/CachedTokens columns missing on ChatHistory — retrying without; run scripts/migrations/2026-06-15-add-token-usage-columns.sql via Supabase SQL editor to enable persistence (#190).',
+      )
+      tokenColumnsAvailable = false
+      delete baseFields.InputTokens
+      delete baseFields.OutputTokens
+      delete baseFields.CachedTokens
+      await createRecord(tableId, baseFields, auth)
+    } else {
+      throw err
+    }
+  }
 
   return { rewritten: { ...msg, content: rewrittenContent }, rewroteImages, attachments: finalAttachments }
 }
@@ -1696,7 +1776,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // messageIsCasual + the empty context strings are computed
     // above (#109 Phase 1.1 — fetches skipped, not just prompt
     // strings). Just forward into buildSystemPrompt.
-    const systemPrompt = buildSystemPrompt(
+    const { staticBlock, dynamicBlock } = buildSystemPrompt(
       messageIsCasual ? '' : todayContext,
       messageIsCasual ? '' : savedMealsContext,
       nowText,
@@ -1705,11 +1785,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       staleSinceText,
       infraStatus,
     )
+    // Recompute the joined string ONCE for the existing diagnostic
+    // logs below that still read it as one blob. The on-wire request
+    // uses the two-block shape (cache marker on static block) instead.
+    const systemPrompt = `${staticBlock}\n\n${dynamicBlock}`
 
     // STEP 3: Run the model loop. If this throws, we still return 200 — the
     // user message is already saved and the client gets a clear error to show.
+    //
+    // #190 — system content is now an array of two text blocks so we
+    // can mark the static BASE_SYSTEM portion as cacheable. The
+    // dynamic block (clock, today's entries, saved meals, summary)
+    // sits below the cache marker and is read fresh on every call.
+    // OpenRouter passes cache_control through to Anthropic which
+    // serves the static block from cache after the first request.
     const conversation: ORMessage[] = [
-      { role: 'system', content: systemPrompt },
+      {
+        role: 'system',
+        content: [
+          { type: 'text', text: staticBlock, cache_control: { type: 'ephemeral' } },
+          ...(dynamicBlock.length > 0
+            ? [{ type: 'text' as const, text: dynamicBlock }]
+            : []),
+        ],
+      },
       ...recent,
     ]
 
@@ -1787,12 +1886,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // persist is wrapped in try/catch so a single NocoDB hiccup
     // doesn't break the loop — failed rows are surfaced via
     // persistErrors in the response, same as before.
-    const persistInline = async (msg: ORMessage) => {
+    const persistInline = async (
+      msg: ORMessage,
+      usage?: { input: number; output: number; cached: number },
+    ) => {
       // #120 Phase D — closure picks up the request-scoped `auth` so
       // every appended assistant/tool row gets persisted under the
       // same identity context as the rest of this turn.
+      // #190 — assistant rows pass roundUsage so token counts land
+      // on the persisted row. Tool/user rows pass undefined.
       try {
-        await persistMessage(msg, tableId, undefined, auth)
+        await persistMessage(msg, tableId, undefined, auth, usage)
       } catch (err) {
         persistErrors.push(err instanceof Error ? err.message : String(err))
       }
@@ -1852,6 +1956,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             messages: conversation,
             tools: TOOLS,
             temperature: 0.3,
+            // #190 — opt into the trailing usage chunk so we can
+            // persist input/output/cached token counts per assistant
+            // row. Without this flag, OpenRouter omits `usage` from
+            // streaming responses entirely.
+            stream_options: { include_usage: true },
           },
           { signal: orAbort.signal },
         )
@@ -1861,12 +1970,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         emit('assistant_start', { round })
         let assistantContent = ''
         let finishReason: string | null = null
+        let roundUsage: { input: number; output: number; cached: number } | null = null
         const toolCallsByIdx = new Map<
           number,
           { id: string; type: 'function'; function: { name: string; arguments: string } }
         >()
         try {
           for await (const chunk of stream) {
+            // #190 — capture the trailing usage chunk. With
+            // stream_options.include_usage the final chunk before
+            // [DONE] carries `usage` (and an empty `choices`).
+            // Anthropic-via-OpenRouter reports cached reads in
+            // prompt_tokens_details.cached_tokens. Save the latest
+            // (most-complete) usage we see — some providers emit
+            // multiple usage chunks during streaming.
+            if (chunk.usage) {
+              const u = chunk.usage
+              roundUsage = {
+                input: u.prompt_tokens ?? 0,
+                output: u.completion_tokens ?? 0,
+                cached:
+                  u.prompt_tokens_details?.cached_tokens ??
+                  u.cache_read_input_tokens ??
+                  0,
+              }
+            }
             const c = chunk.choices?.[0]
             if (!c) continue
             const d = c.delta
@@ -1893,6 +2021,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           modelError = streamErr instanceof Error ? streamErr.message : String(streamErr)
           break
         }
+        // #190 — diagnostic log. Joe will read these to verify
+        // caching is hitting in production. cached>0 means the
+        // prompt-caching wiring is working; cached=0 across multiple
+        // calls within a 5-min window means something's wrong.
+        if (roundUsage) {
+          const cacheHitPct =
+            roundUsage.input > 0
+              ? Math.round((roundUsage.cached / roundUsage.input) * 100)
+              : 0
+          console.log(
+            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit)`,
+          )
+        }
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
           (t) => t.id && t.function.name,
         )
@@ -1906,7 +2047,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         conversation.push(assistantMsg)
         newMessages.push(assistantMsg)
         emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
-        await persistInline(assistantMsg)
+        await persistInline(assistantMsg, roundUsage ?? undefined)
 
         if (finishReason === 'stop' || reconstructedToolCalls.length === 0) break
 
