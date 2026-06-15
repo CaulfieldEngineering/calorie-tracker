@@ -1,10 +1,24 @@
+/**
+ * Anthropic prompt-caching marker (#190). For Anthropic models via
+ * OpenRouter, attaching `cache_control: { type: 'ephemeral' }` to a
+ * text block (or to the last tool) caches all content up to and
+ * including that marker for ~5 min. Subsequent calls within the
+ * window pay ~0.1× the input rate on cached tokens.
+ *
+ * Cache breakpoints are limited to 4 per request (Anthropic API
+ * limit); we use 2: end of BASE_SYSTEM, end of TOOLS array.
+ */
+export interface CacheControl {
+  type: 'ephemeral'
+}
+
 export interface ORMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content:
     | string
     | null
     | Array<
-        | { type: 'text'; text: string }
+        | { type: 'text'; text: string; cache_control?: CacheControl }
         | { type: 'image_url'; image_url: { url: string } }
       >
   tool_call_id?: string
@@ -23,6 +37,29 @@ export interface ORChatRequest {
   temperature?: number
   max_tokens?: number
   plugins?: Array<{ id: string; [k: string]: unknown }>
+  // #190 — request the streaming usage chunk. With this flag the
+  // stream sends a final chunk (before [DONE]) carrying the
+  // request's input/output/cached token counts.
+  stream_options?: { include_usage?: boolean }
+}
+
+/**
+ * Usage block returned by OpenRouter on both streaming + non-streaming
+ * paths. For Anthropic prompt-caching (#190), `prompt_tokens_details`
+ * carries cached-read counts and `cache_creation_input_tokens` carries
+ * the one-time cost of seeding the cache. OpenRouter passes through
+ * both Anthropic-native and OpenAI-style usage fields, so we expose
+ * the union.
+ */
+export interface ORUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  prompt_tokens_details?: {
+    cached_tokens?: number
+  }
+  cache_creation_input_tokens?: number
+  cache_read_input_tokens?: number
 }
 
 export interface ORChatResponse {
@@ -33,7 +70,7 @@ export interface ORChatResponse {
     message: ORMessage
     finish_reason: string
   }>
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  usage?: ORUsage
 }
 
 export async function callOpenRouter(req: ORChatRequest): Promise<ORChatResponse> {
@@ -85,11 +122,16 @@ export interface ORStreamDelta {
 }
 
 export interface ORStreamChunk {
+  // #190 — the final stream chunk (sent before [DONE] when
+  // stream_options.include_usage is true) carries `usage` instead of
+  // (or alongside) a delta. choices may be an empty array on the
+  // usage-only chunk.
   choices: Array<{
     index: number
     delta: ORStreamDelta
     finish_reason: string | null
   }>
+  usage?: ORUsage
 }
 
 /**
