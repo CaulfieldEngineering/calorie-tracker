@@ -20,6 +20,7 @@
 		CA1000000000000000000013 /* WidgetBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1000000000000000000005 /* WidgetBridgePlugin.swift */; };
 		CA1000000000000000000014 /* CustomViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1000000000000000000006 /* CustomViewController.swift */; };
 		CA1000000000000000000015 /* PhotoLibraryPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1000000000000000000007 /* PhotoLibraryPlugin.swift */; };
+		CA1000000000000000000016 /* HealthPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1000000000000000000008 /* HealthPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +65,7 @@
 		CA1000000000000000000005 /* WidgetBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetBridgePlugin.swift; sourceTree = "<group>"; };
 		CA1000000000000000000006 /* CustomViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomViewController.swift; sourceTree = "<group>"; };
 		CA1000000000000000000007 /* PhotoLibraryPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryPlugin.swift; sourceTree = "<group>"; };
+		CA1000000000000000000008 /* HealthPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -122,6 +124,7 @@
 				CA1000000000000000000006 /* CustomViewController.swift */,
 				CA1000000000000000000005 /* WidgetBridgePlugin.swift */,
 				CA1000000000000000000007 /* PhotoLibraryPlugin.swift */,
+				CA1000000000000000000008 /* HealthPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -248,6 +251,7 @@
 				CA1000000000000000000014 /* CustomViewController.swift in Sources */,
 				CA1000000000000000000013 /* WidgetBridgePlugin.swift in Sources */,
 				CA1000000000000000000015 /* PhotoLibraryPlugin.swift in Sources */,
+				CA1000000000000000000016 /* HealthPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
