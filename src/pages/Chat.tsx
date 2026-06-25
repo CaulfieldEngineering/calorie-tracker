@@ -2386,6 +2386,14 @@ function ChatImage({
   overlay?: string
 }) {
   const [broken, setBroken] = useState(false)
+  // Reset the broken flag whenever the URL changes. ChatImageGrid keys tiles
+  // by index, so a re-render that swaps a stale URL for a fresh server-signed
+  // one reuses this component instance — without this reset, a single
+  // transient load error (or a briefly-expired URL) would latch "unavailable"
+  // permanently even after a working URL arrives (photo-regression fix).
+  useEffect(() => {
+    setBroken(false)
+  }, [url])
   const isPlaceholder = url === '__cached_image__' || broken
   // Tile sizing — picked so a 2x2 grid stays well under ~40vh on phones.
   const sizeClass =

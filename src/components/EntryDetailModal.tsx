@@ -153,27 +153,15 @@ export function EntryDetailModal({ entry, onClose }: Props) {
                 Photos
               </h3>
               <ul className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">
-                {photos.map((p, i) => {
-                  const url = p.signedUrl ?? p.url
-                  if (!url) return null
-                  return (
-                    <li key={i}>
-                      <button
-                        type="button"
-                        onClick={() => setLightboxSrc(url)}
-                        aria-label={`Open ${p.title ?? 'photo'}`}
-                        className="block aspect-square w-full overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
-                      >
-                        <img
-                          src={url}
-                          alt={p.title ?? ''}
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
-                    </li>
-                  )
-                })}
+                {photos.map((p, i) => (
+                  <li key={i}>
+                    <EntryPhoto
+                      url={p.signedUrl ?? p.url}
+                      title={p.title}
+                      onOpen={setLightboxSrc}
+                    />
+                  </li>
+                ))}
               </ul>
             </section>
           )}
@@ -210,6 +198,56 @@ function formatLocal(iso: string): string {
     hour: 'numeric',
     minute: '2-digit',
   })
+}
+
+/**
+ * One diary-photo thumbnail with graceful degradation. A missing URL (cache
+ * stripped its expiring signedUrl) or a load error (URL expired) renders a
+ * "photo" placeholder instead of a broken-image icon; the broken flag resets
+ * when a fresh URL arrives so the next healthy fetch displays it. Mirrors the
+ * chat ChatImage behaviour (photo-regression fix — the diary modal had no
+ * fallback at all).
+ */
+function EntryPhoto({
+  url,
+  title,
+  onOpen,
+}: {
+  url: string | undefined
+  title?: string
+  onOpen: (src: string) => void
+}) {
+  const [broken, setBroken] = useState(false)
+  useEffect(() => {
+    setBroken(false)
+  }, [url])
+
+  if (!url || broken) {
+    return (
+      <div
+        className="flex aspect-square w-full items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 text-[10px] uppercase tracking-wide text-slate-500"
+        aria-label={broken ? 'Image unavailable' : 'Photo placeholder'}
+      >
+        {broken ? 'unavailable' : 'photo'}
+      </div>
+    )
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(url)}
+      aria-label={`Open ${title ?? 'photo'}`}
+      className="block aspect-square w-full overflow-hidden rounded-md ring-1 ring-slate-700 transition-opacity hover:opacity-90"
+    >
+      <img
+        src={url}
+        alt={title ?? ''}
+        loading="lazy"
+        onError={() => setBroken(true)}
+        className="h-full w-full object-cover"
+      />
+    </button>
+  )
 }
 
 function parsePhotos(raw: FoodEntry['Photos']): NocoAttachmentMeta[] {
