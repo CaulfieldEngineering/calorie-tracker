@@ -44,7 +44,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Read calories burned and body weight from Apple Health to track your daily deficit and weight trend.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Calorie Tracker does not write data to Apple Health; this permission is only requested if a future feature needs it.</string>
+	<string>Calorie Tracker writes your logged meals (calories and macros) to Apple Health so your nutrition shows up alongside your other health data.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
