@@ -1,5 +1,12 @@
 # Roadmap — Native iOS App + Apple Health Integration (devnote #119)
 
+> **Update (2026-06-24):** The Capacitor shell, widgets, and OTA sideload
+> pipeline described below are **built and shipping**. The Apple Health work is
+> now in progress on `feat/apple-health-integration` and the HealthKit plugin
+> decision changed (custom Swift plugin, not the community plugin named here) —
+> see **`docs/APPLE_HEALTH_INTEGRATION.md`** for the authoritative design. This
+> file is kept for historical context.
+
 Status: **planned, not started.** Roadmap doc only — no code yet.
 
 Filed: 2026-05-28. Rescoped 2026-05-28 (sideload-only — see "Distribution" below). Widgets added 2026-05-28 (see "iOS widgets" below). Devnote: #119 (Type=feature, Severity=medium, Status=open). Supersedes legacy devnotes #1 (iOS wrapper) and #2 (Apple Health).
