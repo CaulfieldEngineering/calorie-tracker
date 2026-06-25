@@ -380,7 +380,10 @@ const ATTACHMENT_COLUMNS: Record<string, string[]> = {
   FoodEntries: ['Photos'],
   ChatHistory: ['Attachments'],
   DevNotes: ['Attachment'],
-  Meals: [],
+  // Meals MUST rehydrate too — signed URLs expire after 2h, so a meal photo
+  // baked at save time renders broken on any later read unless re-signed here
+  // (photo-regression fix: Meals was omitted, so meal photos 403'd after 2h).
+  Meals: ['Photos'],
 }
 
 const ATTACHMENTS_BUCKET = 'attachments'
@@ -438,11 +441,19 @@ async function refreshAttachments(
       return
     }
     const signed = (await res.json()) as Array<{ path?: string; signedURL?: string; error?: string | null }>
-    for (let i = 0; i < refs.length; i++) {
-      const s = signed[i]
-      if (s?.signedURL) {
-        refs[i].att.signedUrl = `${base()}/storage/v1${s.signedURL}`
-      }
+    // Match the response to attachments BY PATH, not by array index. The
+    // batch /sign endpoint is not contractually ordered, can omit failed
+    // paths, and collapses duplicate paths — positional assignment would
+    // mis-pair signed URLs across attachments or skip some, rendering the
+    // wrong/broken image (photo-regression robustness fix).
+    const signedByPath = new Map<string, string>()
+    for (const s of signed) {
+      if (s?.path && s.signedURL) signedByPath.set(s.path, s.signedURL)
+    }
+    for (const { att } of refs) {
+      const path = typeof att.path === 'string' ? att.path : undefined
+      const signedURL = path ? signedByPath.get(path) : undefined
+      if (signedURL) att.signedUrl = `${base()}/storage/v1${signedURL}`
     }
   } catch (err) {
     console.warn('[supabase] attachment sign failed:', err instanceof Error ? err.message : err)
