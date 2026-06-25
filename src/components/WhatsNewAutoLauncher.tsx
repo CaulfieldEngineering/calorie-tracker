@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { WhatsNewModal } from './WhatsNewModal'
+import { getChangelog } from '../lib/api'
 
 /**
  * #144 — first-launch-after-update auto-popup.
@@ -16,8 +17,13 @@ import { WhatsNewModal } from './WhatsNewModal'
  *     the steady-state hot-path: every session re-open hits this
  *     branch and bails after one cheap localStorage read.
  *
- *  3. Stored SHA !== current SHA. The app just updated. Open the
- *     modal scoped to entries created AFTER the stored timestamp.
+ *  3. Stored SHA !== current SHA. The app just updated. Fetch the
+ *     changelog and open the modal ONLY if there is genuinely new
+ *     user-facing content since the stored timestamp. If there is
+ *     nothing new (or the fetch fails), silently advance the stored
+ *     {sha, ts} and stay quiet — never pop a "nothing new" popup
+ *     (that false-positive on every deploy was the whole problem:
+ *     a build-SHA change is not the same as a user-facing change).
  *     On dismiss, update the stored {sha, ts} to current.
  *
  * Skipped entirely on the /login and /auth/callback routes so a
@@ -74,10 +80,31 @@ export function WhatsNewAutoLauncher() {
       // Steady state — nothing to show.
       return
     }
-    // SHA changed since last visit — pop the modal scoped to entries
-    // newer than the last-seen timestamp.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setOpenWithSince(stored.ts)
+    // SHA changed since last visit. Don't pop on the SHA change alone —
+    // check whether the changelog actually has entries newer than the
+    // last-seen timestamp first. Only show the modal if there's real
+    // new content; otherwise advance the marker silently.
+    let cancelled = false
+    getChangelog()
+      .then((rows) => {
+        if (cancelled) return
+        const hasNew = rows.some((r) => r.createdAt > stored.ts)
+        if (hasNew) {
+          setOpenWithSince(stored.ts)
+        } else {
+          persistStored({ sha: currentSha, ts: new Date().toISOString() })
+        }
+      })
+      .catch(() => {
+        if (cancelled) return
+        // Fetch failed — never pop a possibly-empty modal. Advance the
+        // marker so a transient error doesn't leave us re-checking on
+        // every load this build.
+        persistStored({ sha: currentSha, ts: new Date().toISOString() })
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (openWithSince == null) return null
