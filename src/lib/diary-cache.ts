@@ -46,9 +46,48 @@ export function readEntryCache(): CachedEntries | null {
  */
 export const ENTRIES_CHANGED_EVENT = 'ct:entries-changed'
 
+/**
+ * Strip the expiring signedUrl/url off each cached photo, keeping `path`
+ * (the durable identity the server re-signs from). Mirrors the chat cache's
+ * stripImagesForCache. Without this, a cached row served on the throttle /
+ * timeout fallback carries a signedUrl that expired ~2h after caching, and
+ * the diary renders a broken image. Stripped rows render a clean placeholder
+ * until the next healthy server fetch re-supplies a fresh URL (photo-
+ * regression fix — the diary cache lacked the protection the chat cache has).
+ */
+function stripPhotoUrls(rows: FoodEntry[]): FoodEntry[] {
+  return rows.map((row) => {
+    const raw = row.Photos
+    let list: unknown = raw
+    if (typeof raw === 'string' && raw) {
+      try {
+        list = JSON.parse(raw)
+      } catch {
+        return row
+      }
+    }
+    if (!Array.isArray(list) || list.length === 0) return row
+    const stripped = list.map((p) => {
+      if (p && typeof p === 'object') {
+        const { signedUrl: _s, url: _u, ...rest } = p as Record<string, unknown>
+        void _s
+        void _u
+        return rest
+      }
+      return p
+    })
+    return { ...row, Photos: stripped as FoodEntry['Photos'] }
+  })
+}
+
 export function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
   try {
-    const payload: CachedEntries = { rows, cachedAt: Date.now(), from, to }
+    const payload: CachedEntries = {
+      rows: stripPhotoUrls(rows),
+      cachedAt: Date.now(),
+      from,
+      to,
+    }
     localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
   } catch {
     // ignore — quota / private mode; cache is best-effort
