@@ -9,6 +9,7 @@ import {
 } from '../lib/reminders'
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
+import { HealthPanel } from '../components/HealthPanel'
 import { DevNotesModal } from '../components/DevNotesModal'
 import { WhatsNewModal } from '../components/WhatsNewModal'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
@@ -294,6 +295,8 @@ export function SettingsPage() {
               </button>
             </div>
           </section>
+
+          <HealthPanel />
 
           {/*
             #144 — user-facing changelog. Opens the same WhatsNewModal

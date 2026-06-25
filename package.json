@@ -24,7 +24,6 @@
     "@capacitor/local-notifications": "^8.2.0",
     "@supabase/supabase-js": "^2.106.2",
     "@tailwindcss/vite": "^4.2.4",
-    "capacitor-health": "^8.1.2",
     "html-to-image": "^1.11.13",
     "lucide-react": "^1.14.0",
     "react": "^19.2.5",
