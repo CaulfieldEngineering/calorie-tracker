@@ -11,7 +11,7 @@ import {
   type NocoAttachmentMeta,
   type SupaAuth,
 } from './_lib/supabase.js'
-import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
+import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine, type ToolResult } from './_lib/tools.js'
 
 /**
  * #190 — TOOLS with cache_control on the last entry. Marks the end
@@ -1308,6 +1308,45 @@ function toolPhaseLabel(toolName: string, rawArgs: string): string {
  */
 const MAX_IMAGES_PER_SEND = 4
 
+/**
+ * Project a list_entries result down to the fields the MODEL needs before
+ * re-feeding it into context on later tool rounds (token-cost-audit #4).
+ *
+ * list_entries returns full FoodEntry rows — Description, Citations,
+ * Photos, and CreatedAt/UpdatedAt audit columns — that the model re-reads
+ * verbatim on every subsequent round of the same turn. A "delete all the
+ * X" flow can re-ship ~16K tokens of row JSON per round across ~7 rounds.
+ * The model only needs id / title / macros / time / meal to match rows for
+ * delete/update or to summarize the day. We drop the heavy fields but keep
+ * EVERY row (no cap) so "summarize my week" totals stay complete.
+ *
+ * Only the in-context copy the model re-reads is trimmed; the FULL result
+ * is still persisted to ChatHistory and returned to the client untouched,
+ * so the UI card and next-turn audit trail are unaffected.
+ */
+const SLIM_ENTRY_FIELDS = [
+  'Id',
+  'Title',
+  'Calories',
+  'Protein_g',
+  'Carbs_g',
+  'Fat_g',
+  'DateTime',
+  'Meal',
+] as const
+
+function slimToolResultForModel(result: ToolResult): ToolResult {
+  if (!result.ok || !Array.isArray(result.entries) || result.entries.length === 0) {
+    return result
+  }
+  const slim = result.entries.map((row) => {
+    const out: Record<string, unknown> = {}
+    for (const f of SLIM_ENTRY_FIELDS) if (f in row) out[f] = row[f]
+    return out
+  })
+  return { ...result, entries: slim }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
@@ -2116,14 +2155,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               }
             }
           }
-          const toolMsg: ORMessage = {
+          // Feed the model a slimmed copy of large list_entries results
+          // (#4) but persist/return the FULL blob for the UI + audit trail.
+          const fullContent = JSON.stringify(toolResult)
+          const slimContent = JSON.stringify(slimToolResultForModel(toolResult))
+          const modelToolMsg: ORMessage = {
             role: 'tool',
             tool_call_id: tc.id,
-            content: JSON.stringify(toolResult),
+            content: slimContent,
           }
-          conversation.push(toolMsg)
-          newMessages.push(toolMsg)
-          await persistInline(toolMsg)
+          conversation.push(modelToolMsg)
+          const persistToolMsg: ORMessage =
+            slimContent === fullContent
+              ? modelToolMsg
+              : { role: 'tool', tool_call_id: tc.id, content: fullContent }
+          newMessages.push(persistToolMsg)
+          await persistInline(persistToolMsg)
         }
       }
     } catch (err) {
