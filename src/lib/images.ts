@@ -1,11 +1,12 @@
-// Tightened from 1568 / 0.85 (devnote #67) to keep individual images
-// well under ~250 KB even before separate-upload kicks in. Vision LLMs
-// don't gain meaningful detail past ~1280px on the long edge — both
-// Anthropic and OpenAI internally downscale uploads in that range — so
-// this is loss-free from the model's POV. The compression is applied
-// in fileToAttachment, which every chat / devnote / meal image attach
-// path goes through, so the limit covers all four surfaces.
-const MAX_DIM = 1280
+// 1024px long edge (token-cost-audit). Anthropic bills image tokens as
+// ~(w*h)/750 BELOW its 1568px cap — so the old "loss-free at 1280"
+// reasoning was wrong for billing: 1280x960 ≈ 1,575 tok vs 1024x768 ≈
+// 1,008 tok, a ~25-35% per-image cut with no measurable loss of food /
+// nutrition-label legibility at this range. Applied in fileToAttachment,
+// which every chat / devnote / meal image attach path goes through, so
+// the limit covers all four surfaces. (Don't drop below ~1024 without
+// validating nutrition-label reading.)
+const MAX_DIM = 1024
 const JPEG_QUALITY = 0.8
 
 /**

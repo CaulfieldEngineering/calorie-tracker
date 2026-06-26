@@ -28,7 +28,9 @@ const TOOLS =
         ...RAW_TOOLS.slice(0, -1),
         {
           ...RAW_TOOLS[RAW_TOOLS.length - 1],
-          cache_control: { type: 'ephemeral' as const },
+          // 1h TTL — see CacheControl docs / token-cost-audit. Keeps the
+          // tools half of the static prefix warm across sporadic gaps.
+          cache_control: { type: 'ephemeral' as const, ttl: '1h' as const },
         },
       ]
     : RAW_TOOLS
@@ -811,7 +813,12 @@ async function maybeCompact(
 
   try {
     const result = await callOpenRouter({
-      model,
+      // Mechanical summarization — route to Haiku regardless of the
+      // user's chat model (token-cost-audit). ~3x cheaper in/out and the
+      // 5-8 sentence factual summary quality is indistinguishable from
+      // Sonnet's here. `model` (the user's chat model) is intentionally
+      // not used for this internal call.
+      model: 'anthropic/claude-haiku-4.5',
       messages: [
         {
           role: 'system',
@@ -1803,7 +1810,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       {
         role: 'system',
         content: [
-          { type: 'text', text: staticBlock, cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: staticBlock, cache_control: { type: 'ephemeral', ttl: '1h' } },
           ...(dynamicBlock.length > 0
             ? [{ type: 'text' as const, text: dynamicBlock }]
             : []),
