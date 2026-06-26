@@ -24,7 +24,13 @@ import {
   savePersistedChatError,
   type QueuedChatMessage,
 } from '../lib/chat-error'
-import { formatDivider, previewText, shouldShowDivider } from '../lib/chat-helpers'
+import {
+  formatDivider,
+  hasVisibleAssistantReply,
+  previewText,
+  shouldShowDivider,
+  TIMEOUT_BANNER_MESSAGE,
+} from '../lib/chat-helpers'
 import {
   fileToAttachment,
   filesToAttachments,
@@ -362,7 +368,13 @@ export function ChatPage() {
    * cycle — a state value would lag by one render. setMessages /
    * pending below drive the visible UI; this ref is pure plumbing.
    */
-  const MAX_AUTO_CONTINUE = 5
+  // Capped 5 -> 2 (token-cost-audit). Each auto-continue is a FRESH
+  // full-context handler() that re-runs the tool-round loop from round 0,
+  // so a runaway chain is the single largest cost EVENT (a real 6/14
+  // chain hit an OpenRouter 402). 2 continuations still cover ~3 min of
+  // work given MAX_TOOL_ROUNDS=8 per call; beyond that the manual
+  // Continue button takes over.
+  const MAX_AUTO_CONTINUE = 2
   const autoContinueCountRef = useRef(0)
   /**
    * Bumped whenever fireMessage finishes with partialContinuation
@@ -617,13 +629,52 @@ export function ChatPage() {
       // check") was confusing because most of the time by 120s the
       // message HAS reached the server, and "refresh" doesn't do
       // anything meaningful in this PWA.
-      setUiError(
-        "That took longer than expected. Your message went through — give it a moment, or send it again if you don't see a reply.",
-        { flow: 'chat-call', stage: 'watchdog' },
-      )
+      setUiError(TIMEOUT_BANNER_MESSAGE, { flow: 'chat-call', stage: 'watchdog' })
     }, 120_000)
     return () => clearTimeout(timer)
   }, [pending, setUiError])
+
+  /**
+   * #200 — defensive auto-dismiss for the soft-timeout banner.
+   *
+   * The watchdog's #146 suppression check (`aiAlreadyResponded`) is a
+   * ONE-SHOT snapshot taken at the instant the 120s timer fires. If a
+   * final assistant reply lands or is reconciled AFTER that instant,
+   * nothing re-evaluates and the banner gets stuck coexisting with a
+   * visible answer — exactly Joe's screenshot (#200), and the same
+   * class as #146 → #186/#187 → #188/#189. The real-world trigger is
+   * usually an iOS background→foreground cycle: timers are throttled
+   * while backgrounded, so the watchdog fires late (or the
+   * foreground `refetchHistorySilent` repopulates the reply) in a
+   * window where the snapshot was stale.
+   *
+   * This effect turns the one-shot snapshot into a CONTINUOUS
+   * invariant: re-check on every `messages` change and, the moment a
+   * finished assistant reply is on screen, clear the timeout banner.
+   *
+   * Deliberately scoped to the timeout banner ONLY — gated on
+   * `error === TIMEOUT_BANNER_MESSAGE`. Genuine errors (modelError,
+   * persistError, upload failures) are a different string and are
+   * never auto-cleared here. And when the watchdog fired on a turn
+   * that genuinely produced NO reply, `hasVisibleAssistantReply`
+   * stays false, so the legitimate "give it a moment" warning still
+   * shows — per the #200 constraint, we suppress only when there's
+   * clearly a successful response to coexist with.
+   */
+  useEffect(() => {
+    if (error !== TIMEOUT_BANNER_MESSAGE) return
+    if (!hasVisibleAssistantReply(messages)) return
+    console.warn(
+      '[chat] #200 — assistant reply present; dismissing stale soft-timeout banner',
+    )
+    // Intentional sync: reconcile the banner against the latest
+    // (possibly server-refetched) message list. Runs at most once per
+    // stale banner — setUiError(null) flips `error`, after which the
+    // guard above early-returns. Same pattern the drain / auto-continue
+    // effects use for this rule.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUiError(null)
+  }, [messages, error, setUiError])
 
   // Live-status polling REMOVED in #103. The chat endpoint now
   // streams phase events via SSE (see postChatStream in lib/api.ts)
@@ -1682,6 +1733,18 @@ export function ChatPage() {
     setUiError(null)
   }
 
+  /**
+   * #200 — render-time belt to the auto-dismiss effect above. The
+   * effect runs post-commit, so without this there's a one-frame
+   * window where the stale soft-timeout banner could paint on top of
+   * the freshly-rendered reply. Suppressing at render guarantees the
+   * banner and a finished assistant reply never co-exist on screen.
+   * Scoped to the timeout banner only (compared against the exact
+   * watchdog string) so real error banners are unaffected.
+   */
+  const timeoutBannerSuppressed =
+    error === TIMEOUT_BANNER_MESSAGE && hasVisibleAssistantReply(messages)
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Chat" />
@@ -1765,7 +1828,7 @@ export function ChatPage() {
               })()}
             </div>
           )}
-          {error && (
+          {error && !timeoutBannerSuppressed && (
             <div
               role="alert"
               className="rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"

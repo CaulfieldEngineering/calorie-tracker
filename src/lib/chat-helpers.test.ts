@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { previewText, shouldShowDivider, formatDivider, SAME_BUCKET_MS } from './chat-helpers'
+import {
+  previewText,
+  shouldShowDivider,
+  formatDivider,
+  SAME_BUCKET_MS,
+  TIMEOUT_BANNER_MESSAGE,
+  hasVisibleAssistantReply,
+} from './chat-helpers'
+import type { ChatMessage } from './types'
 
 /**
  * Regression coverage for the date-divider thresholds (#75) and
@@ -137,5 +145,134 @@ describe('previewText', () => {
         { type: 'image_url', image_url: { url: 'https://a' } },
       ]),
     ).toBe('hello')
+  })
+})
+
+/**
+ * Regression coverage for the false soft-timeout banner (#200).
+ *
+ * The bug: the 120s pending-watchdog set the timeout banner, then a
+ * final assistant reply landed (slow turn finishing, or an iOS
+ * background→foreground refetch repopulating it) AFTER the watchdog's
+ * one-shot suppression snapshot. Nothing re-evaluated, so the banner
+ * stayed stuck on screen NEXT TO a complete, successful reply — the
+ * exact contradiction in Joe's screenshot. Same class as #146 →
+ * #186/#187 → #188/#189.
+ *
+ * `hasVisibleAssistantReply` is the continuous invariant that fixes
+ * it: whenever a finished assistant reply is the last visible
+ * message, the timeout banner must NOT be shown.
+ */
+
+let _id = 0
+function msg(
+  role: ChatMessage['role'],
+  content: ChatMessage['content'],
+  extra: Partial<ChatMessage> = {},
+): ChatMessage {
+  return { id: `m${_id++}`, role, content, createdAt: 0, ...extra }
+}
+
+/**
+ * Mirror of the component's render gate (`error && !timeoutBannerSuppressed`):
+ * the soft-timeout banner is visible only when its error string is set
+ * AND there is no finished assistant reply on screen to contradict it.
+ */
+function bannerVisible(error: string | null, messages: ChatMessage[]): boolean {
+  if (!error) return false
+  if (error === TIMEOUT_BANNER_MESSAGE && hasVisibleAssistantReply(messages)) {
+    return false
+  }
+  return true
+}
+
+describe('hasVisibleAssistantReply', () => {
+  it('empty conversation → false', () => {
+    expect(hasVisibleAssistantReply([])).toBe(false)
+  })
+
+  it('last message is the user (reply not back yet) → false', () => {
+    const messages = [msg('assistant', 'Earlier reply'), msg('user', 'Two eggs')]
+    expect(hasVisibleAssistantReply(messages)).toBe(false)
+  })
+
+  it('last message is a finished assistant text reply → true', () => {
+    const messages = [msg('user', 'Two eggs'), msg('assistant', 'Logged — 156 kcal.')]
+    expect(hasVisibleAssistantReply(messages)).toBe(true)
+  })
+
+  it('tool ran then a final text reply landed (the screenshot scenario) → true', () => {
+    const messages = [
+      msg('user', 'Log my lunch photo'),
+      msg('assistant', '', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'create_entry', arguments: '{}' } }] }),
+      msg('tool', '{"ok":true}', { tool_call_id: 't1' }),
+      msg('assistant', 'Logged — 1,135 kcal, 53g protein.'),
+    ]
+    expect(hasVisibleAssistantReply(messages)).toBe(true)
+  })
+
+  it('skips a trailing internal tool row to reach the assistant reply → true', () => {
+    const messages = [
+      msg('user', 'Log my lunch'),
+      msg('assistant', 'Logged — 1,135 kcal.'),
+      msg('tool', '{"ok":true}', { tool_call_id: 't1' }),
+    ]
+    expect(hasVisibleAssistantReply(messages)).toBe(true)
+  })
+
+  it('stuck turn: assistant tool-call with no text, no final reply → false', () => {
+    const messages = [
+      msg('user', 'Log my lunch photo'),
+      msg('assistant', '', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'create_entry', arguments: '{}' } }] }),
+      msg('tool', '{"ok":true}', { tool_call_id: 't1' }),
+    ]
+    expect(hasVisibleAssistantReply(messages)).toBe(false)
+  })
+
+  it('assistant message with empty/whitespace content → false', () => {
+    expect(hasVisibleAssistantReply([msg('user', 'hi'), msg('assistant', '   ')])).toBe(false)
+  })
+
+  it('assistant message with non-empty content-parts array → true', () => {
+    const messages = [
+      msg('user', 'hi'),
+      msg('assistant', [{ type: 'text', text: 'Here you go' }]),
+    ]
+    expect(hasVisibleAssistantReply(messages)).toBe(true)
+  })
+})
+
+describe('soft-timeout banner suppression (#200)', () => {
+  it('THE REGRESSION: watchdog fired AND a final assistant reply arrived → banner NOT visible', () => {
+    // Simulate the soft-timeout having fired: the watchdog set its error.
+    const error = TIMEOUT_BANNER_MESSAGE
+    // ...and then the successful reply lands in the conversation.
+    const messages = [
+      msg('user', 'Log my lunch photo'),
+      msg('assistant', '', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'create_entry', arguments: '{}' } }] }),
+      msg('tool', '{"ok":true}', { tool_call_id: 't1' }),
+      msg('assistant', 'Logged — 1,135 kcal, 53g protein. Day total: ~2,510 kcal.'),
+    ]
+    expect(bannerVisible(error, messages)).toBe(false)
+  })
+
+  it('watchdog fired and the turn genuinely produced NO reply → banner STILL visible', () => {
+    // Per the #200 constraint: do not widen suppression to "never show".
+    const error = TIMEOUT_BANNER_MESSAGE
+    const messages = [msg('user', 'Log a huge multi-step thing')]
+    expect(bannerVisible(error, messages)).toBe(true)
+  })
+
+  it('a genuine error banner is never suppressed by a present reply', () => {
+    const error = 'AI failed: model 500 (your message was saved)'
+    const messages = [msg('user', 'Two eggs'), msg('assistant', 'Logged — 156 kcal.')]
+    expect(bannerVisible(error, messages)).toBe(true)
+  })
+
+  it('TIMEOUT_BANNER_MESSAGE is the exact copy the watchdog renders', () => {
+    // Guards against drift between the watchdog setUiError site and the
+    // suppression gate — they MUST share this string or the bug re-opens.
+    expect(TIMEOUT_BANNER_MESSAGE).toContain('That took longer than expected')
+    expect(TIMEOUT_BANNER_MESSAGE).toContain('Your message went through')
   })
 })
