@@ -1240,6 +1240,8 @@ export function ChatPage() {
           stage: 'modelError',
           model,
           attachmentCount: attachments.length,
+          // #203 — raw error behind a masked modelError, for triage.
+          ...(res.modelErrorDiagnostic ? { diagnostic: res.modelErrorDiagnostic } : {}),
         })
         // #141 — hard-abort any in-flight auto-continue chain on a
         // model-side failure (402 Insufficient Credits, model 5xx,
@@ -1345,10 +1347,16 @@ export function ChatPage() {
       // chain-reset block below still runs to be safe.
       const isUserStop = e instanceof Error && e.message === 'chat: stopped by user'
       if (!error && !isUserStop) {
+        // #203 — postChatStream attaches the server's raw error as a
+        // `diagnostic` sidecar on the thrown Error (e.g. behind a
+        // masked "unexpected response"). Forward it into the auto-bug
+        // report detail; it is never shown in the banner.
+        const diagnostic = (e as { diagnostic?: unknown }).diagnostic
         setUiError(e instanceof Error ? e.message : String(e), {
           flow: 'chat-call',
           stage: 'thrown',
           attachmentCount: attachments.length,
+          ...(typeof diagnostic === 'string' && diagnostic ? { diagnostic } : {}),
         })
       }
       // #141 — outer catch covers transport errors, server 5xx, and
