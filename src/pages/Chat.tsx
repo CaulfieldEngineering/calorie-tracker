@@ -368,7 +368,13 @@ export function ChatPage() {
    * cycle — a state value would lag by one render. setMessages /
    * pending below drive the visible UI; this ref is pure plumbing.
    */
-  const MAX_AUTO_CONTINUE = 5
+  // Capped 5 -> 2 (token-cost-audit). Each auto-continue is a FRESH
+  // full-context handler() that re-runs the tool-round loop from round 0,
+  // so a runaway chain is the single largest cost EVENT (a real 6/14
+  // chain hit an OpenRouter 402). 2 continuations still cover ~3 min of
+  // work given MAX_TOOL_ROUNDS=8 per call; beyond that the manual
+  // Continue button takes over.
+  const MAX_AUTO_CONTINUE = 2
   const autoContinueCountRef = useRef(0)
   /**
    * Bumped whenever fireMessage finishes with partialContinuation

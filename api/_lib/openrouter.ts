@@ -10,6 +10,16 @@
  */
 export interface CacheControl {
   type: 'ephemeral'
+  /**
+   * Cache lifetime. Anthropic default is '5m'; '1h' survives the
+   * minutes-to-an-hour gaps between this single user's messages so the
+   * ~15K-token static prefix is served from cache (~0.1x) instead of
+   * re-written at full price on every cold session-opening message
+   * (token-cost-audit). On OpenRouter+Anthropic the cache WRITE is
+   * billed identically for both TTLs, so '1h' is at worst cost-neutral
+   * and strictly cheaper whenever a follow-up lands within the hour.
+   */
+  ttl?: '5m' | '1h'
 }
 
 export interface ORMessage {
