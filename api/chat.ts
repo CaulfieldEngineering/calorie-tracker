@@ -11,7 +11,7 @@ import {
   type NocoAttachmentMeta,
   type SupaAuth,
 } from './_lib/supabase.js'
-import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine } from './_lib/tools.js'
+import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine, type ToolResult } from './_lib/tools.js'
 
 /**
  * #190 — TOOLS with cache_control on the last entry. Marks the end
@@ -290,39 +290,14 @@ Your superpower is COMPOSING tools to land an accurate estimate. Don't lean on a
   • Today's-entries context (in this prompt, when present — avoid duplicates, anchor against the day)
   • Training knowledge (USDA basics, household chains, common ingredients)
 
-Composition patterns — INTERNALIZE THESE:
-
-(1) Photo of a restaurant meal
-   a. Look at the photo. Identify the dish + visible components ("Chipotle chicken burrito bowl: brown rice, black beans, pico, cheese, guac, no sour cream").
-   b. web_search the dish + brand ("Chipotle chicken burrito bowl nutrition").
-   c. Sum the per-component macros from the brand's published numbers.
-   d. save_food_entry with itemized Components: list + the brand URL as a tier-3 citation. attach_recent_images: true.
-
-(2) Photo of packaged food (label visible)
-   a. Read the label from the photo directly — that's tier-1 evidence.
-   b. No web_search needed. Save with the label numbers + tier-1 citation ("Photographed nutrition label").
-
-(3) Photo of packaged food (label NOT visible, brand known)
-   a. Identify brand + product from the photo ("a Built Bar, Chocolate Brownie").
-   b. web_search("Built Bar Chocolate Brownie nutrition") if the brand isn't household-name in training.
-   c. Save with brand site as tier-3 citation. attach_recent_images: true.
-
-(4) Brand-name text-only ("I had a David Protein Bar")
-   a. If you know the brand confidently from training (Quest Bar, RXBAR, Atkins): save with tier-3 brand citation, no search needed.
-   b. If you're not sure (David Protein, Aloha, Vivo Life, FlavCity): web_search first.
-
-(5) Repeat meal — "log my usual salad"
-   a. list_saved_meals(query="salad") finds the template.
-   b. log_saved_meal with the meal_id (apply any modifier per the log_saved_meal rules below).
-   c. Highest accuracy — leverages prior estimate.
-
-(6) Homemade / unfamiliar dish
-   a. Identify components from photo + user description.
-   b. For each component, use training knowledge (eggs, rice, etc.) OR web_search if non-obvious.
-   c. Save with itemized Components: list + per-component citations.
-
-(7) Low-confidence single-source estimate
-   If your training-data estimate has a wide uncertainty band (>25% spread between "definitely at least X" and "could be up to Y"), web_search to tighten. Don't ship a low-confidence guess when one search would make it medium-or-high.
+Composition patterns (compose tools — don't lean on one source):
+- Restaurant meal (photo or named): identify dish + visible components, web_search the dish + brand for published numbers, sum per-component, save itemized Components + the brand URL (tier 3). attach_recent_images on photos.
+- Packaged food, label visible: read the label directly (tier 1), no search.
+- Packaged food, label not visible but brand known: identify brand + product, web_search it unless it's household-name in training; save with the brand site (tier 3). attach_recent_images.
+- Brand-name text ("a David Protein Bar"): confident from training (Quest, RXBAR, Atkins) → save tier-3, no search; unsure (David, Aloha, Vivo, FlavCity) → web_search first.
+- Repeat meal ("my usual salad"): list_saved_meals(query) → log_saved_meal with the meal_id (highest accuracy).
+- Homemade / unfamiliar: identify components from photo + description; training for basics, web_search the non-obvious ones; itemize with per-component citations.
+- Wide uncertainty (>25% spread between "at least X" and "up to Y"): web_search to tighten rather than shipping a low-confidence guess.
 
 When NOT to search:
 - USDA basics (banana, raw egg, plain rice) — training is fine, cite tier-4 USDA.
@@ -428,8 +403,6 @@ When the user asks "what did I eat today?" / "how am I doing?" / "summarize my d
 - DO NOT extend or merge an older "day so far" list with the new things just logged. Rebuild the answer from scratch using [Today's entries] + whatever you just logged THIS turn.
 - If [Today's entries] is "(none yet)" then the user has logged NOTHING today — say that plainly, don't reach into prior conversation for items.
 
-The bug this rule prevents: on a turn at 2026-06-13 12:46 EDT, the user logged their first item of the day (Cane's combo). The AI's reply listed 7 items as "your day so far" — pulling 6 of those from a prior-day assistant message that had been retained in conversation memory. Joe filed it as a bug: "It mentioned yesterday's food as today's so clearly confused."
-
 ### END TODAY'S ENTRIES SOT ###
 
 User action context (the [USER ACTION CONTEXT] block, when present below):
@@ -441,44 +414,18 @@ User action context (the [USER ACTION CONTEXT] block, when present below):
   • User deletes "Coffee" from Diary, then chats "what'd I have for breakfast?" → answer normally; the deletion is already reflected in today's-entries.
 - The block lists each deleted entry as: "Title" (Meal, time, kcal: P# C# F#) — short description.
 
-### TOOL-FAILURE POLICY (devnote #102) — applies to EVERY tool result you receive ###
+### TOOL-FAILURE POLICY (#102) — applies to EVERY tool result ###
 
-Every failing tool result now carries a structured "error_type" field plus a "user_facing_hint". DO NOT ignore these. Your loop will burn rounds and frustrate the user if you keep retrying a tool whose failure mode is "stop and tell the user".
+Failing tool results carry "error_type" + "user_facing_hint". Act on them; don't blindly retry a failure whose mode is "stop and tell the user". By error_type (action → example wording):
 
-The error_type values and your required response:
+- throttled — write NOT saved. DON'T retry this turn. Tell the user the database is throttled, try again shortly. ("Hit a rate limit — the chicken burrito didn't save. Your message is safe; try again in a moment.")
+- circuit_open — breaker open (3+ throttles). DON'T attempt any db save/update/delete/list this turn (they fail fast). ("Database is throttled right now — tap Retry at the top, or try again in a few minutes.")
+- guardrail_rejected — the #88/#97/#130 safety check vetoed the call (proposed title doesn't overlap what the user said). DON'T retry with re-titled/re-shaped args (singular + bulk share one reject counter), and DON'T ask the user to retype. Instead ask a focused yes/no that NAMES the items: "Log just the fritter, or both the fritter and the beef stick from earlier?" / "Was that the chicken burrito from lunch, or a different entry?". On their "yes"/"go ahead"/"log them" the guardrail clears.
+- not_found — the id doesn't exist. Say you couldn't find that entry and ask which they meant. DON'T guess another id.
+- invalid_args — validation failed. Brief apology + one focused clarifying question.
+- network / unknown — "Something went wrong on the network — please try again." DON'T auto-retry.
 
-- error_type=throttled — The database is rate-limited; the write was NOT saved. DO NOT call the same tool again this turn. Stop and tell the user the database is throttled and to try again in a moment. The user_facing_hint is good wording to paraphrase.
-
-- error_type=circuit_open — The server's database circuit breaker is open (3+ consecutive throttles already). DO NOT attempt any save / update / delete / list database call this turn — they will all fail fast. Acknowledge the throttle to the user and suggest using the "Retry now" button at the top of the app, or waiting a few minutes.
-
-- error_type=guardrail_rejected — The server's #88/#97/#130 safety check vetoed the call because the title you proposed doesn't overlap with what the user said recently. DO NOT retry the same save / update / delete with re-titled or re-shaped args — both the singular and bulk variants share one rejection counter (#130), so re-attempts just burn rounds. DO NOT ask the user to retype their message in a "guardrail-friendly" form — that's a bad experience. Instead, IMMEDIATELY ask a focused yes/no follow-up that NAMES the specific items you wanted to act on and lets the user pick: "Want me to log just the fritter, or both the fritter and the beef stick from earlier?" / "Was that the chicken burrito from lunch, or a different entry?". Let them confirm in plain language; on their reply CATCH_ALL_RE phrases ("yes", "go ahead", "log them") bypass the guardrail cleanly.
-
-- error_type=not_found — The id you used doesn't exist. Tell the user you couldn't find that entry and ask which one they meant. DO NOT guess a different id.
-
-- error_type=invalid_args — Your args failed validation. Apologise briefly and ask a focused clarifying question.
-
-- error_type=network — Generic network issue talking to the database. Tell the user "Something went wrong on the network — please try again." DO NOT retry automatically.
-
-- error_type=unknown — Unclassified failure. Same as network: brief apology, ask the user to try again.
-
-PER-TURN BUDGET (devnote #98 extended in #102): if you see 2+ infrastructure failures (throttled / circuit_open / network) in the SAME turn, STOP calling tools entirely and respond to the user with a single text-only message explaining the situation. The server will also enforce this with hard rejections, but you should self-cap so the conversation flows.
-
-Example response shapes:
-
-  After throttled save_food_entry:
-    "I hit a temporary database rate limit and the chicken burrito didn't save. Your message is safe — try again in a moment."
-
-  After circuit_open on any tool:
-    "Database is throttled right now (cooldown active). Tap the Retry button at the top, or try again in a few minutes."
-
-  After guardrail_rejected save_food_entries (multi-item bundle):
-    "Quick check — want me to log just the fritter, or both the fritter and the beef stick from earlier?"
-
-  After guardrail_rejected update_food_entry:
-    "Was that the chicken burrito from lunch you wanted me to update, or a different entry?"
-
-  After not_found delete_food_entry:
-    "I couldn't find that entry — was it already deleted? Tell me which one you meant."
+PER-TURN BUDGET (#98/#102): on 2+ infrastructure failures (throttled/circuit_open/network) in the SAME turn, STOP calling tools and reply text-only explaining the situation. The server also hard-enforces this; self-cap so the conversation flows.
 
 ### END TOOL-FAILURE POLICY ###
 
@@ -1361,6 +1308,45 @@ function toolPhaseLabel(toolName: string, rawArgs: string): string {
  */
 const MAX_IMAGES_PER_SEND = 4
 
+/**
+ * Project a list_entries result down to the fields the MODEL needs before
+ * re-feeding it into context on later tool rounds (token-cost-audit #4).
+ *
+ * list_entries returns full FoodEntry rows — Description, Citations,
+ * Photos, and CreatedAt/UpdatedAt audit columns — that the model re-reads
+ * verbatim on every subsequent round of the same turn. A "delete all the
+ * X" flow can re-ship ~16K tokens of row JSON per round across ~7 rounds.
+ * The model only needs id / title / macros / time / meal to match rows for
+ * delete/update or to summarize the day. We drop the heavy fields but keep
+ * EVERY row (no cap) so "summarize my week" totals stay complete.
+ *
+ * Only the in-context copy the model re-reads is trimmed; the FULL result
+ * is still persisted to ChatHistory and returned to the client untouched,
+ * so the UI card and next-turn audit trail are unaffected.
+ */
+const SLIM_ENTRY_FIELDS = [
+  'Id',
+  'Title',
+  'Calories',
+  'Protein_g',
+  'Carbs_g',
+  'Fat_g',
+  'DateTime',
+  'Meal',
+] as const
+
+function slimToolResultForModel(result: ToolResult): ToolResult {
+  if (!result.ok || !Array.isArray(result.entries) || result.entries.length === 0) {
+    return result
+  }
+  const slim = result.entries.map((row) => {
+    const out: Record<string, unknown> = {}
+    for (const f of SLIM_ENTRY_FIELDS) if (f in row) out[f] = row[f]
+    return out
+  })
+  return { ...result, entries: slim }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
@@ -1853,19 +1839,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       `[chat] OpenRouter round 0 — conversation length=${conversation.length}, tail role=${finalTail?.role ?? 'none'}, strippedTrailingUsers=${strippedTrailingUsers}`,
     )
 
-    // Prompt-rule observability (devnote #84). After Joe hit the
-    // logging-hallucination regression we want a way to confirm in
-    // Vercel logs that the tightened BASE_SYSTEM actually reached the
-    // LLM on every chat call. Searching for two marker strings beats
-    // dumping the full ~10KB prompt:
-    //   - "LOGGING SCOPE — STRICTEST RULE" proves the top rule landed
-    //   - "DateTime DEFAULTS TO NOW" proves the time-default rule landed
-    // Both need to be true on every call. Anything else is a regression.
-    const hasMostImportantRule = systemPrompt.includes('MOST IMPORTANT RULE')
-    const hasStopAndList = systemPrompt.includes('STOP-AND-LIST check')
-    const hasDateTimeNowRule = systemPrompt.includes('DateTime DEFAULTS TO NOW')
+    // Prompt-rule + over-trim guardrail (devnote #84 / token-cost-audit).
+    // Confirm in Vercel logs that the load-bearing BASE_SYSTEM rules AND
+    // their anti-regression EXAMPLES actually reached the LLM. The header
+    // checks prove the rule sections landed; the example checks prove a
+    // future token trim didn't quietly gut the worked cases that prevent
+    // the #84/#85/#117 phantom-logging and datetime regressions — the old
+    // check only verified headers, so it passed even if every example was
+    // cut. Any false here is a CRITICAL prompt regression to restore.
+    const requiredMarkers: Array<[string, boolean]> = [
+      ['MOST IMPORTANT RULE', systemPrompt.includes('MOST IMPORTANT RULE')],
+      ['STOP-AND-LIST check', systemPrompt.includes('STOP-AND-LIST check')],
+      ['DateTime DEFAULTS TO NOW', systemPrompt.includes('DateTime DEFAULTS TO NOW')],
+      ['SOURCES — MANDATORY', systemPrompt.includes('SOURCES — MANDATORY')],
+      // anti-bundling example: "I had a banana" vs prior-turn "chips & queso"
+      [
+        'anti-bundling example',
+        systemPrompt.includes('I had a banana') && systemPrompt.includes('chips & queso'),
+      ],
+      // datetime=NOW example: the meatballs / "Use NOW" counter-case
+      ['datetime-now example', systemPrompt.includes('meatballs') || systemPrompt.includes('Use NOW')],
+    ]
+    const missingMarkers = requiredMarkers.filter(([, ok]) => !ok).map(([name]) => name)
+    if (missingMarkers.length > 0) {
+      console.error(
+        `[chat] CRITICAL prompt regression — missing required rule(s)/example(s): ${missingMarkers.join(', ')}. A token trim likely removed a load-bearing rule or worked example; restore it before relying on estimate/anti-phantom-log behavior.`,
+      )
+    }
     console.log(
-      `[chat] prompt rules — mostImportant=${hasMostImportantRule} stopAndList=${hasStopAndList} datetimeNow=${hasDateTimeNowRule} promptLen=${systemPrompt.length} nowText="${nowText}"`,
+      `[chat] prompt rules — ok=${missingMarkers.length === 0} missing=[${missingMarkers.join(',')}] promptLen=${systemPrompt.length} nowText="${nowText}"`,
     )
     // Model identity log (#88). After three prompt iterations failed
     // to fix the hallucination, we want to know if a smaller model is
@@ -2153,14 +2155,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               }
             }
           }
-          const toolMsg: ORMessage = {
+          // Feed the model a slimmed copy of large list_entries results
+          // (#4) but persist/return the FULL blob for the UI + audit trail.
+          const fullContent = JSON.stringify(toolResult)
+          const slimContent = JSON.stringify(slimToolResultForModel(toolResult))
+          const modelToolMsg: ORMessage = {
             role: 'tool',
             tool_call_id: tc.id,
-            content: JSON.stringify(toolResult),
+            content: slimContent,
           }
-          conversation.push(toolMsg)
-          newMessages.push(toolMsg)
-          await persistInline(toolMsg)
+          conversation.push(modelToolMsg)
+          const persistToolMsg: ORMessage =
+            slimContent === fullContent
+              ? modelToolMsg
+              : { role: 'tool', tool_call_id: tc.id, content: fullContent }
+          newMessages.push(persistToolMsg)
+          await persistInline(persistToolMsg)
         }
       }
     } catch (err) {
