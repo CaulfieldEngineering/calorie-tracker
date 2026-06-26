@@ -101,6 +101,14 @@ export interface ChatResponse {
    *  saved (server persists user input first), so the chat is preserved. */
   modelError?: string
   /**
+   * #203 — non-user-facing raw error behind a masked `modelError`
+   * ("the AI service returned an unexpected response" / the multimodal
+   * "send one photo at a time" hint). NOT shown to the user; the
+   * client forwards it into the auto-bug report's detail so triage
+   * sees what actually broke instead of the sanitized line.
+   */
+  modelErrorDiagnostic?: string
+  /**
    * Set when the server's soft-watchdog (#134) fired AND we want the
    * client to render a "Continue" affordance instead of the red error
    * banner (#127). modelError is intentionally absent in this case —
@@ -473,6 +481,10 @@ export async function postChatStream(
     let buffer = ''
     let final: ChatResponse | null = null
     let streamError: string | null = null
+    // #203 — raw error carried alongside the user-facing `error`
+    // event message. Forwarded onto the thrown Error so the chat
+    // page can attach it to the auto-bug report detail.
+    let streamDiagnostic: string | null = null
 
     const parseEventChunk = (chunk: string) => {
       // One SSE event per "\n\n"-separated chunk. Lines are
@@ -506,6 +518,8 @@ export async function postChatStream(
       } else if (eventType === 'error') {
         const msg = (parsed as { message?: unknown }).message
         streamError = typeof msg === 'string' ? msg : 'chat stream error'
+        const diag = (parsed as { diagnostic?: unknown }).diagnostic
+        if (typeof diag === 'string' && diag) streamDiagnostic = diag
       }
     }
 
@@ -525,7 +539,15 @@ export async function postChatStream(
     // terminate with \n\n (e.g. function killed mid-emit).
     if (buffer.trim()) parseEventChunk(buffer)
 
-    if (streamError) throw new Error(`chat: ${streamError}`)
+    if (streamError) {
+      // #203 — attach the server's raw diagnostic (if any) so the
+      // chat page's catch can forward it to the auto-bug report. The
+      // thrown message stays user-facing; the diagnostic is a
+      // sidecar property, never rendered in the banner.
+      const e = new Error(`chat: ${streamError}`)
+      if (streamDiagnostic) (e as Error & { diagnostic?: string }).diagnostic = streamDiagnostic
+      throw e
+    }
     if (!final) {
       // #134 — when the server's soft watchdog doesn't fire in time
       // (network blip, Vercel runtime kill, mid-stream socket reset)

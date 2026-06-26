@@ -1225,6 +1225,8 @@ export function summarizeCompletedWork(messages: Array<{ role: string; content?:
   }
 }
 
+export const UNEXPECTED_RESPONSE_MESSAGE = 'the AI service returned an unexpected response.'
+
 export function friendlyifyModelError(raw: string): string {
   const looksLikeJsError =
     /\bis not defined\b|cannot read propert(y|ies)|is not a function\b|unexpected token|invalid json|undefined is not/i.test(
@@ -1232,9 +1234,52 @@ export function friendlyifyModelError(raw: string): string {
     )
   if (looksLikeJsError) {
     console.warn(`[chat] sanitised JS error from user-facing message: ${raw}`)
-    return 'the AI service returned an unexpected response.'
+    return UNEXPECTED_RESPONSE_MESSAGE
   }
   return raw.endsWith('.') || raw.endsWith('!') ? raw : `${raw}.`
+}
+
+/**
+ * #203 — turn a failed-turn raw error into (a) a user-facing message
+ * and (b) a non-user-facing `diagnostic` for triage.
+ *
+ * `friendlyifyModelError` deliberately masks JS-shaped throws
+ * ("X is not defined", "Cannot read properties of undefined",
+ * "Unexpected token … in JSON") down to a single generic line so we
+ * never leak internals to the user (#116). But on a multimodal turn
+ * that masking produced a dead end: Joe sent text + 3 photos, the
+ * turn threw somewhere in the pipeline, and all he saw was "the AI
+ * service returned an unexpected response" with no way forward — and
+ * the real cause was only `console.warn`'d server-side, so the
+ * auto-filed DevNote held nothing actionable either.
+ *
+ * This keeps the user message clean but:
+ *   - when the failed turn carried MORE THAN ONE image and the error
+ *     was the generic masked kind, swaps in an actionable hint to
+ *     send one photo at a time (the common, recoverable cause —
+ *     multi-image turns are heavier and likelier to trip a limit or
+ *     a provider hiccup), and
+ *   - ALWAYS returns the raw message as `diagnostic` so the caller
+ *     can ship it to the client's auto-bug reporter. The next
+ *     "unexpected response" lands in triage with the real error
+ *     attached instead of being opaque.
+ *
+ * Throttle / timeout / abort messages are handled by their own
+ * branches upstream and never reach here.
+ */
+export function describeModelFailure(
+  rawMessage: string,
+  opts: { imageCount: number },
+): { message: string; diagnostic: string } {
+  const friendly = friendlyifyModelError(rawMessage)
+  const wasMasked = friendly === UNEXPECTED_RESPONSE_MESSAGE
+  if (wasMasked && opts.imageCount > 1) {
+    return {
+      message: `I couldn't process those ${opts.imageCount} photos together. Try sending one photo at a time.`,
+      diagnostic: rawMessage,
+    }
+  }
+  return { message: friendly, diagnostic: rawMessage }
 }
 
 function toolPhaseLabel(toolName: string, rawArgs: string): string {
@@ -1457,6 +1502,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // recoverable.
   }, SOFT_TIMEOUT_MS)
 
+  // #203 — image count hoisted to handler scope so the outer catch
+  // (which now surfaces a multimodal-aware error + diagnostic) can read
+  // it. `body`/`userMsg`/`imageParts` are all try-scoped, so the catch
+  // could not otherwise see the count. Defaults to 0 → a throw before
+  // we parse the body yields the plain generic message, never the
+  // "N photos" hint.
+  let imageParts = 0
   try {
     const body = req.body as {
       message: ORMessage
@@ -1485,7 +1537,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // fallback in persistMessage still handles it, but the request is
     // subject to Vercel's ~4.5 MB body limit and may 413.
     const userMsg = body.message
-    const imageParts = Array.isArray(userMsg.content)
+    imageParts = Array.isArray(userMsg.content)
       ? userMsg.content.filter((p) => p.type === 'image_url').length
       : 0
     const dataUrlParts = Array.isArray(userMsg.content)
@@ -2276,18 +2328,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // render the Continue button. modelError is reserved for true
     // failures — leaving it set here would re-trigger the red
     // banner on top of the helpful continuation message.
-    const friendlyModelError = softTimedOut
-      ? undefined
-      : modelError
-        ? /429|throttler|too many requests/i.test(modelError)
-          ? 'Hit a rate limit — please try again in a moment.'
-          : friendlyifyModelError(modelError)
-        : modelError
+    // #203 — multimodal-aware modelError, mirroring the outer-catch
+    // path. A masked JS-shaped stream failure on a >1-image turn
+    // becomes the "send one photo at a time" hint, and we carry the
+    // raw error as modelErrorDiagnostic for the client auto-report.
+    let friendlyModelError: string | undefined
+    let modelErrorDiagnostic: string | undefined
+    if (softTimedOut || !modelError) {
+      friendlyModelError = softTimedOut ? undefined : modelError
+    } else if (/429|throttler|too many requests/i.test(modelError)) {
+      friendlyModelError = 'Hit a rate limit — please try again in a moment.'
+    } else {
+      const desc = describeModelFailure(modelError, { imageCount: imageParts })
+      friendlyModelError = desc.message
+      modelErrorDiagnostic = desc.diagnostic
+    }
 
     emit('final', {
       newMessages,
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
+      ...(modelErrorDiagnostic ? { modelErrorDiagnostic } : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
       // #127 — flag the trailing assistant bubble for the Continue
       // button. completedToolCount lets the client decide whether
@@ -2316,18 +2377,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // they can act on. The retry/cancel UX is the same as any
     // other soft model error.
     let message: string
+    // #203 — when we mask a JS-shaped throw, carry the raw error as a
+    // non-user-facing diagnostic so the client's auto-bug report
+    // (DevNote) captures what actually broke instead of just the
+    // generic line. Stays undefined for the clean throttle/timeout
+    // branches, which are already actionable.
+    let diagnostic: string | undefined
     if (softTimedOut || /aborted|timeout/i.test(rawMessage)) {
       message =
         'That turn took too long and was cut short. Your message is saved — try again, or break it into smaller asks (e.g. one photo at a time).'
     } else if (/429|throttler|too many requests/i.test(rawMessage)) {
       message = 'Hit a rate limit — please try again in a moment.'
     } else {
-      message = friendlyifyModelError(rawMessage)
+      // #203 — multimodal-aware: a generic masked failure on a turn
+      // that carried >1 image becomes "send one photo at a time".
+      const desc = describeModelFailure(rawMessage, { imageCount: imageParts })
+      message = desc.message
+      diagnostic = desc.diagnostic
     }
     // #134 — if we already emitted a final earlier (which happens
     // when the watchdog fires before the catch), don't downgrade
     // to an error event. Just close the stream cleanly.
-    if (!finalEmitted) emit('error', { message })
+    if (!finalEmitted) emit('error', { message, ...(diagnostic ? { diagnostic } : {}) })
     endStream()
   } finally {
     // Always clear the watchdog and release the AbortController so
