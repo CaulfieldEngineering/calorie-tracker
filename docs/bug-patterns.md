@@ -116,6 +116,22 @@ Eight PRs across 5 weeks. The system now has: a 55 s server soft watchdog, a 65 
 
 The root issue is that **success arrival and watchdog timeout are racing in the same component lifecycle, and neither is the canonical source of truth**. The fix is to make the *server's stream terminator* the only source of "this turn is done" and remove every client-side watchdog except a hard kill at 180 s for the truly hung case. As long as both sides try to detect doneness, there will be a #146-class bug roughly every 2 weeks.
 
+> **Update 2026-06-25 — #200 is the predicted next instance.** The banner
+> resurfaced (DevNote #200): a fully successful reply rendered with the
+> soft-timeout banner stuck right below it. Root cause was exactly as called
+> out above — the #146 suppression check is a *one-shot snapshot* at the 120s
+> fire instant, so a reply that lands/reconciles after that instant (iOS
+> background→foreground refetch, or a slow turn finishing) leaves the banner
+> coexisting with the answer. Shipped a scoped client fix on
+> `fix/false-timeout-banner-200`: a continuous invariant
+> (`hasVisibleAssistantReply` in `chat-helpers.ts`) that makes the
+> soft-timeout banner unable to coexist with a finished assistant reply
+> (auto-dismiss effect + render guard), keyed off the shared
+> `TIMEOUT_BANNER_MESSAGE` constant, with a unit regression test. This is the
+> tactical fix; the strategic fix (collapse to the server stream terminator
+> as the single source of truth) is still §(4) item 3 and still recommended.
+> See `docs/bug-200-false-timeout-banner.md`.
+
 ### B. Auto-bug-reporter noise (10 rows in window, growing weekly)
 
 55 % of `auto` rows are pair-duplicates of the same event. The errorReporter dedupe keys are scoped by *event-source prefix* (`auto|...` vs `rejection|...` vs `uncaught|...`), so a single chat-stream timeout that surfaces via *both* `setError` (custom catch) AND `unhandledrejection` (the promise the fetch is awaited inside) fires two reports with identical stems and identical timestamps.

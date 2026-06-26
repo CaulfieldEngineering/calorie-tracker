@@ -27,6 +27,59 @@ export function previewText(content: ChatMessage['content']): string {
 }
 
 /**
+ * The exact copy shown by the client's 120s pending-watchdog when a
+ * turn outruns its budget (#100 → #146 → #200). Hoisted to a shared
+ * constant so the watchdog (which SETS it) and the suppression logic
+ * (which decides when it must NOT be visible) reference the SAME
+ * string — the #200 fix keys the timeout-banner-specific suppression
+ * off message identity, so a drift between the two sites would
+ * silently re-open the bug.
+ */
+export const TIMEOUT_BANNER_MESSAGE =
+  "That took longer than expected. Your message went through — give it a moment, or send it again if you don't see a reply."
+
+/**
+ * Mirror of ChatItem's `hasContent` render gate: does this message
+ * carry something a user would actually see in a bubble? A trimmed
+ * non-empty string, or a non-empty content-parts array (text/image).
+ * null / empty-string / empty-array → false.
+ */
+function messageHasVisibleContent(content: ChatMessage['content']): boolean {
+  if (typeof content === 'string') return content.trim().length > 0
+  return Array.isArray(content) && content.length > 0
+}
+
+/**
+ * Is the most recent *user-visible* message a finished assistant
+ * reply? (#200)
+ *
+ * "User-visible" skips trailing `tool` rows — those are internal
+ * result payloads the renderer never shows directly (EventCards read
+ * them out of band), so they're never the message the user perceives
+ * as "the last thing on screen". The first non-tool message from the
+ * end decides: it counts as a reply only when it's an assistant
+ * message with visible content.
+ *
+ * This is the canonical "there IS clearly a successful response on
+ * screen" signal. The optimistic user bubble that fireMessage adds at
+ * send time guarantees that, immediately after a send, the last
+ * non-tool message is the *user's* message — so this returns false
+ * until a genuine reply for the current turn lands. It only flips true
+ * once the assistant's text actually arrives. That makes it safe to
+ * use as a hard gate on the soft-timeout banner: a stuck/empty turn
+ * (assistant tool-call with no text, or just the user bubble) still
+ * reads as "no reply yet" and the warning is allowed to show.
+ */
+export function hasVisibleAssistantReply(messages: ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'tool') continue
+    return m.role === 'assistant' && messageHasVisibleContent(m.content)
+  }
+  return false
+}
+
+/**
  * Gap threshold for same-day chat dividers (#75). 1 hour matches
  * iMessage / Instagram DM behavior — only surface a divider when
  * there's a meaningful break.
