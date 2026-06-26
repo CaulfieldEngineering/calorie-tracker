@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
+  describeModelFailure,
   friendlyifyModelError,
   isCasualUserMessage,
   summarizeCompletedWork,
   toolCategoryForRejectionCap,
+  UNEXPECTED_RESPONSE_MESSAGE,
 } from './chat'
 
 /**
@@ -117,6 +119,50 @@ describe('friendlyifyModelError (#116)', () => {
     expect(friendlyifyModelError('Bedrock prefill 400 error.')).toBe(
       'Bedrock prefill 400 error.',
     )
+  })
+})
+
+describe('describeModelFailure (#203)', () => {
+  // Joe's screenshot: "Big lunch… Jersey Mikes…" + 3 photos failed with
+  // a masked JS error and a dead-end "unexpected response" banner. The
+  // multimodal-aware path turns that into an actionable hint and keeps
+  // the raw error for triage.
+  it('THE FIX: masked JS error on a 3-image turn → actionable "one photo at a time"', () => {
+    const out = describeModelFailure(
+      "Cannot read properties of undefined (reading 'foo')",
+      { imageCount: 3 },
+    )
+    expect(out.message).toBe(
+      "I couldn't process those 3 photos together. Try sending one photo at a time.",
+    )
+    // Raw error preserved for the auto-bug report, never shown to the user.
+    expect(out.diagnostic).toBe("Cannot read properties of undefined (reading 'foo')")
+  })
+
+  it('masked JS error on a single-image turn → generic message (no multi-image hint)', () => {
+    const out = describeModelFailure('x is not defined', { imageCount: 1 })
+    expect(out.message).toBe(UNEXPECTED_RESPONSE_MESSAGE)
+    expect(out.diagnostic).toBe('x is not defined')
+  })
+
+  it('masked JS error on a text-only turn → generic message', () => {
+    const out = describeModelFailure('Unexpected token < in JSON at position 0', {
+      imageCount: 0,
+    })
+    expect(out.message).toBe(UNEXPECTED_RESPONSE_MESSAGE)
+  })
+
+  it('a REAL model error is shown verbatim even with multiple images (not masked)', () => {
+    // Don't hide a genuine, actionable provider error behind the
+    // multimodal hint — only the masked generic kind gets swapped.
+    const out = describeModelFailure('OpenRouter 502 — provider error', { imageCount: 3 })
+    expect(out.message).toBe('OpenRouter 502 — provider error.')
+    expect(out.diagnostic).toBe('OpenRouter 502 — provider error')
+  })
+
+  it('always carries the raw diagnostic for triage', () => {
+    expect(describeModelFailure('boom', { imageCount: 2 }).diagnostic).toBe('boom')
+    expect(describeModelFailure('boom', { imageCount: 0 }).diagnostic).toBe('boom')
   })
 })
 
