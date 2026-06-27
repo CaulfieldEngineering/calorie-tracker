@@ -1926,11 +1926,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // the root cause. If `model` here is anything other than a top-tier
     // chat model (sonnet-4.6, gpt-4o, etc.), consider upgrading.
     console.log(`[chat] model=${model}`)
-    if (!hasMostImportantRule || !hasStopAndList || !hasDateTimeNowRule) {
-      console.warn(
-        `[chat] CRITICAL: BASE_SYSTEM is missing a #85 anti-hallucination rule. Phantom-log regressions likely.`,
-      )
-    }
+    // #204 — the #85 anti-hallucination rule check now lives in the
+    // requiredMarkers / missingMarkers block above. The token-cost
+    // prompt trim (909dd55) replaced the old
+    // `const hasMostImportantRule/hasStopAndList/hasDateTimeNowRule`
+    // markers with that array but left a stale reference to them here,
+    // which threw `hasMostImportantRule is not defined` on EVERY chat
+    // turn — masked by friendlyifyModelError to "the AI service
+    // returned an unexpected response" (#203/#204, a full chat outage).
+    // api/ is not covered by `tsc -b`, so the build never caught the
+    // dangling reference. Block removed; coverage preserved above.
 
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
