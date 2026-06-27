@@ -6,6 +6,7 @@ import {
   SAME_BUCKET_MS,
   TIMEOUT_BANNER_MESSAGE,
   hasVisibleAssistantReply,
+  shouldFireTimeoutWatchdog,
 } from './chat-helpers'
 import type { ChatMessage } from './types'
 
@@ -274,5 +275,79 @@ describe('soft-timeout banner suppression (#200)', () => {
     // suppression gate — they MUST share this string or the bug re-opens.
     expect(TIMEOUT_BANNER_MESSAGE).toContain('That took longer than expected')
     expect(TIMEOUT_BANNER_MESSAGE).toContain('Your message went through')
+  })
+})
+
+/**
+ * Regression coverage for the false timeout banner during ACTIVE
+ * long-running agentic work (#205/#206).
+ *
+ * Joe: "if it's performing a long, multi task agentic action, it still
+ * kicks a false positive error... but then it resumes the task and the
+ * error disappears." The watchdog must stay asleep while the assistant
+ * is visibly working (streaming tokens / firing tools), and only fire
+ * when the turn is genuinely stuck (silent ≥30s past the 120s floor,
+ * no reply on screen).
+ */
+describe('shouldFireTimeoutWatchdog (#205)', () => {
+  // A sent turn with no reply yet — only the optimistic user bubble.
+  const SENT: ChatMessage[] = [msg('user', 'do a big multi-step thing for me')]
+
+  it('THE REGRESSION: long agentic run with a tool/token every 10s for 5 min → NEVER fires', () => {
+    const start = 0
+    let firedEver = false
+    for (let now = start; now <= start + 300_000; now += 5_000) {
+      // Assistant activity (token streamed / tool fired) lands every ~10s.
+      const lastActivityAt = Math.floor(now / 10_000) * 10_000
+      if (
+        shouldFireTimeoutWatchdog({ now, pendingSince: start, lastActivityAt, messages: SENT })
+      ) {
+        firedEver = true
+        break
+      }
+    }
+    expect(firedEver).toBe(false)
+  })
+
+  it('true silence after sending → fires once ≥120s elapsed (and not before)', () => {
+    const start = 0
+    const lastActivityAt = start // assistant never streamed anything
+    // 35s of silence but only 35s elapsed → too early, no banner.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 35_000, pendingSince: start, lastActivityAt, messages: SENT }),
+    ).toBe(false)
+    // Just before the 120s floor → still no banner.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 119_000, pendingSince: start, lastActivityAt, messages: SENT }),
+    ).toBe(false)
+    // 120s elapsed AND silent the whole time → the genuine-stall warning fires.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 120_000, pendingSince: start, lastActivityAt, messages: SENT }),
+    ).toBe(true)
+  })
+
+  it('past 120s but assistant active within the last 30s → does NOT fire', () => {
+    // 200s elapsed, last token 10s ago → still clearly working.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 200_000, pendingSince: 0, lastActivityAt: 190_000, messages: SENT }),
+    ).toBe(false)
+  })
+
+  it('past 120s and silent 30s+ BUT a reply is on screen → does NOT fire (#200 invariant)', () => {
+    const withReply: ChatMessage[] = [msg('user', 'x'), msg('assistant', 'Logged — 156 kcal.')]
+    expect(
+      shouldFireTimeoutWatchdog({ now: 200_000, pendingSince: 0, lastActivityAt: 0, messages: withReply }),
+    ).toBe(false)
+  })
+
+  it('silent 30s+ exactly at the boundary fires only past both thresholds', () => {
+    // elapsed 120s, silence exactly 30s → fires.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 120_000, pendingSince: 0, lastActivityAt: 90_000, messages: SENT }),
+    ).toBe(true)
+    // elapsed 120s, silence 29.9s → assistant counts as active, no fire.
+    expect(
+      shouldFireTimeoutWatchdog({ now: 120_000, pendingSince: 0, lastActivityAt: 90_100, messages: SENT }),
+    ).toBe(false)
   })
 })
