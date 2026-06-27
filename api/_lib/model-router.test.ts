@@ -1,107 +1,123 @@
 import { describe, it, expect } from 'vitest'
 import {
   selectModelTier,
-  MODEL_TIERS,
-  OPUS_CONTEXT_THRESHOLD_TOKENS,
+  TIER_MODELS,
+  MODEL_PRICES,
+  HEAVY_CONTEXT_THRESHOLD_TOKENS,
   estimateTokensFromChars,
   estimateTurnCostUsd,
+  modelForTier,
   tierForModel,
   isModelTier,
+  classifyFunction,
+  priceForModel,
 } from './model-router'
 
-describe('selectModelTier (perf/model-routing-tiered)', () => {
-  it('plain text turn → Haiku (the cheap default)', () => {
-    expect(selectModelTier({ imageCount: 0, estimatedInputTokens: 5_000 })).toBe('haiku')
+describe('selectModelTier (provider-mix)', () => {
+  it('plain text turn → tier1_chat (the cheap default)', () => {
+    expect(selectModelTier({ imageCount: 0, estimatedInputTokens: 5_000 })).toBe('tier1_chat')
   })
 
-  it('any image on the current message → Sonnet (vision)', () => {
-    expect(selectModelTier({ imageCount: 1, estimatedInputTokens: 5_000 })).toBe('sonnet')
-    expect(selectModelTier({ imageCount: 3, estimatedInputTokens: 5_000 })).toBe('sonnet')
+  it('any image on the current message → tier2_vision', () => {
+    expect(selectModelTier({ imageCount: 1, estimatedInputTokens: 5_000 })).toBe('tier2_vision')
+    expect(selectModelTier({ imageCount: 3, estimatedInputTokens: 5_000 })).toBe('tier2_vision')
   })
 
-  it('heavy context (> 50K tokens) with no image → Opus', () => {
+  it('heavy context (> 50K tokens), no image → tier3_agentic', () => {
     expect(
-      selectModelTier({ imageCount: 0, estimatedInputTokens: OPUS_CONTEXT_THRESHOLD_TOKENS + 1 }),
-    ).toBe('opus')
+      selectModelTier({ imageCount: 0, estimatedInputTokens: HEAVY_CONTEXT_THRESHOLD_TOKENS + 1 }),
+    ).toBe('tier3_agentic')
   })
 
-  it('exactly at the threshold is NOT yet Opus (strictly greater)', () => {
+  it('exactly at the threshold is NOT yet tier3 (strictly greater)', () => {
     expect(
-      selectModelTier({ imageCount: 0, estimatedInputTokens: OPUS_CONTEXT_THRESHOLD_TOKENS }),
-    ).toBe('haiku')
+      selectModelTier({ imageCount: 0, estimatedInputTokens: HEAVY_CONTEXT_THRESHOLD_TOKENS }),
+    ).toBe('tier1_chat')
   })
 
-  it('image beats heavy-context — vision takes priority over Opus', () => {
-    // A huge multimodal turn still routes to Sonnet (the vision tier),
-    // not Opus — images are the stronger signal for accuracy.
-    expect(
-      selectModelTier({ imageCount: 2, estimatedInputTokens: 200_000 }),
-    ).toBe('sonnet')
+  it('image beats heavy-context — vision wins over agentic', () => {
+    expect(selectModelTier({ imageCount: 2, estimatedInputTokens: 200_000 })).toBe('tier2_vision')
   })
 
   it('explicit override wins over every heuristic', () => {
     expect(
-      selectModelTier({ imageCount: 3, estimatedInputTokens: 200_000, overrideTier: 'haiku' }),
-    ).toBe('haiku')
-    expect(
-      selectModelTier({ imageCount: 0, estimatedInputTokens: 0, overrideTier: 'opus' }),
-    ).toBe('opus')
+      selectModelTier({ imageCount: 3, estimatedInputTokens: 200_000, overrideTier: 'tier1_chat' }),
+    ).toBe('tier1_chat')
   })
 
   it('ignores a bogus override and falls back to the heuristic', () => {
     expect(
       // @ts-expect-error — intentionally invalid tier
-      selectModelTier({ imageCount: 0, estimatedInputTokens: 0, overrideTier: 'gpt5' }),
-    ).toBe('haiku')
+      selectModelTier({ imageCount: 0, estimatedInputTokens: 0, overrideTier: 'haiku' }),
+    ).toBe('tier1_chat')
   })
 })
 
-describe('tier model IDs + pricing (verified against OpenRouter)', () => {
-  it('maps to the verified OpenRouter IDs', () => {
-    expect(MODEL_TIERS.haiku.model).toBe('anthropic/claude-haiku-4.5')
-    expect(MODEL_TIERS.sonnet.model).toBe('anthropic/claude-sonnet-4.6')
-    expect(MODEL_TIERS.opus.model).toBe('anthropic/claude-opus-4.8')
+describe('TIER_MODELS — the single editable config (provider-mixed, OpenRouter IDs verified)', () => {
+  it('maps tiers to the chosen cross-provider models', () => {
+    expect(TIER_MODELS.tier1_chat).toBe('google/gemini-2.5-flash')
+    expect(TIER_MODELS.tier2_vision).toBe('anthropic/claude-sonnet-4.6')
+    expect(TIER_MODELS.tier3_agentic).toBe('anthropic/claude-opus-4.7')
   })
 
-  it('carries the per-MTok rates used for cost tracking', () => {
-    expect(MODEL_TIERS.haiku).toMatchObject({ inputPerMTok: 1, outputPerMTok: 5 })
-    expect(MODEL_TIERS.sonnet).toMatchObject({ inputPerMTok: 3, outputPerMTok: 15 })
-    expect(MODEL_TIERS.opus).toMatchObject({ inputPerMTok: 5, outputPerMTok: 25 })
+  it('every configured tier model has a price entry (cost tracker prerequisite)', () => {
+    for (const tier of Object.keys(TIER_MODELS) as Array<keyof typeof TIER_MODELS>) {
+      expect(MODEL_PRICES[TIER_MODELS[tier]]).toBeDefined()
+    }
   })
 
-  it('tierForModel round-trips, and is null for unknown models', () => {
-    expect(tierForModel('anthropic/claude-haiku-4.5')).toBe('haiku')
-    expect(tierForModel('anthropic/claude-opus-4.8')).toBe('opus')
-    expect(tierForModel('anthropic/claude-sonnet-4.6')).toBe('sonnet')
-    expect(tierForModel('anthropic/claude-opus-4.1')).toBeNull()
+  it('modelForTier / tierForModel round-trip', () => {
+    expect(modelForTier('tier1_chat')).toBe('google/gemini-2.5-flash')
+    expect(tierForModel('google/gemini-2.5-flash')).toBe('tier1_chat')
+    expect(tierForModel('anthropic/claude-opus-4.7')).toBe('tier3_agentic')
+    expect(tierForModel('openai/gpt-4o')).toBeNull()
   })
 
   it('isModelTier guards the override input', () => {
-    expect(isModelTier('haiku')).toBe(true)
-    expect(isModelTier('opus')).toBe(true)
-    expect(isModelTier('gpt5')).toBe(false)
+    expect(isModelTier('tier1_chat')).toBe(true)
+    expect(isModelTier('tier3_agentic')).toBe(true)
+    expect(isModelTier('haiku')).toBe(false)
     expect(isModelTier(undefined)).toBe(false)
   })
 })
 
-describe('cost-tracking math matches response.usage', () => {
-  it('estimateTurnCostUsd: per-tier rate × tokens (the A/B counter)', () => {
-    // 10K input + 2K output on Haiku → 10000/1e6*$1 + 2000/1e6*$5 = $0.02
-    expect(estimateTurnCostUsd('haiku', 10_000, 2_000)).toBeCloseTo(0.02, 6)
-    // Same turn on Sonnet → 10000/1e6*$3 + 2000/1e6*$15 = $0.06
-    expect(estimateTurnCostUsd('sonnet', 10_000, 2_000)).toBeCloseTo(0.06, 6)
-    // Same turn on Opus → 10000/1e6*$5 + 2000/1e6*$25 = $0.10
-    expect(estimateTurnCostUsd('opus', 10_000, 2_000)).toBeCloseTo(0.1, 6)
+describe('cost-tracking math is keyed by MODEL (so a tier can swap providers)', () => {
+  it('prices the cheap Tier-1 default (Gemini Flash) correctly', () => {
+    // 12K in + 800 out on Gemini Flash → 12000/1e6*0.30 + 800/1e6*2.50
+    expect(estimateTurnCostUsd('google/gemini-2.5-flash', 12_000, 800)).toBeCloseTo(0.0056, 6)
   })
 
-  it('a Haiku text turn is ~3x cheaper than the same turn on Sonnet', () => {
-    const haiku = estimateTurnCostUsd('haiku', 12_000, 800)
-    const sonnet = estimateTurnCostUsd('sonnet', 12_000, 800)
-    expect(sonnet / haiku).toBeCloseTo(3, 1)
+  it('a Tier-1 Flash text turn is far cheaper than the same turn on Sonnet', () => {
+    const flash = estimateTurnCostUsd('google/gemini-2.5-flash', 12_000, 800)
+    const sonnet = estimateTurnCostUsd('anthropic/claude-sonnet-4.6', 12_000, 800)
+    expect(flash).toBeLessThan(sonnet)
+    expect(sonnet / flash).toBeGreaterThan(5) // ~7x cheaper at this shape
+  })
+
+  it('matches response.usage at the per-model rate', () => {
+    // 10K in + 2K out on Opus 4.7 → 10000/1e6*5 + 2000/1e6*25 = $0.10
+    expect(estimateTurnCostUsd('anthropic/claude-opus-4.7', 10_000, 2_000)).toBeCloseTo(0.1, 6)
+  })
+
+  it('unpriced model → $0 (logged, never throws)', () => {
+    expect(estimateTurnCostUsd('some/unknown-model', 10_000, 2_000)).toBe(0)
+    expect(priceForModel('some/unknown-model')).toEqual({ inputPerMTok: 0, outputPerMTok: 0 })
   })
 
   it('clamps negative token counts to 0', () => {
-    expect(estimateTurnCostUsd('haiku', -100, -100)).toBe(0)
+    expect(estimateTurnCostUsd('google/gemini-2.5-flash', -100, -100)).toBe(0)
+  })
+})
+
+describe('classifyFunction (cost-tracker `function` dimension)', () => {
+  it('image → photo_analysis (even if tools also fired)', () => {
+    expect(classifyFunction({ imageCount: 1, toolCallsFired: true })).toBe('photo_analysis')
+  })
+  it('no image but a tool fired → agentic', () => {
+    expect(classifyFunction({ imageCount: 0, toolCallsFired: true })).toBe('agentic')
+  })
+  it('plain text, no tools → chat', () => {
+    expect(classifyFunction({ imageCount: 0, toolCallsFired: false })).toBe('chat')
   })
 })
 
