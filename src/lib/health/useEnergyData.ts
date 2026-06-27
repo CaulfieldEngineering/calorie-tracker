@@ -51,6 +51,9 @@ function demoDays(windowDays: number): { days: DailyEnergy[]; weightSeries: Weig
   const days: DailyEnergy[] = dates.map((day, i) => ({
     day,
     consumed: 1350 + ((i * 137) % 500),
+    protein: 110 + ((i * 17) % 60),
+    carbs: 140 + ((i * 29) % 80),
+    fat: 55 + ((i * 13) % 40),
     active: 0,
     basal: 1650 + ((i * 53) % 80),
   }))
@@ -99,13 +102,19 @@ export function useEnergyData(windowDays: number): EnergyData {
     const start = shiftDateString(today, -(windowDays - 1))
     const offset = localOffsetMinutes()
 
-    // Energy In — diary, always available.
-    const consumedByDay = new Map<string, number>()
+    // Energy In + macros — diary, always available.
+    type DayMacros = { consumed: number; protein: number; carbs: number; fat: number }
+    const macrosByDay = new Map<string, DayMacros>()
     try {
       const entries = await listEntries({ from: start, to: today, offsetMinutes: offset })
       for (const e of entries) {
         const day = entryLocalDate(e.DateTime, offset)
-        consumedByDay.set(day, (consumedByDay.get(day) ?? 0) + (e.Calories ?? 0))
+        const cur = macrosByDay.get(day) ?? { consumed: 0, protein: 0, carbs: 0, fat: 0 }
+        cur.consumed += e.Calories ?? 0
+        cur.protein += e.Protein_g ?? 0
+        cur.carbs += e.Carbs_g ?? 0
+        cur.fat += e.Fat_g ?? 0
+        macrosByDay.set(day, cur)
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -135,14 +144,15 @@ export function useEnergyData(windowDays: number): EnergyData {
     }
 
     const built: DailyEnergy[] = enumerateDays(start, today).map((day) => {
-      const consumed = consumedByDay.get(day) ?? 0
+      const m = macrosByDay.get(day) ?? { consumed: 0, protein: 0, carbs: 0, fat: 0 }
       const basal = basalByDay.get(day)
       // A real energy day needs a positive basal (profile-derived); active can
       // legitimately be 0 without a wearable. Missing/zero basal = no data.
-      if (av && conn && basal != null && basal > 0) {
-        return { day, consumed, active: activeByDay.get(day) ?? 0, basal }
-      }
-      return { day, consumed, active: null, basal: null }
+      const energy =
+        av && conn && basal != null && basal > 0
+          ? { active: activeByDay.get(day) ?? 0, basal }
+          : { active: null, basal: null }
+      return { day, consumed: m.consumed, protein: m.protein, carbs: m.carbs, fat: m.fat, ...energy }
     })
 
     setDays(built)

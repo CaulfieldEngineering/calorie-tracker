@@ -140,6 +140,9 @@ export function formatGoal(goal: EnergyGoal): string {
 export interface DailyEnergy {
   day: string // YYYY-MM-DD local
   consumed: number
+  protein: number
+  carbs: number
+  fat: number
   active: number | null
   basal: number | null
 }
@@ -161,6 +164,12 @@ export interface AverageBalance {
   avgConsumed: number | null
   avgBurned: number | null
   avgNet: number | null
+  avgProtein: number | null
+  avgCarbs: number | null
+  avgFat: number | null
+  /** True if any day in the window had active energy > 0 (i.e. a wearable
+   *  contributed); false → Out is basal-only. */
+  hasActive: boolean
   targetNet: number
   goalState: EnergyBalance['goalState'] | null
   tone: BalanceTone | null
@@ -191,6 +200,10 @@ export function averageBalance(
   const avgConsumed = mean(logged.map((d) => d.consumed))
   const avgBurned = mean(withEnergy.map((d) => (d.active as number) + (d.basal as number)))
   const avgNet = mean(withBoth.map((d) => d.consumed - ((d.active as number) + (d.basal as number))))
+  const avgProtein = mean(logged.map((d) => d.protein))
+  const avgCarbs = mean(logged.map((d) => d.carbs))
+  const avgFat = mean(logged.map((d) => d.fat))
+  const hasActive = days.some((d) => (d.active ?? 0) > 0)
 
   const cls = avgNet != null ? classifyNet(avgNet, goal) : null
   const weightDeltaKg =
@@ -206,6 +219,10 @@ export function averageBalance(
     avgConsumed,
     avgBurned,
     avgNet,
+    avgProtein,
+    avgCarbs,
+    avgFat,
+    hasActive,
     targetNet: targetNet(goal),
     goalState: cls?.goalState ?? null,
     tone: cls?.tone ?? null,

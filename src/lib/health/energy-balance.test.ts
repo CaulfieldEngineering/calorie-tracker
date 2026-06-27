@@ -93,20 +93,40 @@ describe('formatGoal', () => {
   })
 })
 
+const mkDay = (over: Partial<DailyEnergy>): DailyEnergy => ({
+  day: '2026-06-20',
+  consumed: 0,
+  protein: 0,
+  carbs: 0,
+  fat: 0,
+  active: null,
+  basal: null,
+  ...over,
+})
+
 describe('dailyBalance', () => {
   it('returns null when a day has no energy data', () => {
-    expect(dailyBalance({ day: '2026-06-20', consumed: 1500, active: null, basal: null }, MAINTENANCE)).toBeNull()
+    expect(dailyBalance(mkDay({ consumed: 1500 }), MAINTENANCE)).toBeNull()
   })
   it('computes a balance when energy is present (active 0 ok)', () => {
-    const b = dailyBalance({ day: '2026-06-20', consumed: 1500, active: 0, basal: 1700 }, DEFICIT_500)
+    const b = dailyBalance(mkDay({ consumed: 1500, active: 0, basal: 1700 }), DEFICIT_500)
     expect(b?.net).toBe(-200)
   })
 })
 
 describe('averageBalance', () => {
-  const day = (consumed: number, active: number | null, basal: number | null, d = '2026-06-01'): DailyEnergy => ({
+  const day = (
+    consumed: number,
+    active: number | null,
+    basal: number | null,
+    d = '2026-06-01',
+    macros: { p?: number; c?: number; f?: number } = {},
+  ): DailyEnergy => ({
     day: d,
     consumed,
+    protein: macros.p ?? 0,
+    carbs: macros.c ?? 0,
+    fat: macros.f ?? 0,
     active,
     basal,
   })
@@ -159,6 +179,25 @@ describe('averageBalance', () => {
     expect(onTrack.tone).toBe('emerald')
     const over = averageBalance([day(2300, 0, 1650)], [], DEFICIT_500)
     expect(over.tone).toBe('rose')
+  })
+
+  it('averages macros over logged days and flags active presence', () => {
+    const days = [
+      day(1500, 0, 1650, '2026-06-01', { p: 100, c: 150, f: 50 }),
+      day(0, 0, 1650, '2026-06-02'), // unlogged → excluded from macro avg
+      day(1700, 200, 1650, '2026-06-03', { p: 140, c: 170, f: 70 }),
+    ]
+    const a = averageBalance(days, [], DEFICIT_500)
+    expect(a.avgProtein).toBe(120) // (100+140)/2
+    expect(a.avgCarbs).toBe(160)
+    expect(a.avgFat).toBe(60)
+    expect(a.hasActive).toBe(true)
+  })
+
+  it('reports basal-only (hasActive false) when no wearable contributed', () => {
+    const a = averageBalance([day(1500, 0, 1650), day(1600, 0, 1700)], [], DEFICIT_500)
+    expect(a.hasActive).toBe(false)
+    expect(a.avgProtein).toBe(0)
   })
 })
 

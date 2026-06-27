@@ -349,7 +349,13 @@ export function DiaryPage() {
     })
   }, [entries, local, offsetMinutes])
 
-  const totals = useMemo(() => sumEntries(visibleEntries), [visibleEntries])
+  /** True when the viewed window ends today — i.e. the user is looking at the
+   *  current day/week/month. The Energy Balance card (trailing HealthKit data)
+   *  only makes sense for the current window, so it's gated on this. */
+  const isCurrentWindow = useMemo(
+    () => local.to === localDate(new Date()),
+    [local],
+  )
 
   function shiftDay(delta: number) {
     setAnchor((d) => {
@@ -547,13 +553,10 @@ export function DiaryPage() {
         {range === 'day' ? (
           <DayView
             entries={visibleEntries}
-            totals={totals}
             loading={loading}
             error={error}
-            isToday={isSameLocalDay(anchor, new Date())}
+            isCurrent={isCurrentWindow}
             onRetry={() => setRefetchTick((n) => n + 1)}
-            dailyKcalTarget={settings.dailyKcal}
-            dailyProteinTarget={settings.dailyProteinG}
             offsetMinutes={offsetMinutes}
             onOpenEntry={setDetailEntry}
             onDeleteEntry={handleDelete}
@@ -565,6 +568,7 @@ export function DiaryPage() {
             entries={visibleEntries}
             loading={loading}
             error={error}
+            isCurrent={isCurrentWindow}
             onRetry={() => setRefetchTick((n) => n + 1)}
             offsetMinutes={offsetMinutes}
             range={range}
@@ -664,13 +668,10 @@ function DayNavigator({
 
 function DayView({
   entries,
-  totals,
   loading,
   error,
-  isToday,
+  isCurrent,
   onRetry,
-  dailyKcalTarget,
-  dailyProteinTarget,
   offsetMinutes,
   onOpenEntry,
   onDeleteEntry,
@@ -678,22 +679,16 @@ function DayView({
   onSwipeChange,
 }: {
   entries: FoodEntry[]
-  totals: Totals
   loading: boolean
   error: string | null
-  isToday: boolean
+  isCurrent: boolean
   onRetry: () => void
-  dailyKcalTarget: number
-  dailyProteinTarget: number
   offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
   onDeleteEntry: (e: FoodEntry) => void
   swipeOpen: { id: number; side: 'left' | 'right' } | null
   onSwipeChange: (id: number, side: 'left' | 'right' | null) => void
 }) {
-  const remaining = Math.max(0, Math.round(dailyKcalTarget - totals.calories))
-  const over = Math.max(0, Math.round(totals.calories - dailyKcalTarget))
-
   /** Group entries by Meal in canonical order. */
   const grouped = useMemo(() => {
     const buckets = new Map<MealType, FoodEntry[]>()
@@ -707,45 +702,7 @@ function DayView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 md:px-6">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
-        {/* Energy Balance — In/Out/Net dashboard. Today only: the card's
-            burned/net figures are HealthKit "today" data, so showing it on a
-            past day would mismatch the diary below it (#health Phase 3). */}
-        {isToday && <EnergyBalanceCard rangeMode="today+averages" />}
-        {/* Compact summary strip */}
-        <div className="flex items-center justify-between rounded-md border border-slate-800/60 bg-slate-900/40 px-4 py-3">
-          <div className="min-w-0">
-            <div className="text-[10px] uppercase tracking-wide text-slate-500">Eaten</div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-mono text-2xl font-semibold tabular-nums text-slate-100">
-                {Math.round(totals.calories)}
-              </span>
-              <span className="text-xs text-slate-500">/ {dailyKcalTarget} kcal</span>
-            </div>
-          </div>
-          <div className="text-right">
-            <div className="text-[10px] uppercase tracking-wide text-slate-500">
-              {over > 0 ? 'Over' : 'Left'}
-            </div>
-            <div
-              className={`font-mono text-2xl font-semibold tabular-nums ${
-                over > 0 ? 'text-rose-400' : 'text-emerald-400'
-              }`}
-            >
-              {over > 0 ? `+${over}` : remaining}
-            </div>
-          </div>
-        </div>
-
-        {/* Macro micro-strip */}
-        <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-800/60 bg-slate-900/40 px-3 py-2 text-center text-[11px]">
-          <MacroChip label="P" value={totals.protein} target={dailyProteinTarget} />
-          <MacroChip label="C" value={totals.carbs} />
-          <MacroChip label="F" value={totals.fat} />
-        </div>
-      </div>
-
-      <div className="mx-auto mt-2 flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
         {loading && entries.length === 0 && !error && <SkeletonList count={4} />}
         {error && <ErrorBanner message={error} onRetry={onRetry} />}
         {!loading && entries.length === 0 && !error && (
@@ -755,13 +712,17 @@ function DayView({
         )}
 
         {/*
-          Scroll the meal sections, not the page. Every meal in
-          MEAL_ORDER renders unconditionally (devnote #43) so the
-          structure of the day is visible even before any entries are
-          logged. Empty sections render a muted "No entries" line; non-
-          empty ones render the entry list and a real subtotal.
+          Scroll the meal sections — and the Energy Balance card — together so
+          the card scrolls away rather than pinning (#health Phase 3). Every
+          meal in MEAL_ORDER renders unconditionally (devnote #43). The card
+          shows only on the current day (its HealthKit figures are "today").
         */}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {isCurrent && (
+            <div className="pb-3">
+              <EnergyBalanceCard range="day" />
+            </div>
+          )}
           {MEAL_ORDER.map((meal) => {
             const items = grouped.get(meal) ?? []
             const sub = items.length === 0 ? ZERO_TOTALS : sumEntries(items)
@@ -894,33 +855,6 @@ function countPhotos(raw: FoodEntry['Photos']): number {
   return 0
 }
 
-function MacroChip({
-  label,
-  value,
-  target,
-}: {
-  label: string
-  value: number
-  target?: number
-}) {
-  // The unit `g` lives INSIDE each numeric span so it inherits that
-  // span's colour — devnote #45: previously the trailing g rendered
-  // in the consumed-value colour even when paired with the target
-  // (slate-600), which read as inconsistent.
-  // The "n left" remaining indicator is intentionally gone — devnote
-  // #44, Joe didn't want it on the protein chip and the carb/fat
-  // chips never carried it anyway.
-  return (
-    <div>
-      <span className="font-mono tabular-nums">
-        <span className="text-slate-200">{Math.round(value)}g</span>
-        {target ? <span className="text-slate-600">{` / ${target}g`}</span> : null}
-      </span>
-      <span className="ml-1 text-slate-600">{label}</span>
-    </div>
-  )
-}
-
 /**
  * Per-day summary view used by week + month tabs (devnote #129).
  *
@@ -937,6 +871,7 @@ function RangeView({
   entries,
   loading,
   error,
+  isCurrent,
   onRetry,
   offsetMinutes,
   range,
@@ -948,6 +883,7 @@ function RangeView({
   entries: FoodEntry[]
   loading: boolean
   error: string | null
+  isCurrent: boolean
   onRetry: () => void
   offsetMinutes: number
   range: Range
@@ -964,55 +900,14 @@ function RangeView({
   const orderedDays = useMemo(() => rollup.days.slice().reverse(), [rollup.days])
   const noEntriesYet = rollup.daysWithEntries === 0
 
-  // Deficit sign convention: positive = under target across the
-  // whole period (good if user is trying to lose). Render emerald
-  // for under, rose for over, slate when basically flat (±100 over
-  // the entire period is noise).
-  const periodDeficitTone =
-    rollup.totalDeficit > 100
-      ? 'text-emerald-400'
-      : rollup.totalDeficit < -100
-        ? 'text-rose-400'
-        : 'text-slate-300'
-  const deficitLabel = rollup.totalDeficit >= 0 ? 'deficit' : 'surplus'
-  const deficitAbs = Math.abs(Math.round(rollup.totalDeficit))
-
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
       <div className="mx-auto max-w-3xl space-y-4">
-        {/* Period summary card: total / avg / deficit / days-logged.
-            Compact 4-stat grid that fits one row on most viewports
-            and stacks 2x2 on narrow phones. */}
-        <div className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-5">
-          <div className="text-[11px] uppercase tracking-wide text-slate-500">
-            {range === 'week' ? 'Week summary' : 'Month summary'} · {rollup.daysWithEntries} of {rollup.totalDays} days logged
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <RangeStat
-              label="Total"
-              value={Math.round(rollup.totalCalories).toLocaleString()}
-              unit="kcal"
-            />
-            <RangeStat
-              label="Avg / logged day"
-              value={Math.round(rollup.avgCalories).toLocaleString()}
-              unit="kcal"
-              muted={rollup.daysWithEntries === 0}
-            />
-            <RangeStat
-              label={`Period ${deficitLabel}`}
-              value={deficitAbs.toLocaleString()}
-              unit="kcal"
-              tone={periodDeficitTone}
-            />
-            <RangeStat
-              label="Avg P / C / F"
-              value={`${Math.round(rollup.avgProtein)} · ${Math.round(rollup.avgCarbs)} · ${Math.round(rollup.avgFat)}`}
-              unit="g"
-              muted={rollup.daysWithEntries === 0}
-            />
-          </div>
-        </div>
+        {/* Energy Balance summary (replaces the old Week/Month stat card,
+            #health Phase 3). Trailing 7d/30d HealthKit data, so only on the
+            current window; a navigated-back window just shows the per-day
+            list below. */}
+        {isCurrent && <EnergyBalanceCard range={range} />}
 
         {loading && entries.length === 0 && !error && <SkeletonList count={4} />}
         {error && <ErrorBanner message={error} onRetry={onRetry} />}
@@ -1132,37 +1027,3 @@ function formatDayLabel(yyyyMmDd: string, range: Range): string {
   return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-/**
- * Period-summary stat tile used by the RangeView header card.
- * value already formatted by the caller (so locale-thousands and
- * macro joining stay close to their domain logic).
- */
-function RangeStat({
-  label,
-  value,
-  unit,
-  tone,
-  muted,
-}: {
-  label: string
-  value: string
-  unit: string
-  tone?: string
-  muted?: boolean
-}) {
-  return (
-    <div>
-      <div className="text-[10px] uppercase tracking-wide text-slate-600">{label}</div>
-      <div className="mt-1 flex items-baseline gap-1.5">
-        <span
-          className={`font-mono text-lg font-semibold tabular-nums ${
-            tone ?? (muted ? 'text-slate-500' : 'text-slate-100')
-          }`}
-        >
-          {value}
-        </span>
-        <span className="text-[10px] text-slate-600">{unit}</span>
-      </div>
-    </div>
-  )
-}

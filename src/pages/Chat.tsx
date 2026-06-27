@@ -1791,7 +1791,7 @@ export function ChatPage() {
           log auto-scrolls to the latest message). */}
       <div className="px-4 pt-3 md:px-6">
         <div className="mx-auto max-w-3xl lg:max-w-4xl">
-          <EnergyBalanceCard rangeMode="today" />
+          <EnergyBalanceCard range="day" compact />
         </div>
       </div>
 
