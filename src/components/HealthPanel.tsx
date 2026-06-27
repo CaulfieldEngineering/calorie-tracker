@@ -4,72 +4,40 @@ import {
   health,
   type HealthAuthStatus,
   type NutritionSample,
-  type WeightSample,
   type WriteMetric,
 } from '../lib/health'
+import {
+  isHealthConnected,
+  setHealthConnected,
+  getHealthLastSync,
+  setHealthLastSync,
+} from '../lib/health/connection'
 import { listEntries } from '../lib/api'
 import { localDate, parseEntryDateTime } from '../lib/time'
 
 /**
- * Apple Health panel (first testable milestone of the HealthKit integration —
- * see docs/APPLE_HEALTH_INTEGRATION.md).
+ * Apple Health — plumbing only (Phase 3).
  *
- * Exercises the whole native bridge end-to-end on-device: authorize, READ
- * (latest weight + today's active/basal energy), and WRITE (push today's
- * logged meals as nutrition samples). No server persistence yet — this proves
- * the bridge talks to HealthKit before the WeightSamples/EnergyDaily tables
- * and auto-sync land. Renders an "iOS app only" note on web/PWA.
+ * The In/Out/Net view moved to the Energy Balance dashboard card on the Diary
+ * (Joe: "Settings is not the best spot for health metrics"). This panel is just
+ * the connection controls: Connect / Connected + last-sync / Sync now /
+ * Disconnect, with per-metric grant status tucked into a Details disclosure.
+ * Renders an "iOS app only" note on web/PWA.
  */
-
-const CONNECTED_KEY = 'health.connected.v1'
-const LAST_SYNC_KEY = 'health.lastSyncAt.v1'
-
-function startOfToday(): Date {
-  const d = new Date()
-  d.setHours(0, 0, 0, 0)
-  return d
-}
 
 export function HealthPanel() {
   const [available, setAvailable] = useState<boolean | null>(null)
   const [connected, setConnected] = useState(false)
   const [writeStatus, setWriteStatus] = useState<Record<WriteMetric, HealthAuthStatus> | null>(null)
-  const [weight, setWeight] = useState<WeightSample | null>(null)
-  const [burned, setBurned] = useState<{ active: number; basal: number } | null>(null)
-  const [consumed, setConsumed] = useState<number | null>(null)
-  const [lastSync, setLastSync] = useState<number | null>(() => {
-    const raw = localStorage.getItem(LAST_SYNC_KEY)
-    return raw ? Number(raw) : null
-  })
+  const [lastSync, setLastSync] = useState<number | null>(() => getHealthLastSync())
   const [connecting, setConnecting] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [pushResult, setPushResult] = useState<string | null>(null)
+  const [syncResult, setSyncResult] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const loadData = useCallback(async () => {
-    setError(null)
-    try {
-      const since = new Date()
-      since.setDate(since.getDate() - 90)
-      const [weights, energy, entries] = await Promise.all([
-        health.readWeight(since),
-        health.readEnergy(startOfToday()),
-        listEntries({ from: localDate(), to: localDate() }),
-      ])
-      setWeight(weights.length ? weights[weights.length - 1] : null)
-      const active = energy.active.reduce((s, d) => s + d.kcal, 0)
-      const basal = energy.basal.reduce((s, d) => s + d.kcal, 0)
-      setBurned({ active, basal })
-      setConsumed(entries.reduce((s, e) => s + (e.Calories ?? 0), 0))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }, [])
-
-  // On mount: probe availability + write status; auto-load if already connected.
   useEffect(() => {
     let cancelled = false
-    ;(async () => {
+    void (async () => {
       const av = await health.isAvailable()
       if (cancelled) return
       setAvailable(av)
@@ -77,16 +45,12 @@ export function HealthPanel() {
       const ws = await health.getWriteStatus()
       if (cancelled) return
       setWriteStatus(ws)
-      const wasConnected =
-        localStorage.getItem(CONNECTED_KEY) === '1' ||
-        Object.values(ws).some((s) => s === 'granted')
-      setConnected(wasConnected)
-      if (wasConnected) void loadData()
+      setConnected(isHealthConnected() || Object.values(ws).some((s) => s === 'granted'))
     })()
     return () => {
       cancelled = true
     }
-  }, [loadData])
+  }, [])
 
   async function connect() {
     setConnecting(true)
@@ -94,10 +58,9 @@ export function HealthPanel() {
     try {
       const { granted } = await health.requestAuthorization()
       if (granted) {
-        localStorage.setItem(CONNECTED_KEY, '1')
+        setHealthConnected(true)
         setConnected(true)
         setWriteStatus(await health.getWriteStatus())
-        await loadData()
       } else {
         setError('Apple Health authorization was not granted.')
       }
@@ -108,12 +71,12 @@ export function HealthPanel() {
     }
   }
 
-  async function syncNow() {
+  const syncNow = useCallback(async () => {
     setSyncing(true)
     setError(null)
-    setPushResult(null)
+    setSyncResult(null)
     try {
-      // PUSH: today's logged meals -> Apple Health nutrition samples.
+      // Push today's logged meals → Apple Health nutrition samples.
       const entries = await listEntries({ from: localDate(), to: localDate() })
       const samples: NutritionSample[] = entries
         .filter((e) => (e.Calories ?? 0) > 0 || (e.Protein_g ?? 0) > 0)
@@ -126,39 +89,43 @@ export function HealthPanel() {
           fat: e.Fat_g ?? undefined,
         }))
       const { written } = await health.writeNutrition(samples)
-      setPushResult(
-        written > 0
-          ? `Pushed ${written} meal${written === 1 ? '' : 's'} to Apple Health.`
-          : 'No meals to push for today.',
-      )
       const now = Date.now()
-      localStorage.setItem(LAST_SYNC_KEY, String(now))
+      setHealthLastSync(now)
       setLastSync(now)
-      // PULL: refresh the displayed read data.
-      await loadData()
+      setSyncResult(
+        written > 0 ? `Pushed ${written} meal${written === 1 ? '' : 's'} to Apple Health.` : 'Up to date.',
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setSyncing(false)
     }
-  }
+  }, [])
 
-  // ── Render ──────────────────────────────────────────────────────────────
+  function disconnect() {
+    if (!confirm('Disconnect Apple Health? The app stops reading and writing your health data on this device.')) {
+      return
+    }
+    setHealthConnected(false)
+    setConnected(false)
+    setSyncResult(null)
+    // Note: stored weight/energy rows clear with the Phase 4 server sync
+    // endpoints; for now this just stops local reads/writes.
+  }
 
   if (available === false) {
     return (
       <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-        <h2 className="text-sm font-semibold tracking-tight text-slate-100">Apple Health</h2>
+        <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight text-slate-100">
+          <Activity size={15} strokeWidth={1.75} /> Apple Health
+        </h2>
         <p className="mt-1 text-xs text-slate-500">
-          Available only in the iOS app. Install from Settings → Check for iOS updates.
+          Available only in the iOS app. Your Energy Balance card needs the iOS app to read calories
+          burned and weight.
         </p>
       </section>
     )
   }
-
-  const totalBurned = burned ? Math.round(burned.active + burned.basal) : null
-  const net =
-    consumed != null && totalBurned != null ? Math.round(consumed - totalBurned) : null
 
   return (
     <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
@@ -167,23 +134,17 @@ export function HealthPanel() {
           <Activity size={15} strokeWidth={1.75} /> Apple Health
         </h2>
         {connected && (
-          <button
-            type="button"
-            onClick={() => void syncNow()}
-            disabled={syncing}
-            className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-slate-700 hover:text-slate-100 disabled:opacity-50"
-          >
-            <RefreshCw size={13} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
-            {syncing ? 'Syncing' : 'Sync now'}
-          </button>
+          <span className="rounded-full bg-emerald-950/40 px-2 py-0.5 text-[10px] uppercase tracking-wide text-emerald-400">
+            Connected
+          </span>
         )}
       </div>
 
       {!connected ? (
         <div className="mt-3">
           <p className="text-xs text-slate-500">
-            Connect to push your logged meals to Apple Health and read your weight and
-            calories burned.
+            Connect to push your logged meals to Apple Health and read your weight and calories burned
+            for the Energy Balance card.
           </p>
           <button
             type="button"
@@ -196,39 +157,53 @@ export function HealthPanel() {
         </div>
       ) : (
         <div className="mt-3 space-y-3">
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <Stat
-              label="Weight"
-              value={weight ? `${health.kgToLb(weight.kg).toFixed(1)}` : '—'}
-              unit={weight ? 'lb' : ''}
-            />
-            <Stat label="Burned" value={totalBurned != null ? `${totalBurned}` : '—'} unit="kcal" />
-            <Stat
-              label="Net today"
-              value={net != null ? `${net > 0 ? '+' : ''}${net}` : '—'}
-              unit="kcal"
-              tone={net != null ? (net > 0 ? 'rose' : 'emerald') : undefined}
-            />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-slate-500">
+              {lastSync ? `Last sync: ${formatWhen(lastSync)}` : 'Not synced yet'}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void syncNow()}
+                disabled={syncing}
+                className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 hover:border-slate-700 hover:text-slate-100 disabled:opacity-50"
+              >
+                <RefreshCw size={13} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
+                {syncing ? 'Syncing' : 'Sync now'}
+              </button>
+              <button
+                type="button"
+                onClick={disconnect}
+                className="rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-rose-900/60 hover:text-rose-300"
+              >
+                Disconnect
+              </button>
+            </div>
           </div>
-          {burned && (
-            <p className="text-center text-[11px] text-slate-600">
-              {Math.round(burned.active)} active + {Math.round(burned.basal)} basal
-              {weight ? ` · weight from ${formatDay(weight.date)}` : ''}
-            </p>
-          )}
-          {pushResult && <p className="text-xs text-emerald-400">{pushResult}</p>}
-          {lastSync && (
-            <p className="text-[11px] text-slate-600">Last sync: {formatWhen(lastSync)}</p>
-          )}
+
+          {syncResult && <p className="text-xs text-emerald-400">{syncResult}</p>}
+
           {writeStatus && (
-            <p className="text-[11px] text-slate-600">
-              Write access:{' '}
-              {Object.values(writeStatus).every((s) => s === 'granted')
-                ? 'granted'
-                : Object.entries(writeStatus)
-                    .map(([k, s]) => `${k}: ${s}`)
-                    .join(', ')}
-            </p>
+            <details className="text-[11px] text-slate-500">
+              <summary className="cursor-pointer select-none text-slate-400 hover:text-slate-200">
+                Details
+              </summary>
+              <div className="mt-2 space-y-1">
+                <p className="text-slate-500">Write access (push to Apple Health):</p>
+                <ul className="grid grid-cols-2 gap-x-4 gap-y-0.5">
+                  {Object.entries(writeStatus).map(([metric, status]) => (
+                    <li key={metric} className="flex items-center justify-between">
+                      <span className="text-slate-400">{metric}</span>
+                      <span className={statusTone(status)}>{status}</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-slate-600">
+                  iOS doesn&apos;t report read access. If weight or calories burned look missing, check
+                  iOS Settings → Privacy &amp; Security → Health → Calorie Tracker.
+                </p>
+              </div>
+            </details>
           )}
         </div>
       )}
@@ -242,32 +217,12 @@ export function HealthPanel() {
   )
 }
 
-function Stat({
-  label,
-  value,
-  unit,
-  tone,
-}: {
-  label: string
-  value: string
-  unit: string
-  tone?: 'rose' | 'emerald'
-}) {
-  const color =
-    tone === 'rose' ? 'text-rose-400' : tone === 'emerald' ? 'text-emerald-400' : 'text-slate-100'
-  return (
-    <div className="rounded-md border border-slate-800/60 bg-slate-950/60 px-2 py-2">
-      <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
-      <div className={`font-mono text-lg tabular-nums ${color}`}>{value}</div>
-      <div className="text-[10px] text-slate-600">{unit}</div>
-    </div>
-  )
-}
-
-function formatDay(iso: string): string {
-  const d = new Date(iso)
-  if (isNaN(d.getTime())) return ''
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+function statusTone(status: HealthAuthStatus): string {
+  return status === 'granted'
+    ? 'text-emerald-400'
+    : status === 'denied'
+      ? 'text-rose-400'
+      : 'text-slate-500'
 }
 
 function formatWhen(ms: number): string {
