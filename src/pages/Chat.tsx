@@ -218,6 +218,20 @@ export function ChatPage() {
    */
   const [cameraOpen, setCameraOpen] = useState(false)
   const [pending, setPending] = useState(false)
+  /**
+   * perf/model-routing-tiered — dev-only HUD. When the page is opened
+   * with `?debug=1`, show which tier/model the server autonomously
+   * routed the most recent turn to. Never shown in normal use — Joe's
+   * spec is autonomous routing with no user-facing model surface.
+   */
+  const debugHud = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('debug') === '1'
+    } catch {
+      return false
+    }
+  }, [])
+  const [lastRouted, setLastRouted] = useState<{ model: string; tier?: string } | null>(null)
 
   // Widget deep link calorietracker://camera -> open the custom camera.
   useEffect(() => {
@@ -1151,6 +1165,12 @@ export function ChatPage() {
         },
       )
 
+      // perf/model-routing-tiered — record the tier/model the server
+      // routed this turn to (dev HUD; no-op in normal use).
+      if (res.modelUsed) {
+        setLastRouted({ model: res.modelUsed, tier: res.modelTier })
+      }
+
       if (queuedDeletions.length > 0) {
         clearDeletions(queuedDeletions.map((q) => q.entryId))
       }
@@ -1238,7 +1258,9 @@ export function ChatPage() {
         setUiError(msg, {
           flow: 'chat-call',
           stage: 'modelError',
-          model,
+          // perf/model-routing-tiered — the server-routed model (the
+          // client no longer chooses); falls back to the client value.
+          model: res.modelUsed ?? model,
           attachmentCount: attachments.length,
           // #203 — raw error behind a masked modelError, for triage.
           ...(res.modelErrorDiagnostic ? { diagnostic: res.modelErrorDiagnostic } : {}),
@@ -1756,6 +1778,12 @@ export function ChatPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Chat" />
+      {debugHud && lastRouted && (
+        // perf/model-routing-tiered — dev HUD (only with ?debug=1).
+        <div className="border-b border-slate-800/60 bg-slate-900/70 px-4 py-1 text-[10px] font-mono uppercase tracking-wide text-slate-400">
+          routed: {lastRouted.tier ?? '?'} · {lastRouted.model.replace('anthropic/', '')}
+        </div>
+      )}
 
       <div
         ref={scrollRef}

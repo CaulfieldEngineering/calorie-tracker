@@ -109,6 +109,15 @@ export interface ChatResponse {
    */
   modelErrorDiagnostic?: string
   /**
+   * perf/model-routing-tiered — the OpenRouter model the server
+   * autonomously routed this turn to, and its tier. NOT user-facing
+   * (no model picker / disclaimer). Used by the dev HUD (`?debug=1`)
+   * and attached to the auto-bug diagnostic on errors so triage can
+   * see which tier was in play.
+   */
+  modelUsed?: string
+  modelTier?: 'haiku' | 'sonnet' | 'opus'
+  /**
    * Set when the server's soft-watchdog (#134) fired AND we want the
    * client to render a "Continue" affordance instead of the red error
    * banner (#127). modelError is intentionally absent in this case —
