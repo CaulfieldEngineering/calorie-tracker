@@ -711,7 +711,7 @@ function DayView({
         {/* Energy Balance — In/Out/Net dashboard. Today only: the card's
             burned/net figures are HealthKit "today" data, so showing it on a
             past day would mismatch the diary below it (#health Phase 3). */}
-        {isToday && <EnergyBalanceCard />}
+        {isToday && <EnergyBalanceCard rangeMode="today+averages" />}
         {/* Compact summary strip */}
         <div className="flex items-center justify-between rounded-md border border-slate-800/60 bg-slate-900/40 px-4 py-3">
           <div className="min-w-0">

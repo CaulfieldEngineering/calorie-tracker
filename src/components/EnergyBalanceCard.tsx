@@ -1,30 +1,41 @@
 import { useState } from 'react'
-import { Activity, RefreshCw, Scale } from 'lucide-react'
-import { useEnergyBalance } from '../lib/health/useEnergyBalance'
-import { formatGoal, statusLabel, type EnergyBalance } from '../lib/health/energy-balance'
+import { Activity, ChevronDown, RefreshCw, Scale } from 'lucide-react'
+import { useEnergyData } from '../lib/health/useEnergyData'
+import {
+  averageBalance,
+  dailyBalance,
+  formatGoal,
+  statusLabel,
+  type AverageBalance,
+  type DailyEnergy,
+  type EnergyBalance,
+  type EnergyGoal,
+} from '../lib/health/energy-balance'
 import { health, type WeightSample } from '../lib/health'
 import { setHealthConnected } from '../lib/health/connection'
 
 /**
- * Energy Balance — the dashboard centerpiece (Phase 3).
+ * Energy Balance — In (consumed) · Out (active + basal) · Net, colour-coded
+ * against the daily goal. One component, two modes:
+ *   - rangeMode="today"           → compact single-day card (Chat header)
+ *   - rangeMode="today+averages"  → Today / 7-day / 30-day columns (Diary)
  *
- * In (consumed) · Out (active + basal burned) · Net, colour-coded against the
- * user's daily goal. Energy In always renders (diary data, works on web); Out
- * and Net need HealthKit, so off-device / not-connected the card still shows In
- * and a Connect CTA instead of going blank. Basal is the load-bearing number
- * for users without a wearable — active is labelled honestly so a 0 reads as
- * "no wearable", not "you didn't move".
- *
- * Append ?energyDemo=1 to preview populated numbers on web.
+ * Energy In always renders (diary data, works on web). Out/weight need
+ * HealthKit, so off-device the card still shows In + a Connect CTA. Basal is
+ * the load-bearing number without a wearable, and active 0 is labelled
+ * honestly. Append ?energyDemo=1 to preview populated numbers on web.
  */
 
 const TONE_TEXT = { emerald: 'text-emerald-400', amber: 'text-amber-400', rose: 'text-rose-400' } as const
-const TONE_BG = { emerald: 'bg-emerald-500', amber: 'bg-amber-500', rose: 'bg-rose-500' } as const
 
-export function EnergyBalanceCard() {
-  const data = useEnergyBalance()
+type RangeMode = 'today' | 'today+averages'
+
+export function EnergyBalanceCard({ rangeMode = 'today' }: { rangeMode?: RangeMode }) {
+  const windowDays = rangeMode === 'today+averages' ? 30 : 1
+  const data = useEnergyData(windowDays)
   const [connecting, setConnecting] = useState(false)
   const [connectError, setConnectError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<7 | 30 | null>(null)
 
   async function connect() {
     setConnecting(true)
@@ -44,8 +55,18 @@ export function EnergyBalanceCard() {
     }
   }
 
-  const { balance, consumed, energy, goal, available, connected, weight, weightSeries } = data
-  const outKnown = energy != null
+  const { days, weightSeries, goal, available, connected } = data
+  const today: DailyEnergy | null = days.length ? days[days.length - 1] : null
+  const todayBal = today ? dailyBalance(today, goal) : null
+  const consumedToday = today ? today.consumed : null
+  const latestWeight = weightSeries.length ? weightSeries[weightSeries.length - 1] : null
+  const hasAnyEnergy = days.some((d) => d.active != null)
+
+  function kgWindow(n: number): number[] {
+    if (!days.length) return []
+    const startDay = days.slice(-n)[0].day
+    return weightSeries.filter((w) => w.date.slice(0, 10) >= startDay).map((w) => w.kg)
+  }
 
   return (
     <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4">
@@ -69,43 +90,40 @@ export function EnergyBalanceCard() {
         </div>
       </div>
 
-      {/* In · Out · Net */}
-      <div className="mt-3 grid grid-cols-3 gap-2">
-        <BigStat label="In" value={consumed != null ? Math.round(consumed) : null} unit="kcal" />
-        <BigStat
-          label="Out"
-          value={outKnown ? Math.round(energy!.active + energy!.basal) : null}
-          unit="kcal"
-          placeholder={outKnown ? undefined : '—'}
+      {rangeMode === 'today' ? (
+        <TodayView
+          consumed={consumedToday}
+          balance={todayBal}
+          today={today}
+          goal={goal}
+          weight={latestWeight}
         />
-        <BigStat
-          label="Net"
-          value={balance ? balance.net : null}
-          unit="kcal"
-          signed
-          tone={balance ? TONE_TEXT[balance.tone] : undefined}
-          placeholder={balance ? undefined : '—'}
-        />
-      </div>
-
-      {balance ? (
-        <>
-          <GoalBar balance={balance} />
-          <div className="mt-2 flex items-center justify-between">
-            <span className={`text-xs font-medium ${TONE_TEXT[balance.tone]}`}>
-              {statusLabel(balance, goal)}
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-slate-500">
-              {Math.round(energy!.active)} active + {Math.round(energy!.basal)} basal
-            </span>
-          </div>
-          <p className="mt-1.5 text-[11px] leading-snug text-slate-600">
-            {energy!.active === 0
-              ? 'Active energy is 0 — that needs a worn Apple Watch or similar. Basal is calculated from your Health profile.'
-              : 'Active energy needs a worn wearable; basal is calculated from your Health profile.'}
-          </p>
-        </>
       ) : (
+        <AveragesView
+          consumedToday={consumedToday}
+          todayBal={todayBal}
+          today={today}
+          weekly={averageBalance(days.slice(-7), kgWindow(7), goal)}
+          monthly={averageBalance(days, kgWindow(windowDays), goal)}
+          days={days}
+          goal={goal}
+          latestWeight={latestWeight}
+          expanded={expanded}
+          onToggle={(n) => setExpanded((cur) => (cur === n ? null : n))}
+        />
+      )}
+
+      {/* Honest active-energy caveat — shown whenever we have energy data. */}
+      {hasAnyEnergy && (
+        <p className="mt-2 text-[11px] leading-snug text-slate-600">
+          {today && today.active === 0
+            ? 'Active energy is 0 — that needs a worn Apple Watch or similar. Basal is from your Health profile.'
+            : 'Active energy needs a worn wearable; basal is calculated from your Health profile.'}
+        </p>
+      )}
+
+      {/* Connect CTA — when Out is unknown. In still shows above. */}
+      {!hasAnyEnergy && !data.loading && (
         <NotConnected available={available} connecting={connecting} onConnect={connect} />
       )}
 
@@ -119,8 +137,8 @@ export function EnergyBalanceCard() {
         </div>
       )}
 
-      {/* Weight trend row */}
-      {connected && (weight || weightSeries.length > 0) && (
+      {/* Weight (today mode shows current; averages shows it per column). */}
+      {rangeMode === 'today' && connected && (latestWeight || weightSeries.length > 0) && (
         <div className="mt-3 flex items-center justify-between border-t border-slate-800/40 pt-3">
           <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-slate-500">
             <Scale size={12} strokeWidth={1.75} /> Weight
@@ -128,7 +146,7 @@ export function EnergyBalanceCard() {
           <div className="flex items-center gap-3">
             <WeightSparkline series={weightSeries} />
             <span className="font-mono text-sm tabular-nums text-slate-200">
-              {weight ? `${health.kgToLb(weight.kg).toFixed(1)} lb` : '—'}
+              {latestWeight ? `${health.kgToLb(latestWeight.kg).toFixed(1)} lb` : '—'}
             </span>
           </div>
         </div>
@@ -137,27 +155,237 @@ export function EnergyBalanceCard() {
   )
 }
 
+// ── Today (compact) ─────────────────────────────────────────────────────────
+
+function TodayView({
+  consumed,
+  balance,
+  today,
+  goal,
+  weight,
+}: {
+  consumed: number | null
+  balance: EnergyBalance | null
+  today: DailyEnergy | null
+  goal: EnergyGoal
+  weight: WeightSample | null
+}) {
+  void weight
+  return (
+    <>
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        <BigStat label="In" value={consumed != null ? Math.round(consumed) : null} unit="kcal" />
+        <BigStat
+          label="Out"
+          value={today && today.active != null && today.basal != null ? today.active + today.basal : null}
+          unit="kcal"
+        />
+        <BigStat
+          label="Net"
+          value={balance ? balance.net : null}
+          unit="kcal"
+          signed
+          tone={balance ? TONE_TEXT[balance.tone] : undefined}
+        />
+      </div>
+      {balance && (
+        <div className="mt-2 flex items-center justify-between">
+          <span className={`text-xs font-medium ${TONE_TEXT[balance.tone]}`}>
+            {statusLabel(balance, goal)}
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-500">
+            {Math.round(balance.active)} active + {Math.round(balance.basal)} basal
+          </span>
+        </div>
+      )}
+    </>
+  )
+}
+
+// ── Today + 7d + 30d (Diary) ────────────────────────────────────────────────
+
+function AveragesView({
+  consumedToday,
+  todayBal,
+  today,
+  weekly,
+  monthly,
+  days,
+  goal,
+  latestWeight,
+  expanded,
+  onToggle,
+}: {
+  consumedToday: number | null
+  todayBal: EnergyBalance | null
+  today: DailyEnergy | null
+  weekly: AverageBalance
+  monthly: AverageBalance
+  days: DailyEnergy[]
+  goal: EnergyGoal
+  latestWeight: WeightSample | null
+  expanded: 7 | 30 | null
+  onToggle: (n: 7 | 30) => void
+}) {
+  return (
+    <div className="mt-3">
+      <div className="grid grid-cols-3 gap-2">
+        <PeriodColumn
+          title="Today"
+          inVal={consumedToday != null ? Math.round(consumedToday) : null}
+          outVal={today && today.active != null && today.basal != null ? today.active + today.basal : null}
+          netVal={todayBal ? todayBal.net : null}
+          tone={todayBal?.tone}
+          footer={latestWeight ? `${health.kgToLb(latestWeight.kg).toFixed(1)} lb` : undefined}
+        />
+        <PeriodColumn
+          title="7-day avg"
+          inVal={weekly.avgConsumed}
+          outVal={weekly.avgBurned}
+          netVal={weekly.avgNet}
+          tone={weekly.tone ?? undefined}
+          footer={avgFooter(weekly, 7)}
+          onTap={() => onToggle(7)}
+          active={expanded === 7}
+        />
+        <PeriodColumn
+          title="30-day avg"
+          inVal={monthly.avgConsumed}
+          outVal={monthly.avgBurned}
+          netVal={monthly.avgNet}
+          tone={monthly.tone ?? undefined}
+          footer={avgFooter(monthly, 30)}
+          onTap={() => onToggle(30)}
+          active={expanded === 30}
+        />
+      </div>
+
+      {expanded && (
+        <DayBreakdown days={days.slice(-expanded)} goal={goal} />
+      )}
+    </div>
+  )
+}
+
+function avgFooter(a: AverageBalance, n: number): string {
+  if (a.netDays === 0) return 'Not enough data yet'
+  const wd =
+    a.weightDeltaKg != null
+      ? `${a.weightDeltaKg > 0 ? '+' : ''}${(a.weightDeltaKg * 2.2046226218).toFixed(1)} lb`
+      : null
+  const coverage = a.netDays < n ? `${a.netDays} of ${n} days` : null
+  return [wd, coverage].filter(Boolean).join(' · ')
+}
+
+function PeriodColumn({
+  title,
+  inVal,
+  outVal,
+  netVal,
+  tone,
+  footer,
+  onTap,
+  active,
+}: {
+  title: string
+  inVal: number | null
+  outVal: number | null
+  netVal: number | null
+  tone?: keyof typeof TONE_TEXT
+  footer?: string
+  onTap?: () => void
+  active?: boolean
+}) {
+  const inner = (
+    <>
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wide text-slate-500">{title}</span>
+        {onTap && (
+          <ChevronDown
+            size={12}
+            strokeWidth={1.75}
+            className={`text-slate-600 transition-transform ${active ? 'rotate-180' : ''}`}
+          />
+        )}
+      </div>
+      <dl className="mt-1.5 space-y-0.5 font-mono text-xs tabular-nums">
+        <Row k="In" v={inVal != null ? `${inVal}` : '—'} />
+        <Row k="Out" v={outVal != null ? `${Math.round(outVal)}` : '—'} />
+        <Row
+          k="Net"
+          v={netVal != null ? `${netVal > 0 ? '+' : ''}${netVal}` : '—'}
+          tone={netVal != null && tone ? TONE_TEXT[tone] : undefined}
+        />
+      </dl>
+      {footer && <div className="mt-1 text-[9px] leading-tight text-slate-600">{footer}</div>}
+    </>
+  )
+  const cls = 'rounded-md border border-slate-800/60 bg-slate-950/50 px-2.5 py-2 text-left'
+  return onTap ? (
+    <button type="button" onClick={onTap} className={`${cls} transition-colors hover:border-slate-700`}>
+      {inner}
+    </button>
+  ) : (
+    <div className={cls}>{inner}</div>
+  )
+}
+
+function Row({ k, v, tone }: { k: string; v: string; tone?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-1">
+      <dt className="text-[10px] text-slate-500">{k}</dt>
+      <dd className={tone ?? 'text-slate-200'}>{v}</dd>
+    </div>
+  )
+}
+
+function DayBreakdown({ days, goal }: { days: DailyEnergy[]; goal: EnergyGoal }) {
+  const rows = days.slice().reverse() // newest first
+  return (
+    <ul className="mt-2 max-h-56 space-y-0.5 overflow-y-auto rounded-md border border-slate-800/40 bg-slate-950/40 p-2">
+      {rows.map((d) => {
+        const b = dailyBalance(d, goal)
+        return (
+          <li key={d.day} className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+            <span className="text-slate-500">{d.day.slice(5)}</span>
+            <span className="flex gap-3">
+              <span className="text-slate-300">{d.consumed ? Math.round(d.consumed) : '—'}</span>
+              <span className="text-slate-500">{b ? Math.round(b.burned) : '—'}</span>
+              <span className={b ? TONE_TEXT[b.tone] : 'text-slate-600'}>
+                {b ? `${b.net > 0 ? '+' : ''}${b.net}` : '—'}
+              </span>
+            </span>
+          </li>
+        )
+      })}
+      <li className="flex items-center justify-between pt-1 text-[9px] uppercase tracking-wide text-slate-600">
+        <span>date</span>
+        <span className="flex gap-3">
+          <span>in</span>
+          <span>out</span>
+          <span>net</span>
+        </span>
+      </li>
+    </ul>
+  )
+}
+
+// ── Shared bits ─────────────────────────────────────────────────────────────
+
 function BigStat({
   label,
   value,
   unit,
   signed,
   tone,
-  placeholder,
 }: {
   label: string
   value: number | null
   unit: string
   signed?: boolean
   tone?: string
-  placeholder?: string
 }) {
-  const display =
-    value == null
-      ? (placeholder ?? '—')
-      : signed
-        ? `${value > 0 ? '+' : ''}${value}`
-        : `${value}`
+  const display = value == null ? '—' : signed ? `${value > 0 ? '+' : ''}${value}` : `${value}`
   return (
     <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-2 py-2 text-center">
       <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
@@ -165,42 +393,6 @@ function BigStat({
         {display}
       </div>
       <div className="text-[10px] text-slate-600">{unit}</div>
-    </div>
-  )
-}
-
-/**
- * Horizontal scale from deep deficit (left) to surplus (right) with a tick at
- * the goal target and a dot at today's net. Clamped to ±1500 kcal.
- */
-function GoalBar({ balance }: { balance: EnergyBalance }) {
-  const MIN = -1500
-  const MAX = 1500
-  const pct = (x: number) => Math.max(0, Math.min(100, ((x - MIN) / (MAX - MIN)) * 100))
-  const netPct = pct(balance.net)
-  const targetPct = pct(balance.targetNet)
-  return (
-    <div className="mt-3">
-      <div className="relative h-2 rounded-full bg-slate-800">
-        {/* zero marker */}
-        <div className="absolute top-[-2px] bottom-[-2px] w-px bg-slate-600/70" style={{ left: `${pct(0)}%` }} />
-        {/* goal target marker */}
-        <div
-          className="absolute top-[-3px] bottom-[-3px] w-0.5 rounded bg-slate-300"
-          style={{ left: `${targetPct}%` }}
-          aria-label="goal"
-        />
-        {/* current net dot */}
-        <div
-          className={`absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-slate-950 ${TONE_BG[balance.tone]}`}
-          style={{ left: `${netPct}%` }}
-        />
-      </div>
-      <div className="mt-1 flex justify-between text-[9px] uppercase tracking-wide text-slate-600">
-        <span>deficit</span>
-        <span>goal</span>
-        <span>surplus</span>
-      </div>
     </div>
   )
 }
@@ -224,7 +416,7 @@ function NotConnected({
   return (
     <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
       <p className="text-[11px] text-slate-500">
-        Connect Apple Health to see calories burned (active + basal) and your daily net balance.
+        Connect Apple Health to see calories burned (active + basal) and your net balance.
       </p>
       <button
         type="button"
