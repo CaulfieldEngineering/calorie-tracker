@@ -69,18 +69,15 @@ export function targetNet(goal: EnergyGoal): number {
   }
 }
 
-export function evaluateEnergyBalance(input: EnergyInput, goal: EnergyGoal): EnergyBalance {
-  const active = Math.round(input.active)
-  const basal = Math.round(input.basal)
-  const consumed = Math.round(input.consumed)
-  const burned = active + basal
-  const net = consumed - burned
+/**
+ * Classify a net value against the goal into a tracking state + tone. Shared
+ * by the single-day card and the period averages so both colour identically.
+ */
+export function classifyNet(
+  net: number,
+  goal: EnergyGoal,
+): { goalState: EnergyBalance['goalState']; tone: BalanceTone } {
   const tgt = targetNet(goal)
-  const vsGoal = net - tgt
-
-  const descriptor: EnergyBalance['descriptor'] =
-    net > BALANCED_TOL ? 'surplus' : net < -BALANCED_TOL ? 'deficit' : 'balanced'
-
   let goalState: EnergyBalance['goalState']
   if (goal.type === 'maintenance') {
     // Off in EITHER direction misses maintenance.
@@ -99,9 +96,24 @@ export function evaluateEnergyBalance(input: EnergyInput, goal: EnergyGoal): Ene
           ? 'approaching'
           : 'off_track'
   }
-
   const tone: BalanceTone =
     goalState === 'on_track' ? 'emerald' : goalState === 'approaching' ? 'amber' : 'rose'
+  return { goalState, tone }
+}
+
+export function evaluateEnergyBalance(input: EnergyInput, goal: EnergyGoal): EnergyBalance {
+  const active = Math.round(input.active)
+  const basal = Math.round(input.basal)
+  const consumed = Math.round(input.consumed)
+  const burned = active + basal
+  const net = consumed - burned
+  const tgt = targetNet(goal)
+  const vsGoal = net - tgt
+
+  const descriptor: EnergyBalance['descriptor'] =
+    net > BALANCED_TOL ? 'surplus' : net < -BALANCED_TOL ? 'deficit' : 'balanced'
+
+  const { goalState, tone } = classifyNet(net, goal)
 
   return { consumed, active, basal, burned, net, targetNet: tgt, vsGoal, descriptor, goalState, tone }
 }
@@ -117,6 +129,87 @@ export function formatGoal(goal: EnergyGoal): string {
       return `${Math.abs(goal.kcal)} kcal surplus`
     case 'custom':
       return `Custom (${goal.kcal >= 0 ? '+' : ''}${goal.kcal} net)`
+  }
+}
+
+/**
+ * One day's energy. `active`/`basal` are null when HealthKit had no energy
+ * data for that day (web, not connected, or before the profile existed) — such
+ * days are excluded from averages rather than zero-padded.
+ */
+export interface DailyEnergy {
+  day: string // YYYY-MM-DD local
+  consumed: number
+  active: number | null
+  basal: number | null
+}
+
+/** Balance for a single day, or null if that day has no energy data. */
+export function dailyBalance(d: DailyEnergy, goal: EnergyGoal): EnergyBalance | null {
+  if (d.active == null || d.basal == null) return null
+  return evaluateEnergyBalance({ consumed: d.consumed, active: d.active, basal: d.basal }, goal)
+}
+
+export interface AverageBalance {
+  windowDays: number
+  /** Days with at least one food entry (consumed > 0). */
+  loggedDays: number
+  /** Days with HealthKit energy data. */
+  energyDays: number
+  /** Days with BOTH — the basis for avgNet. */
+  netDays: number
+  avgConsumed: number | null
+  avgBurned: number | null
+  avgNet: number | null
+  targetNet: number
+  goalState: EnergyBalance['goalState'] | null
+  tone: BalanceTone | null
+  /** Weight change across the window in kg (last − first), or null if <2 readings. */
+  weightDeltaKg: number | null
+}
+
+/**
+ * Average In/Out/Net over a set of days.
+ *  - avgConsumed: mean over days that were logged (consumed > 0).
+ *  - avgBurned: mean over days with energy data.
+ *  - avgNet: mean of per-day net over days that have BOTH (so a forgot-to-log
+ *    day or a sync-gap day can't skew the deficit). `netDays` reports the
+ *    sample size for an honest "based on X of N days" note.
+ */
+export function averageBalance(
+  days: DailyEnergy[],
+  weightSeriesKg: number[],
+  goal: EnergyGoal,
+): AverageBalance {
+  const logged = days.filter((d) => d.consumed > 0)
+  const withEnergy = days.filter((d) => d.active != null && d.basal != null)
+  const withBoth = days.filter((d) => d.consumed > 0 && d.active != null && d.basal != null)
+
+  const mean = (arr: number[]): number | null =>
+    arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null
+
+  const avgConsumed = mean(logged.map((d) => d.consumed))
+  const avgBurned = mean(withEnergy.map((d) => (d.active as number) + (d.basal as number)))
+  const avgNet = mean(withBoth.map((d) => d.consumed - ((d.active as number) + (d.basal as number))))
+
+  const cls = avgNet != null ? classifyNet(avgNet, goal) : null
+  const weightDeltaKg =
+    weightSeriesKg.length >= 2
+      ? Math.round((weightSeriesKg[weightSeriesKg.length - 1] - weightSeriesKg[0]) * 10) / 10
+      : null
+
+  return {
+    windowDays: days.length,
+    loggedDays: logged.length,
+    energyDays: withEnergy.length,
+    netDays: withBoth.length,
+    avgConsumed,
+    avgBurned,
+    avgNet,
+    targetNet: targetNet(goal),
+    goalState: cls?.goalState ?? null,
+    tone: cls?.tone ?? null,
+    weightDeltaKg,
   }
 }
 
