@@ -28,6 +28,7 @@ import {
   formatDivider,
   hasVisibleAssistantReply,
   previewText,
+  shouldFireTimeoutWatchdog,
   shouldShowDivider,
   TIMEOUT_BANNER_MESSAGE,
 } from '../lib/chat-helpers'
@@ -407,6 +408,15 @@ export function ChatPage() {
    */
   const chatAbortRef = useRef<AbortController | null>(null)
   /**
+   * #205 — wall-clock of the last sign of assistant life: a streamed
+   * token, a tool call/result phase event, or any SSE event from the
+   * model. The pending watchdog consults this so a long agentic action
+   * that keeps streaming/tool-calling never trips the false "took too
+   * long" banner. Updated in fireMessage's stream callbacks; seeded to
+   * the turn start by the watchdog effect.
+   */
+  const lastAssistantActivityRef = useRef(0)
+  /**
    * UI surface for the chain. When > 1 the live-status indicator
    * shows "(continuation N of 5)" so the user can tell a long
    * task is running.
@@ -576,62 +586,43 @@ export function ChatPage() {
 
   useEffect(() => {
     if (!pending) return
-    const timer = setTimeout(() => {
-      console.warn('[chat] pending watchdog tripped — releasing after 120s')
-      setPending(false)
-      // #146 — if the AI already produced a visible text response
-      // since the user's last message, the 120s elapsed means an
-      // auto-continue chain is internally churning. The user's
-      // question was answered; surfacing "your message may still be
-      // on the server — refresh and check" is a false alarm that
-      // erodes trust. Suppress the banner, kill any active chain,
-      // and call it done.
-      const msgs = messagesRef.current
-      const lastUserIdx = msgs.findLastIndex((m) => m.role === 'user')
-      let aiAlreadyResponded = false
-      if (lastUserIdx >= 0) {
-        for (let i = msgs.length - 1; i > lastUserIdx; i--) {
-          const m = msgs[i]
-          if (
-            m.role === 'assistant' &&
-            typeof m.content === 'string' &&
-            m.content.trim().length > 0
-          ) {
-            aiAlreadyResponded = true
-            break
-          }
-        }
-      }
-      if (aiAlreadyResponded) {
-        console.warn(
-          '[chat] pending watchdog tripped but AI already responded — suppressing banner + killing chain',
-        )
-        autoContinueCountRef.current = 0
-        setAutoContinueProgress(0)
-        setAutoContinueTick(0)
-        lastFiredTickRef.current = 0
-        // Defensively abort any in-flight chat fetch. Without this,
-        // the next Continue. could still be racing somewhere.
-        const ctl = chatAbortRef.current
-        chatAbortRef.current = null
-        if (ctl) {
-          try {
-            ctl.abort(new DOMException('watchdog: ai already responded', 'AbortError'))
-          } catch {
-            /* ignore */
-          }
-        }
+    // #205 — activity-aware watchdog. The old one-shot 120s timer
+    // flashed a false "took too long" banner partway through long
+    // agentic runs (#205/#206): the turn was working fine — streaming
+    // tokens, firing tools — but the timer fired purely on elapsed
+    // time. Now we poll and fire ONLY when the turn has run ≥120s AND
+    // the assistant has gone silent ≥30s (no token / tool / SSE event)
+    // AND no reply is on screen. lastAssistantActivityRef is poked by
+    // every stream callback, so an actively-working turn keeps the
+    // watchdog asleep indefinitely, while a genuinely hung one still
+    // surfaces the warning (the "don't suppress real stalls"
+    // guardrail). Refines #146 — whose inline post-hoc "AI already
+    // responded" suppression was a band-aid for exactly this false
+    // positive; the no-reply check now lives in the fire condition
+    // (via shouldFireTimeoutWatchdog) — and composes with the #200
+    // auto-dismiss.
+    const startedAt = Date.now()
+    lastAssistantActivityRef.current = startedAt
+    const WATCHDOG_CHECK_MS = 5_000
+    const interval = setInterval(() => {
+      if (
+        !shouldFireTimeoutWatchdog({
+          now: Date.now(),
+          pendingSince: startedAt,
+          lastActivityAt: lastAssistantActivityRef.current,
+          messages: messagesRef.current,
+        })
+      ) {
         return
       }
-      // No visible response yet — the watchdog is doing its real
-      // job (something stuck the function loop). Keep the banner
-      // but soften the copy: the original wording ("refresh and
-      // check") was confusing because most of the time by 120s the
-      // message HAS reached the server, and "refresh" doesn't do
-      // anything meaningful in this PWA.
+      clearInterval(interval)
+      console.warn(
+        '[chat] pending watchdog tripped — ≥120s elapsed, assistant silent ≥30s, no reply',
+      )
+      setPending(false)
       setUiError(TIMEOUT_BANNER_MESSAGE, { flow: 'chat-call', stage: 'watchdog' })
-    }, 120_000)
-    return () => clearTimeout(timer)
+    }, WATCHDOG_CHECK_MS)
+    return () => clearInterval(interval)
   }, [pending, setUiError])
 
   /**
@@ -1131,12 +1122,19 @@ export function ChatPage() {
         },
         {
           signal: turnAbort.signal,
-          onPhase: (label) =>
-            setLiveStatus((cur) => (cur === label ? cur : label)),
+          onPhase: (label) => {
+            // #205 — a phase event means a tool just started or a
+            // result just landed: the assistant is actively working.
+            lastAssistantActivityRef.current = Date.now()
+            setLiveStatus((cur) => (cur === label ? cur : label))
+          },
           // #113 Phase 3 — progressive token rendering. Append each
           // content token to the in-progress assistant bubble so the
           // user sees the reply build live instead of one final blob.
           onToken: (text) => {
+            // #205 — tokens streaming = assistant alive; keep the
+            // watchdog at bay.
+            lastAssistantActivityRef.current = Date.now()
             setStreamingText((cur) => cur + text)
           },
           // assistant_start fires at the BEGINNING of each AI round.
@@ -1146,6 +1144,8 @@ export function ChatPage() {
           // the authoritative render once the stream ends — the
           // streaming buffer is just for the during-stream UX.
           onAssistantBoundary: (kind) => {
+            // #205 — round boundary is assistant activity too.
+            lastAssistantActivityRef.current = Date.now()
             if (kind === 'start') setStreamingText('')
           },
         },

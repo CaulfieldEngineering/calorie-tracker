@@ -80,6 +80,53 @@ export function hasVisibleAssistantReply(messages: ChatMessage[]): boolean {
 }
 
 /**
+ * Pending-watchdog thresholds (#205).
+ *  - MIN_ELAPSED: the existing 120s floor — the turn must have been
+ *    in flight at least this long.
+ *  - QUIET: the assistant must have been SILENT (no streamed token,
+ *    no tool call/result, no SSE event) for at least this long. A
+ *    long multi-step agentic action keeps poking the activity clock
+ *    every few seconds, so the watchdog never trips while work is
+ *    visibly in flight — it only fires when the turn is genuinely
+ *    stuck. The server races each tool against a 10s timeout, so 30s
+ *    of true silence reliably means "hung", not "a slow tool".
+ */
+export const WATCHDOG_MIN_ELAPSED_MS = 120_000
+export const WATCHDOG_QUIET_MS = 30_000
+
+/**
+ * Decide whether the pending watchdog should fire the soft-timeout
+ * banner (#205, refining #146/#200).
+ *
+ * Fires only when ALL three hold:
+ *   1. at least `minElapsedMs` since the turn started, AND
+ *   2. the assistant has been silent for at least `quietMs` (no token
+ *      streamed / tool fired / SSE event), AND
+ *   3. there is no finished assistant reply on screen (#200 invariant).
+ *
+ * (1)+(2) together are the fix for Joe's flicker: during a long agentic
+ * run the assistant streams tokens and fires tools continuously, so
+ * `lastActivityAt` stays fresh and the banner never shows — but a turn
+ * that truly hangs (silent 30s+ past the 120s floor) still surfaces the
+ * warning, per the "don't suppress genuine stalls" guardrail.
+ */
+export function shouldFireTimeoutWatchdog(opts: {
+  now: number
+  pendingSince: number
+  lastActivityAt: number
+  messages: ChatMessage[]
+  minElapsedMs?: number
+  quietMs?: number
+}): boolean {
+  const minElapsed = opts.minElapsedMs ?? WATCHDOG_MIN_ELAPSED_MS
+  const quiet = opts.quietMs ?? WATCHDOG_QUIET_MS
+  if (opts.now - opts.pendingSince < minElapsed) return false
+  if (opts.now - opts.lastActivityAt < quiet) return false
+  if (hasVisibleAssistantReply(opts.messages)) return false
+  return true
+}
+
+/**
  * Gap threshold for same-day chat dividers (#75). 1 hour matches
  * iMessage / Instagram DM behavior — only surface a divider when
  * there's a meaningful break.

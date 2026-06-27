@@ -407,10 +407,25 @@ export async function postChatStream(
   if (circuit.open) throw new CircuitOpenError(circuit.openUntil)
 
   const controller = new AbortController()
-  const timer = setTimeout(
-    () => controller.abort(new DOMException('timeout', 'TimeoutError')),
-    65_000,
-  )
+  // #205 — IDLE timeout, not a hard cap. The old fixed 65s ceiling
+  // aborted a turn that was actively streaming for >65s, flashing a
+  // false "That took too long — the database might be slow" partway
+  // through a long agentic action (the #205/#206 incident). Reset on
+  // every chunk of bytes from the server, so the abort only fires after
+  // 65s of genuine SILENCE (a hung connection). The server's own 55s
+  // soft-watchdog + 60s function ceiling still bound a healthy turn, so
+  // this only changes behavior for the long-but-alive case it was
+  // wrongly killing.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const IDLE_TIMEOUT_MS = 65_000
+  const resetIdleTimeout = () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(
+      () => controller.abort(new DOMException('timeout', 'TimeoutError')),
+      IDLE_TIMEOUT_MS,
+    )
+  }
+  resetIdleTimeout()
   // #142 — bridge the caller-supplied signal (Stop button) into the
   // internal controller. AbortSignal.any() isn't widely-supported
   // enough (Safari 17.4+) to rely on here, so we forward manually:
@@ -526,6 +541,9 @@ export async function postChatStream(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
+      // #205 — bytes arrived: the stream is alive, push the idle
+      // timeout back another window.
+      resetIdleTimeout()
       buffer += decoder.decode(value, { stream: true })
       while (true) {
         const idx = buffer.indexOf('\n\n')
