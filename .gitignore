@@ -34,3 +34,6 @@ dist-ssr
 # NocoDB → Supabase migration snapshots (#111). Contains
 # personal food + chat history; never commit.
 data/
+
+# vite-plugin-pwa dev-server output
+dev-dist
