@@ -1,63 +1,101 @@
 /**
- * Tiered model router (perf/model-routing-tiered).
+ * Tiered model router — provider-mixed (perf/model-routing-provider-mix).
  *
- * Picks a Claude tier per chat turn to cut token cost without any
- * user-facing model picker (Joe's "smart blend of affordable models …
- * wiser models for image analysis / agentic actions" ask; he approved
- * autonomous routing). All three tiers are Claude via OpenRouter; the
- * IDs and per-MTok pricing below were verified against the live
- * OpenRouter `/api/v1/models` catalog before shipping.
+ * Picks a model per chat turn to cut token cost without a user-facing
+ * picker (Joe: "smart blend … doesn't even have to be Anthropic only").
+ * Models are chosen by cost/quality fit across providers, all via
+ * OpenRouter; IDs + pricing were verified against the live OpenRouter
+ * `/api/v1/models` catalog AND a streaming tool-call smoke test before
+ * shipping.
  *
- *   Tier 1  Haiku 4.5   default — plain-text turns                 $1 / $5
- *   Tier 2  Sonnet 4.6  vision — any image on the current message  $3 / $15
- *   Tier 3  Opus 4.8    heavy context (> 50K estimated input tok)  $5 / $25
+ * ── THE SINGLE EDITABLE CONFIG ────────────────────────────────────────
+ * `TIER_MODELS` is the one knob. Joe edits these OpenRouter IDs via chat
+ * and ships a new build — no env vars, no user settings. Pricing for any
+ * model a tier points at must exist in `MODEL_PRICES` (used by the cost
+ * tracker + logs).
  *
- * Tier 3 note: the task named "Opus 4.6 or 4.7 — pick the latest
- * available on OpenRouter." The latest is Opus 4.8, which OpenRouter
- * serves at the SAME $5/$25 as 4.6/4.7 — so we use 4.8.
+ *   tier1_chat     google/gemini-2.5-flash    $0.30/$2.50  default; text turns
+ *   tier2_vision   anthropic/claude-sonnet-4.6 $3/$15      food photos (vision)
+ *   tier3_agentic  anthropic/claude-opus-4.7   $5/$25      heavy reasoning (rare)
  *
- * Deliberately the simple first-pass heuristic. Mid-turn escalation
- * (Haiku → Sonnet/Opus when a tool chain runs deep) and a Haiku
- * pre-classifier for "is this a complex agentic task?" are future
- * polish, intentionally NOT here.
+ * Rationale (see docs/model-routing-tiered.md):
+ *  - Tier 1 → Gemini 2.5 Flash: ~3-4x cheaper than Haiku and very fast,
+ *    strong enough for "log a banana / what's my protein / today's
+ *    totals." Verified: tool-calls + streaming work through the existing
+ *    pipeline; the Anthropic `cache_control` block is ignored without
+ *    error (Gemini gets no prompt-cache benefit — a future cross-provider
+ *    caching item). Fall back to anthropic/claude-haiku-4.5 only if Flash
+ *    measurably underperforms on real CT conversations.
+ *  - Tier 2 → Sonnet 4.6: known-strong on portion estimation; the prompt
+ *    is tuned for it. A/B vs gemini-2.5-pro is a later experiment.
+ *  - Tier 3 → Opus 4.7 (Joe's v1 pick). Opus 4.8 is available at the SAME
+ *    $5/$25 if he wants the newer model; gemini-2.5-pro ($1.25/$10) is the
+ *    cheaper budget A/B alternative.
+ *
+ * NOTE on IDs: OpenRouter uses dotted versions (`claude-sonnet-4.6`), not
+ * the Anthropic-direct hyphenated form (`claude-sonnet-4-6`) the brief
+ * used. The IDs below are the verified OpenRouter forms.
  */
 
-export type ModelTier = 'haiku' | 'sonnet' | 'opus'
+/** The one editable knob — tier → OpenRouter model ID. */
+export const TIER_MODELS = {
+  tier1_chat: 'google/gemini-2.5-flash',
+  tier2_vision: 'anthropic/claude-sonnet-4.6',
+  tier3_agentic: 'anthropic/claude-opus-4.7',
+} as const
 
-export interface TierConfig {
-  tier: ModelTier
-  /** OpenRouter model ID. */
-  model: string
-  /** USD per 1M input tokens. */
-  inputPerMTok: number
-  /** USD per 1M output tokens. */
-  outputPerMTok: number
-}
+export type ModelTier = keyof typeof TIER_MODELS
 
-export const MODEL_TIERS: Record<ModelTier, TierConfig> = {
-  haiku: { tier: 'haiku', model: 'anthropic/claude-haiku-4.5', inputPerMTok: 1, outputPerMTok: 5 },
-  sonnet: { tier: 'sonnet', model: 'anthropic/claude-sonnet-4.6', inputPerMTok: 3, outputPerMTok: 15 },
-  opus: { tier: 'opus', model: 'anthropic/claude-opus-4.8', inputPerMTok: 5, outputPerMTok: 25 },
+/**
+ * Per-model OpenRouter pricing, USD per 1M tokens (verified against the
+ * live catalog). Keyed by model ID — not tier — so a tier can swap
+ * models without touching the cost math, and so the cost tracker can
+ * price any historical row by its recorded model. Extend when a tier
+ * points at a new model.
+ */
+export const MODEL_PRICES: Record<string, { inputPerMTok: number; outputPerMTok: number }> = {
+  'google/gemini-2.5-flash': { inputPerMTok: 0.3, outputPerMTok: 2.5 },
+  'google/gemini-2.5-pro': { inputPerMTok: 1.25, outputPerMTok: 10 },
+  'anthropic/claude-haiku-4.5': { inputPerMTok: 1, outputPerMTok: 5 },
+  'anthropic/claude-sonnet-4.6': { inputPerMTok: 3, outputPerMTok: 15 },
+  'anthropic/claude-opus-4.7': { inputPerMTok: 5, outputPerMTok: 25 },
+  'anthropic/claude-opus-4.8': { inputPerMTok: 5, outputPerMTok: 25 },
 }
 
 /** Default tier when the heuristic finds nothing special about a turn. */
-export const DEFAULT_TIER: ModelTier = 'haiku'
+export const DEFAULT_TIER: ModelTier = 'tier1_chat'
 
-/** Route to Opus once the estimated input crosses this token count. */
-export const OPUS_CONTEXT_THRESHOLD_TOKENS = 50_000
+/** Route to the heavy-reasoning tier once estimated input crosses this. */
+export const HEAVY_CONTEXT_THRESHOLD_TOKENS = 50_000
 
-export const VALID_TIERS: ModelTier[] = ['haiku', 'sonnet', 'opus']
+export const VALID_TIERS = Object.keys(TIER_MODELS) as ModelTier[]
 
 export function isModelTier(value: unknown): value is ModelTier {
   return typeof value === 'string' && (VALID_TIERS as string[]).includes(value)
 }
 
+/** Resolve a tier to its configured OpenRouter model ID. */
+export function modelForTier(tier: ModelTier): string {
+  return TIER_MODELS[tier]
+}
+
+/** Reverse lookup: which tier is configured to use this model (or null). */
+export function tierForModel(model: string): ModelTier | null {
+  for (const t of VALID_TIERS) {
+    if (TIER_MODELS[t] === model) return t
+  }
+  return null
+}
+
 /**
- * First-pass heuristic router. Order matters:
- *   1. explicit override (dev-only, env-gated at the call site) wins,
- *   2. any image on the CURRENT message → Sonnet (vision quality),
- *   3. heavy context → Opus (multi-step reasoning / long history),
- *   4. otherwise → Haiku (the cheap default for the common case).
+ * First-pass heuristic router (the simple, ship-first version). Order:
+ *   1. explicit override (dev-only, env-gated at the call site),
+ *   2. image on the current message → vision tier,
+ *   3. heavy context → agentic tier,
+ *   4. else → chat tier (the cheap default for the common case).
+ *
+ * Per-turn intent classification (a tiny Tier-1 pre-call) and mid-turn
+ * escalation are deliberately a later PR — this is just the cheap shape.
  */
 export function selectModelTier(opts: {
   imageCount: number
@@ -65,40 +103,50 @@ export function selectModelTier(opts: {
   overrideTier?: ModelTier | null
 }): ModelTier {
   if (opts.overrideTier && isModelTier(opts.overrideTier)) return opts.overrideTier
-  if (opts.imageCount > 0) return 'sonnet'
-  if (opts.estimatedInputTokens > OPUS_CONTEXT_THRESHOLD_TOKENS) return 'opus'
+  if (opts.imageCount > 0) return 'tier2_vision'
+  if (opts.estimatedInputTokens > HEAVY_CONTEXT_THRESHOLD_TOKENS) return 'tier3_agentic'
   return DEFAULT_TIER
 }
 
 /**
- * Cheap server-side token estimate (~3.5 chars/token for mixed
- * English + JSON tool payloads). Good enough for a routing threshold;
- * deliberately NOT billing-accurate — avoids a network round-trip to a
- * token-count endpoint on every turn. Real per-turn token counts come
- * back from OpenRouter's usage chunk and drive the cost log.
+ * `function` dimension for the cost tracker — what the turn *did*,
+ * independent of which tier ran it:
+ *   photo_analysis — an image was attached,
+ *   agentic        — one or more tool calls fired,
+ *   chat           — plain conversation.
+ */
+export type ChatFunction = 'chat' | 'photo_analysis' | 'agentic'
+
+export function classifyFunction(opts: {
+  imageCount: number
+  toolCallsFired: boolean
+}): ChatFunction {
+  if (opts.imageCount > 0) return 'photo_analysis'
+  if (opts.toolCallsFired) return 'agentic'
+  return 'chat'
+}
+
+/**
+ * Cheap server-side token estimate (~3.5 chars/token for mixed English +
+ * JSON tool payloads). Good enough for a routing threshold; NOT
+ * billing-accurate. Real per-turn counts come from OpenRouter's usage
+ * chunk and drive the cost log / tracker.
  */
 export function estimateTokensFromChars(charCount: number): number {
   if (!Number.isFinite(charCount) || charCount <= 0) return 0
   return Math.ceil(charCount / 3.5)
 }
 
-/** Per-turn cost estimate in USD from real OpenRouter usage + tier rates. */
-export function estimateTurnCostUsd(
-  tier: ModelTier,
-  inputTokens: number,
-  outputTokens: number,
-): number {
-  const cfg = MODEL_TIERS[tier]
-  return (
-    (Math.max(0, inputTokens) / 1e6) * cfg.inputPerMTok +
-    (Math.max(0, outputTokens) / 1e6) * cfg.outputPerMTok
-  )
+/** Per-model rate (USD per MTok); zeros for an unpriced model (logged, not thrown). */
+export function priceForModel(model: string): { inputPerMTok: number; outputPerMTok: number } {
+  return MODEL_PRICES[model] ?? { inputPerMTok: 0, outputPerMTok: 0 }
 }
 
-/** Map an OpenRouter model ID back to its tier (for logging / metadata). */
-export function tierForModel(model: string): ModelTier | null {
-  for (const t of VALID_TIERS) {
-    if (MODEL_TIERS[t].model === model) return t
-  }
-  return null
+/** Per-turn cost estimate in USD from real OpenRouter usage + the model's rate. */
+export function estimateTurnCostUsd(model: string, inputTokens: number, outputTokens: number): number {
+  const p = priceForModel(model)
+  return (
+    (Math.max(0, inputTokens) / 1e6) * p.inputPerMTok +
+    (Math.max(0, outputTokens) / 1e6) * p.outputPerMTok
+  )
 }

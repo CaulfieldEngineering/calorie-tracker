@@ -2,9 +2,10 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, callOpenRouterStream, type ORMessage } from './_lib/openrouter.js'
 import {
   selectModelTier,
-  MODEL_TIERS,
+  modelForTier,
   estimateTokensFromChars,
   estimateTurnCostUsd,
+  classifyFunction,
   isModelTier,
   type ModelTier,
 } from './_lib/model-router.js'
@@ -1882,7 +1883,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       estimatedInputTokens,
       overrideTier,
     })
-    const model = MODEL_TIERS[selectedTier].model
+    const model = modelForTier(selectedTier)
     console.log(
       `[chat] router → tier=${selectedTier} model=${model} imageCount=${imageParts} estInputTok=${estimatedInputTokens}${overrideTier ? ' (dev override)' : ''}`,
     )
@@ -1969,11 +1970,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
-    // perf/model-routing-tiered — accumulate real OpenRouter token usage
-    // across the turn's rounds so we can log a per-turn cost estimate at
-    // the routed tier's rate (the before/after A/B counter).
+    // perf/model-routing — accumulate real OpenRouter token usage across
+    // the turn's rounds so we can log a per-turn cost estimate at the
+    // routed model's rate (the before/after A/B counter). anyToolCallFired
+    // drives the cost-tracker `function` dimension (agentic vs chat).
     let turnInputTokens = 0
     let turnOutputTokens = 0
+    let anyToolCallFired = false
 
     // Persist inline (devnote #96 enabler) — was previously a batched
     // for-loop after the tool round-trip completed. With batched
@@ -2133,7 +2136,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               : 0
           turnInputTokens += roundUsage.input
           turnOutputTokens += roundUsage.output
-          const roundCost = estimateTurnCostUsd(selectedTier, roundUsage.input, roundUsage.output)
+          const roundCost = estimateTurnCostUsd(model, roundUsage.input, roundUsage.output)
           console.log(
             `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
           )
@@ -2141,6 +2144,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
           (t) => t.id && t.function.name,
         )
+        // perf/model-routing — a tool fired this turn ⇒ `function=agentic`
+        // for the cost tracker (unless it was a photo turn).
+        if (reconstructedToolCalls.length > 0) anyToolCallFired = true
         const assistantMsg: ORMessage = {
           role: 'assistant',
           content: assistantContent || null,
@@ -2391,15 +2397,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // surface the routed model in the response metadata. modelUsed is
     // NOT shown to the user; the client logs it / shows it in the
     // dev HUD and attaches it to the auto-bug diagnostic on errors.
-    const turnCostUsd = estimateTurnCostUsd(selectedTier, turnInputTokens, turnOutputTokens)
+    const chatFunction = classifyFunction({ imageCount: imageParts, toolCallsFired: anyToolCallFired })
+    const turnCostUsd = estimateTurnCostUsd(model, turnInputTokens, turnOutputTokens)
     console.log(
-      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} input=${turnInputTokens} output=${turnOutputTokens})`,
+      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens})`,
     )
 
     emit('final', {
       newMessages,
       modelUsed: model,
       modelTier: selectedTier,
+      chatFunction,
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
       // perf/model-routing-tiered — prefix the masked-error diagnostic
