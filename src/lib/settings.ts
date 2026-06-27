@@ -1,3 +1,5 @@
+import type { EnergyGoalType } from './health/energy-balance'
+
 export interface MealReminder {
   id: string
   /** 24h "HH:mm" local time. */
@@ -19,6 +21,15 @@ export interface UserSettings {
   /** Save photos taken with the in-app camera to the "Calorie Tracker"
    *  album in Photos (native shell only). Default on. */
   savePhotosToAlbum: boolean
+  /**
+   * Daily energy-balance goal. Drives the colour-coding on the Energy
+   * Balance dashboard card. `energyGoalKcal` is the magnitude for
+   * deficit/surplus (e.g. 500) or the signed net target for 'custom'.
+   * Stored here (localStorage) like the other daily targets per the
+   * "preferences live in Settings, not env vars" rule.
+   */
+  energyGoalType: EnergyGoalType
+  energyGoalKcal: number
 }
 
 const KEY = 'calorie-tracker.settings.v1'
@@ -30,6 +41,8 @@ const defaults: UserSettings = {
   dailyProteinG: 160,
   reminders: [],
   savePhotosToAlbum: true,
+  energyGoalType: 'maintenance',
+  energyGoalKcal: 500,
 }
 
 export function loadSettings(): UserSettings {

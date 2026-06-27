@@ -14,6 +14,7 @@ import { SwipeableRow } from '../components/SwipeableRow'
 import { SkeletonList } from '../components/Skeleton'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { DiaryExportButton } from '../components/DiaryExportButton'
+import { EnergyBalanceCard } from '../components/EnergyBalanceCard'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -549,6 +550,7 @@ export function DiaryPage() {
             totals={totals}
             loading={loading}
             error={error}
+            isToday={isSameLocalDay(anchor, new Date())}
             onRetry={() => setRefetchTick((n) => n + 1)}
             dailyKcalTarget={settings.dailyKcal}
             dailyProteinTarget={settings.dailyProteinG}
@@ -665,6 +667,7 @@ function DayView({
   totals,
   loading,
   error,
+  isToday,
   onRetry,
   dailyKcalTarget,
   dailyProteinTarget,
@@ -678,6 +681,7 @@ function DayView({
   totals: Totals
   loading: boolean
   error: string | null
+  isToday: boolean
   onRetry: () => void
   dailyKcalTarget: number
   dailyProteinTarget: number
@@ -704,6 +708,10 @@ function DayView({
   return (
     <div className="flex min-h-0 flex-1 flex-col px-3 pt-3 md:px-6">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+        {/* Energy Balance — In/Out/Net dashboard. Today only: the card's
+            burned/net figures are HealthKit "today" data, so showing it on a
+            past day would mismatch the diary below it (#health Phase 3). */}
+        {isToday && <EnergyBalanceCard />}
         {/* Compact summary strip */}
         <div className="flex items-center justify-between rounded-md border border-slate-800/60 bg-slate-900/40 px-4 py-3">
           <div className="min-w-0">
