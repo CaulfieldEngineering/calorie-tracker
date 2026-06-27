@@ -1,6 +1,14 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, callOpenRouterStream, type ORMessage } from './_lib/openrouter.js'
 import {
+  selectModelTier,
+  MODEL_TIERS,
+  estimateTokensFromChars,
+  estimateTurnCostUsd,
+  isModelTier,
+  type ModelTier,
+} from './_lib/model-router.js'
+import {
   createRecord,
   getAuthHeadersFromRequest,
   getServerCircuitState,
@@ -736,7 +744,6 @@ function findSplitByUserTurnCount(messages: ORMessage[], maxUserTurns: number): 
  */
 async function maybeCompact(
   messages: ORMessage[],
-  model: string,
 ): Promise<{ summary: string | null; recent: ORMessage[] }> {
   // Cheap escape: small conversation, nothing to do.
   if (messages.length <= 8) {
@@ -760,12 +767,11 @@ async function maybeCompact(
 
   try {
     const result = await callOpenRouter({
-      // Mechanical summarization — route to Haiku regardless of the
-      // user's chat model (token-cost-audit). ~3x cheaper in/out and the
-      // 5-8 sentence factual summary quality is indistinguishable from
-      // Sonnet's here. `model` (the user's chat model) is intentionally
-      // not used for this internal call.
-      model: 'anthropic/claude-haiku-4.5',
+      // Mechanical summarization — always Haiku (token-cost-audit).
+      // ~3x cheaper in/out and the 5-8 sentence factual summary quality
+      // is indistinguishable from Sonnet's here. Independent of the
+      // turn's routed chat tier (perf/model-routing-tiered).
+      model: MODEL_TIERS.haiku.model,
       messages: [
         {
           role: 'system',
@@ -1555,10 +1561,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       `[chat] images=${imageParts} preUploaded=${preUploaded} dataUrls=${dataUrlParts}`,
     )
 
-    const model =
-      (typeof body.model === 'string' && body.model.trim()) ||
-      'anthropic/claude-sonnet-4.6'
-
+    // perf/model-routing-tiered — the model is no longer client-chosen.
+    // The server picks the tier autonomously below, once the on-wire
+    // conversation is assembled (so the context-size heuristic sees the
+    // real, post-compaction input). body.model is intentionally ignored.
     const tableId = tableIds.chatHistory()
     const persistErrors: string[] = []
 
@@ -1783,7 +1789,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let summary: string | null = null
     let recent: ORMessage[] = fullMessages
     try {
-      const compacted = await maybeCompact(fullMessages, model)
+      const compacted = await maybeCompact(fullMessages)
       summary = compacted.summary
       recent = compacted.recent
     } catch (err) {
@@ -1856,6 +1862,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       },
       ...recent,
     ]
+
+    // perf/model-routing-tiered — autonomous tier selection. Estimate
+    // the on-wire input size from the fully-assembled conversation
+    // (system prompt + compacted history + current turn), then pick the
+    // cheapest tier that fits: Haiku by default, Sonnet when the current
+    // message carries an image (vision), Opus for heavy context. A
+    // dev-only `?model_tier=` override is honored ONLY when the
+    // ALLOW_MODEL_TIER_OVERRIDE env flag is set, so external production
+    // requests can't force a tier.
+    const rawTierOverride = (req.query as Record<string, unknown> | undefined)?.model_tier
+    const overrideTier: ModelTier | null =
+      process.env.ALLOW_MODEL_TIER_OVERRIDE === '1' && isModelTier(rawTierOverride)
+        ? rawTierOverride
+        : null
+    const estimatedInputTokens = estimateTokensFromChars(JSON.stringify(conversation).length)
+    const selectedTier = selectModelTier({
+      imageCount: imageParts,
+      estimatedInputTokens,
+      overrideTier,
+    })
+    const model = MODEL_TIERS[selectedTier].model
+    console.log(
+      `[chat] router → tier=${selectedTier} model=${model} imageCount=${imageParts} estInputTok=${estimatedInputTokens}${overrideTier ? ' (dev override)' : ''}`,
+    )
 
     // Belt-and-suspenders for #69 / #74: ensure the conversation tail
     // is `user` before the FIRST OpenRouter call. The strip-and-append
@@ -1939,6 +1969,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
+    // perf/model-routing-tiered — accumulate real OpenRouter token usage
+    // across the turn's rounds so we can log a per-turn cost estimate at
+    // the routed tier's rate (the before/after A/B counter).
+    let turnInputTokens = 0
+    let turnOutputTokens = 0
 
     // Persist inline (devnote #96 enabler) — was previously a batched
     // for-loop after the tool round-trip completed. With batched
@@ -2096,8 +2131,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             roundUsage.input > 0
               ? Math.round((roundUsage.cached / roundUsage.input) * 100)
               : 0
+          turnInputTokens += roundUsage.input
+          turnOutputTokens += roundUsage.output
+          const roundCost = estimateTurnCostUsd(selectedTier, roundUsage.input, roundUsage.output)
           console.log(
-            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit)`,
+            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
           )
         }
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
@@ -2349,11 +2387,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       modelErrorDiagnostic = desc.diagnostic
     }
 
+    // perf/model-routing-tiered — per-turn cost log (A/B counter) +
+    // surface the routed model in the response metadata. modelUsed is
+    // NOT shown to the user; the client logs it / shows it in the
+    // dev HUD and attaches it to the auto-bug diagnostic on errors.
+    const turnCostUsd = estimateTurnCostUsd(selectedTier, turnInputTokens, turnOutputTokens)
+    console.log(
+      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} input=${turnInputTokens} output=${turnOutputTokens})`,
+    )
+
     emit('final', {
       newMessages,
+      modelUsed: model,
+      modelTier: selectedTier,
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
-      ...(modelErrorDiagnostic ? { modelErrorDiagnostic } : {}),
+      // perf/model-routing-tiered — prefix the masked-error diagnostic
+      // with the routed model so triage knows which tier failed.
+      ...(modelErrorDiagnostic
+        ? { modelErrorDiagnostic: `[model=${model}] ${modelErrorDiagnostic}` }
+        : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
       // #127 — flag the trailing assistant bubble for the Continue
       // button. completedToolCount lets the client decide whether
