@@ -118,6 +118,14 @@ export interface ChatResponse {
   modelTier?: 'tier1_chat' | 'tier2_vision' | 'tier3_agentic'
   chatFunction?: 'chat' | 'photo_analysis' | 'agentic'
   /**
+   * #206 — set when the turn ended without a real assistant reply (the
+   * model returned empty after a tool call, even after a retry). The
+   * "turn didn't finish cleanly" fallback bubble is shown to the user;
+   * this carries the non-user-facing reason for the bug log so the
+   * failure mode is diagnosable.
+   */
+  turnIncompleteReason?: string
+  /**
    * Set when the server's soft-watchdog (#134) fired AND we want the
    * client to render a "Continue" affordance instead of the red error
    * banner (#127). modelError is intentionally absent in this case —
