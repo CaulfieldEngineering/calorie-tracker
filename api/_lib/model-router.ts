@@ -37,9 +37,22 @@
  * used. The IDs below are the verified OpenRouter forms.
  */
 
-/** The one editable knob — tier → OpenRouter model ID. */
+/**
+ * The one editable knob — tier → OpenRouter model ID.
+ *
+ * #206 — Tier 1 reverted from `google/gemini-2.5-flash` back to Haiku.
+ * Gemini Flash intermittently returned an EMPTY response on the round
+ * AFTER a tool call (e.g. web_search), which the loop treated as "done"
+ * → the "turn didn't finish cleanly" fallback → an infinite recovery
+ * loop for Joe. A single-round smoke test passed it through, but the
+ * failure is in the multi-round tool flow and is intermittent. Haiku is
+ * proven-reliable on Joe's multi-round tool turns and still ~3x cheaper
+ * than the old Sonnet default. Re-introduce Gemini for Tier 1 only after
+ * validating multi-round web_search reliability (see the loop-hardening
+ * below, which makes ANY model's empty-round flakiness non-fatal).
+ */
 export const TIER_MODELS = {
-  tier1_chat: 'google/gemini-2.5-flash',
+  tier1_chat: 'anthropic/claude-haiku-4.5',
   tier2_vision: 'anthropic/claude-sonnet-4.6',
   tier3_agentic: 'anthropic/claude-opus-4.7',
 } as const
