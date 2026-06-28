@@ -55,7 +55,9 @@ describe('selectModelTier (provider-mix)', () => {
 
 describe('TIER_MODELS — the single editable config (provider-mixed, OpenRouter IDs verified)', () => {
   it('maps tiers to the chosen cross-provider models', () => {
-    expect(TIER_MODELS.tier1_chat).toBe('google/gemini-2.5-flash')
+    // #206 — Tier 1 reverted to Haiku (Gemini Flash multi-round
+    // empty-after-tool regression). Gemini stays priced for re-introduction.
+    expect(TIER_MODELS.tier1_chat).toBe('anthropic/claude-haiku-4.5')
     expect(TIER_MODELS.tier2_vision).toBe('anthropic/claude-sonnet-4.6')
     expect(TIER_MODELS.tier3_agentic).toBe('anthropic/claude-opus-4.7')
   })
@@ -67,9 +69,11 @@ describe('TIER_MODELS — the single editable config (provider-mixed, OpenRouter
   })
 
   it('modelForTier / tierForModel round-trip', () => {
-    expect(modelForTier('tier1_chat')).toBe('google/gemini-2.5-flash')
-    expect(tierForModel('google/gemini-2.5-flash')).toBe('tier1_chat')
+    expect(modelForTier('tier1_chat')).toBe('anthropic/claude-haiku-4.5')
+    expect(tierForModel('anthropic/claude-haiku-4.5')).toBe('tier1_chat')
     expect(tierForModel('anthropic/claude-opus-4.7')).toBe('tier3_agentic')
+    // Gemini is priced but no longer a configured tier (#206 revert).
+    expect(tierForModel('google/gemini-2.5-flash')).toBeNull()
     expect(tierForModel('openai/gpt-4o')).toBeNull()
   })
 
@@ -82,16 +86,16 @@ describe('TIER_MODELS — the single editable config (provider-mixed, OpenRouter
 })
 
 describe('cost-tracking math is keyed by MODEL (so a tier can swap providers)', () => {
-  it('prices the cheap Tier-1 default (Gemini Flash) correctly', () => {
+  it('prices Gemini Flash correctly (still a priced model for re-introduction)', () => {
     // 12K in + 800 out on Gemini Flash → 12000/1e6*0.30 + 800/1e6*2.50
     expect(estimateTurnCostUsd('google/gemini-2.5-flash', 12_000, 800)).toBeCloseTo(0.0056, 6)
   })
 
-  it('a Tier-1 Flash text turn is far cheaper than the same turn on Sonnet', () => {
-    const flash = estimateTurnCostUsd('google/gemini-2.5-flash', 12_000, 800)
+  it('the Tier-1 default (Haiku) is far cheaper than the same turn on Sonnet', () => {
+    const haiku = estimateTurnCostUsd('anthropic/claude-haiku-4.5', 12_000, 800)
     const sonnet = estimateTurnCostUsd('anthropic/claude-sonnet-4.6', 12_000, 800)
-    expect(flash).toBeLessThan(sonnet)
-    expect(sonnet / flash).toBeGreaterThan(5) // ~7x cheaper at this shape
+    expect(haiku).toBeLessThan(sonnet)
+    expect(sonnet / haiku).toBeGreaterThan(2.5) // ~3x cheaper at this shape
   })
 
   it('matches response.usage at the per-model rate', () => {

@@ -14,17 +14,29 @@ no user settings. It doubles as the rollback lever (revert a line, redeploy).
 
 ```ts
 export const TIER_MODELS = {
-  tier1_chat:    'google/gemini-2.5-flash',
+  tier1_chat:    'anthropic/claude-haiku-4.5',   // #206: reverted from gemini-2.5-flash
   tier2_vision:  'anthropic/claude-sonnet-4.6',
   tier3_agentic: 'anthropic/claude-opus-4.7',
 } as const
 ```
 
-## Tiers (IDs + pricing verified against the live OpenRouter catalog AND a streaming tool-call smoke test)
+> **#206 — Tier 1 reverted to Haiku.** Gemini 2.5 Flash intermittently
+> returned an **empty response on the round after a tool call** (e.g.
+> web_search), which the loop read as "done" → the "turn didn't finish
+> cleanly" fallback → an infinite recovery loop. The single-round pre-ship
+> smoke test missed it (the failure is multi-round + intermittent). Haiku
+> is proven-reliable on Joe's multi-round tool turns and still ~3× cheaper
+> than the old Sonnet default. Gemini stays in `MODEL_PRICES` for
+> re-introduction once multi-round web_search reliability is validated.
+> Separately, the loop is now hardened (retry an empty post-tool round
+> once; never persist an empty poison-pill message) so **any** model's
+> empty-round flakiness is non-fatal.
+
+## Tiers (current)
 
 | Tier | Model | OpenRouter ID | $/M in | $/M out | When |
 |---|---|---|---:|---:|---|
-| `tier1_chat` | Gemini 2.5 Flash | `google/gemini-2.5-flash` | 0.30 | 2.50 | **Default** — text turns |
+| `tier1_chat` | Claude Haiku 4.5 | `anthropic/claude-haiku-4.5` | 1 | 5 | **Default** — text turns |
 | `tier2_vision` | Claude Sonnet 4.6 | `anthropic/claude-sonnet-4.6` | 3 | 15 | Image on the current message |
 | `tier3_agentic` | Claude Opus 4.7 | `anthropic/claude-opus-4.7` | 5 | 25 | Heavy context (>50K est. input tokens) |
 
