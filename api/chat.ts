@@ -1977,6 +1977,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let turnInputTokens = 0
     let turnOutputTokens = 0
     let anyToolCallFired = false
+    // #206 — empty-round recovery state (see the round loop below).
+    let emptyRoundRetries = 0
+    const MAX_EMPTY_ROUND_RETRIES = 1
+    let turnIncompleteReason: string | null = null
 
     // Persist inline (devnote #96 enabler) — was previously a batched
     // for-loop after the tool round-trip completed. With batched
@@ -2147,6 +2151,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         // perf/model-routing — a tool fired this turn ⇒ `function=agentic`
         // for the cost tracker (unless it was a photo turn).
         if (reconstructedToolCalls.length > 0) anyToolCallFired = true
+
+        // #206 — empty-round handling. An empty round (no text, no tool
+        // calls) on round 0 just means the model said nothing; but on a
+        // round AFTER a tool call it means the model failed to reason
+        // over the tool results — the exact failure that produced Joe's
+        // "turn didn't finish cleanly" infinite loop (intermittent model
+        // flakiness after web_search). Two defenses, model-agnostic:
+        //   (a) retry the round ONCE before giving up — usually transient;
+        //   (b) NEVER persist an empty assistant message (content null +
+        //       no tool_calls). That row is a poison pill: replayed on the
+        //       next turn it makes the model echo the emptiness, which is
+        //       what made every "go on" re-hit the same dead end.
+        const isEmptyRound = assistantContent.trim() === '' && reconstructedToolCalls.length === 0
+        if (isEmptyRound && round > 0 && emptyRoundRetries < MAX_EMPTY_ROUND_RETRIES) {
+          emptyRoundRetries++
+          console.warn(
+            `[chat] #206 empty round ${round} after tool call (model=${model}, finish=${finishReason}) — retrying ${emptyRoundRetries}/${MAX_EMPTY_ROUND_RETRIES}`,
+          )
+          round-- // redo this round index on the next loop iteration
+          continue
+        }
+
         const assistantMsg: ORMessage = {
           role: 'assistant',
           content: assistantContent || null,
@@ -2154,10 +2180,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ? { tool_calls: reconstructedToolCalls }
             : {}),
         }
-        conversation.push(assistantMsg)
-        newMessages.push(assistantMsg)
-        emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
-        await persistInline(assistantMsg, roundUsage ?? undefined)
+        // #206 — only persist/keep a message that actually carries
+        // something (text or tool calls). Empty rounds are dropped so
+        // they can't poison the conversation history.
+        if (!isEmptyRound) {
+          conversation.push(assistantMsg)
+          newMessages.push(assistantMsg)
+          emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
+          await persistInline(assistantMsg, roundUsage ?? undefined)
+        } else {
+          // Persistently empty even after the retry — record WHY for
+          // triage (#206/#204 diagnostic discipline). The tail-fallback
+          // below surfaces a user message; this is the server-side why.
+          turnIncompleteReason = `empty model response after ${round} round(s)/tool call(s) (model=${model}, finish=${finishReason ?? 'none'})`
+          console.warn(`[chat] #206 turn incomplete — ${turnIncompleteReason}`)
+        }
 
         if (finishReason === 'stop' || reconstructedToolCalls.length === 0) break
 
@@ -2415,6 +2452,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...(modelErrorDiagnostic
         ? { modelErrorDiagnostic: `[model=${model}] ${modelErrorDiagnostic}` }
         : {}),
+      // #206 — why a turn ended without a real reply (empty model response
+      // after a tool call). Non-user-facing; the client files it to the
+      // bug log so these become diagnosable instead of opaque.
+      ...(turnIncompleteReason ? { turnIncompleteReason: `[model=${model}] ${turnIncompleteReason}` } : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
       // #127 — flag the trailing assistant bubble for the Continue
       // button. completedToolCount lets the client decide whether
