@@ -7,6 +7,23 @@
  * dashboard card read these, so they live in one place.
  */
 
+import { Capacitor } from '@capacitor/core'
+
+/**
+ * Synchronous "are we inside the native iOS shell?" check. HealthKit only
+ * exists in the Capacitor app — in Safari / the web PWA this is false. Using
+ * the sync check (rather than the async `health.isAvailable()` probe) lets the
+ * UI decide between "web → install the iOS app" and "native → Connect" with no
+ * null/loading window where a dead button could flash.
+ */
+export function isHealthNativePlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform()
+  } catch {
+    return false
+  }
+}
+
 export const HEALTH_CONNECTED_KEY = 'health.connected.v1'
 export const HEALTH_LAST_SYNC_KEY = 'health.lastSyncAt.v1'
 const HEALTH_DEMO_KEY = 'health.energyDemo.v1'

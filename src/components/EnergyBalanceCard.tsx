@@ -2,7 +2,7 @@ import { Activity, ArrowDown, ArrowUp, Minus, RefreshCw, Scale } from 'lucide-re
 import { useEnergyData } from '../lib/health/useEnergyData'
 import { averageBalance, formatGoal, type AverageBalance } from '../lib/health/energy-balance'
 import { health, type WeightSample } from '../lib/health'
-import { setHealthConnected } from '../lib/health/connection'
+import { isHealthNativePlatform, setHealthConnected } from '../lib/health/connection'
 import { useState } from 'react'
 
 /**
@@ -93,7 +93,12 @@ export function EnergyBalanceCard({ range, compact = false }: { range: Range; co
 
       {/* Connect CTA — only when HealthKit data is entirely absent. */}
       {summary.avgBurned == null && !data.loading && (
-        <NotConnected available={data.available} connecting={connecting} onConnect={connect} />
+        <NotConnected
+          isNative={isHealthNativePlatform()}
+          available={data.available}
+          connecting={connecting}
+          onConnect={connect}
+        />
       )}
 
       {connectError && (
@@ -297,21 +302,38 @@ function BigStat({
 }
 
 function NotConnected({
+  isNative,
   available,
   connecting,
   onConnect,
 }: {
+  isNative: boolean
   available: boolean | null
   connecting: boolean
   onConnect: () => void
 }) {
-  if (available === false) {
+  // Web / PWA: HealthKit doesn't exist in Safari. Never show a dead Connect
+  // button — explain why and link to the iOS app install page (same-origin,
+  // works in browser + PWA).
+  if (!isNative) {
     return (
-      <p className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-2 text-center text-[11px] text-slate-500">
-        Connect Apple Health in the iOS app to see calories burned and your net balance.
-      </p>
+      <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
+        <p className="text-[11px] leading-snug text-slate-500">
+          Calories burned come from Apple Health, which only works in the Calorie Tracker iOS app —
+          Safari can&apos;t read HealthKit.
+        </p>
+        <a
+          href="/ios/"
+          className="mt-2 inline-block rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white"
+        >
+          Install the iOS app
+        </a>
+      </div>
     )
   }
+  // Native iOS shell: real Connect flow. `available === null` is the brief
+  // HealthKit-availability probe; show a Checking… state rather than a button
+  // that no-ops.
   return (
     <div className="mt-3 text-center">
       <button
@@ -320,7 +342,7 @@ function NotConnected({
         disabled={connecting || available === null}
         className="rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
       >
-        {connecting ? 'Connecting…' : 'Connect Apple Health'}
+        {connecting ? 'Connecting…' : available === null ? 'Checking…' : 'Connect Apple Health'}
       </button>
     </div>
   )

@@ -50,10 +50,40 @@ _Clear your row when the work ships or you stop. One row per active thread._
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
 | Claude Code | 2026-06-29 09:53 EDT | Created this journal | `DESIGN_JOURNAL.md`, `CLAUDE.md` | `feat/whoop-oauth-integration` (active branch at write time) | Seeded the Log below from git history |
+| Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these |
 
 ---
 
 ## Log — newest first
+
+### 2026-06-29 18:59 EDT — Claude Dispatch — Hotfix: Health "Connect" never a dead end on web
+- **What:** In web/PWA (Safari, `Capacitor.isNativePlatform()===false`) the Energy
+  Balance card's HealthKit "Out" now shows an explanatory note + an **"Install the
+  iOS app"** link (→ `/ios/`) instead of a Connect button that can't work. Same
+  link added to the Settings → Apple Health panel. Drove it off a new synchronous
+  `isHealthNativePlatform()` so there's no null/loading window where a disabled
+  button flashes.
+- **Why:** Joe tapped a dead "Connect Apple Health" button. Root cause: HealthKit
+  only exists in the native Capacitor shell; Safari/PWA can't reach it. His client
+  was also serving a **stale service-worker bundle** (current code already showed
+  text, not a button) — a reload picks up the fix.
+- **Files/area:** `src/components/EnergyBalanceCard.tsx`, `src/components/HealthPanel.tsx`,
+  `src/lib/health/connection.ts`.
+- **Status:** on branch `fix/health-connect-button-web-context` → merging to main.
+  tsc clean, lint clean, 277 tests green; verified in dev (web shows install link,
+  no dead button).
+- **Coordination / shared state the other agent + Joe need:**
+  - **The native iOS app already exists & is installable:** OTA build `1.0.20`
+    (built 2026-06-25, *after* HealthKit plugin landed 06-24) is live at `/ios/`.
+    Joe likely just hasn't installed it — that's the real unblock, not new TestFlight
+    work. Phase 5 = "install + confirm Apple-portal HealthKit capability + device
+    UDID," not "build from scratch."
+  - **Migrations — STILL NOT APPLIED:** `2026-06-24-health-integration.sql`
+    `[committed, NOT applied to Supabase]` (creates EnergyDaily/WeightSamples/etc).
+    Whoop token-storage migration `[not written yet]`. No EnergyDaily persistence
+    until Joe runs these.
+  - **EnergyDaily is being redesigned** for multi-source (`(user_id, Day, Source)`)
+    by the Whoop work — don't build on the old active/basal-column shape.
 
 ### 2026-06-29 09:53 EDT — Claude Code — Added the Design Journal + CLAUDE.md pointer
 - **What:** Created this `DESIGN_JOURNAL.md` and a minimal root `CLAUDE.md` that
