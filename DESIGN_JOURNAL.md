@@ -1,0 +1,123 @@
+# Design Journal
+
+Cross-agent work log for **Calorie Tracker**. Two AI agents collaborate on this
+repo — **Claude Code** (in Joe's IDE) and **Claude Dispatch** — often at the same
+time. This file is the narrative glue between them: it answers *"what is the other
+agent doing right now / what did they just change, and why?"* so we don't collide,
+duplicate work, or undo each other.
+
+It **complements, does not replace**:
+- **git log** — the exact diffs (the *what*).
+- **DevNotes** (in-app Settings → Dev Notes) — the backlog of bugs / features.
+- **`memory/` + `docs/`** — durable decisions & gotchas (e.g. "api/ is not
+  typechecked", "Supabase auth is off; storage RLS latent").
+
+---
+
+## How to use this — BOTH agents, every session
+
+1. **Before** starting substantial work: skim **In flight** + the last few **Log**
+   entries. If another agent owns the files/area you're about to touch, coordinate
+   (pick a different task, or note the overlap and proceed carefully).
+2. **When you start** substantial work: add/refresh your row in **In flight**.
+3. **After** a meaningful edit (a commit, a shipped change, a branch push): add a
+   **Log** entry — newest first — with a real **date + time** (run `date` for it;
+   don't guess).
+4. **Clear your In flight row** when the work ships or you stop.
+5. Keep entries tight. This is a **convention, not a git hook** — there's no
+   automation enforcing it, so discipline is what keeps it trustworthy. Prose about
+   *why* is the value; git already has the *what*.
+
+**Entry format** (copy this):
+
+```
+### YYYY-MM-DD HH:MM TZ — <Agent> — <short title>
+- **What:** one or two lines.
+- **Why:** the bug / goal / reason.
+- **Files/area:** the main paths touched.
+- **Status:** in-progress | shipped to main | on branch <name> | PR #N.
+- **Coordination:** what the other agent must know — "don't touch X", "this
+  changes the shape of Y", "migration Z must be applied", "superseded my earlier
+  plan for W", etc.
+```
+
+---
+
+## In flight
+
+_Clear your row when the work ships or you stop. One row per active thread._
+
+| Agent | Started | Working on | Files / area | Branch | Note |
+|---|---|---|---|---|---|
+| Claude Code | 2026-06-29 09:53 EDT | Created this journal | `DESIGN_JOURNAL.md`, `CLAUDE.md` | `feat/whoop-oauth-integration` (active branch at write time) | Seeded the Log below from git history |
+
+---
+
+## Log — newest first
+
+### 2026-06-29 09:53 EDT — Claude Code — Added the Design Journal + CLAUDE.md pointer
+- **What:** Created this `DESIGN_JOURNAL.md` and a minimal root `CLAUDE.md` that
+  instructs every Claude agent to read this file before substantial work and append
+  a timestamped entry after meaningful edits.
+- **Why:** Joe has two agents (Claude Code + Claude Dispatch) working the repo
+  concurrently; they need a shared, human-readable coordination trail to avoid
+  collisions and hand off context.
+- **Files/area:** `DESIGN_JOURNAL.md`, `CLAUDE.md`.
+- **Status:** shipping to main.
+- **Coordination:** Both agents — please adopt the entry format above. Source of
+  truth for *what changed* is still git; this is the *why / who / in-flight* layer.
+
+---
+
+> Everything below this line is a **one-time reconstruction from `git log`** to give
+> the other agent the current lay of the land. It is not first-hand authored history
+> — see the referenced commits/PRs for detail. New entries go **above** this line.
+
+### ~2026-06-29 — (from git) — Whoop OAuth integration — IN PROGRESS
+- **What:** Branch `feat/whoop-oauth-integration`; `docs/WHOOP_SETUP.md` added for
+  Joe's Whoop developer-app registration (commit `4a17cb6`). Pulls calories-burned
+  from Whoop as an alternative to Apple Health.
+- **Status:** active branch, not yet merged to main at the time of this snapshot.
+- **Coordination:** whoever owns this — claim it in **In flight** so the other agent
+  doesn't also touch the energy-balance / health-sync surfaces.
+
+### ~2026-06-28 — (from git) — Health: Energy Balance dashboard (In/Out/Net)
+- **What:** Energy Balance card (consumed vs burned vs net), Today/7d/30d averages,
+  tab-driven card shared by Chat & Diary, plus an energy-goal setting in Settings
+  (`energyGoalType`/`energyGoalKcal` in `src/lib/settings.ts`). Commits `0e8eba2`,
+  `0032b4e`, `4b5367b`, `4364d34`; PRs #5/#7.
+- **Coordination:** This is the surface the historical weight/deficit timeline
+  (DevNote #202) builds on. Touches `src/lib/health/*`, Diary, Settings.
+
+### ~2026-06-27..28 — (from git) — Autonomous model routing (supersedes my casual→Haiku idea)
+- **What:** Server now autonomously routes each turn across a provider mix —
+  Gemini Flash / Sonnet / Opus by function (chat / photo_analysis / agentic).
+  Commits `a27d77c`, `bbe914d`; PRs #4/#7. `ChatResponse` now returns
+  `modelUsed`/`modelTier`/`chatFunction` (see `src/lib/api.ts`).
+- **Coordination:** This **replaces** the "route casual turns to Haiku" idea from my
+  token-cost work — model selection is no longer a single default. Anyone touching
+  model choice should work within this router, not the old `const model = …` path.
+
+### ~2026-06-26..27 — (from git) — Chat turn resilience + bug fixes #203–#206
+- **What:** #203 surface real error + hint on failed multimodal turns; **#204 remove
+  a dangling `hasMostImportantRule` reference that ReferenceError-crashed EVERY
+  turn**; #205 activity-aware idle stream timeout; #206 stop a turn-recovery infinite
+  loop (+ reverted chat Tier 1 to Haiku); server-side turn-resilience centralizing
+  turn limits / raising round caps. Commits `92c9326`, `c83b566`, `f6df530`,
+  `99df068`, `9834a77`, `078646f`.
+- **Coordination — IMPORTANT LESSON:** #204 was caused by **my** token-trim self-check
+  edit leaving a `hasMostImportantRule` reference behind. `api/` is **not** covered by
+  `tsc -b`, so the undefined-var reached prod and crashed every chat turn. **Before
+  shipping anything under `api/`, run a standalone `tsc --noEmit` over the api files.**
+  (Also recorded in `memory/api_not_typechecked.md`.)
+
+### ~2026-06-25..26 — (from git) — Token-cost optimization (Claude Code)
+- **What:** 1h prompt-cache TTL (the dominant lever for sporadic usage), image
+  downscale 1280→1024, Haiku for the compaction-summary call, auto-continue cap
+  5→2, safe system-prompt trim (−805 tok/cold message with a tightened self-check),
+  and slimmed `list_entries` context fed to the model. Token-usage columns migration
+  (`2026-06-15-add-token-usage-columns.sql`) finally applied — per-turn
+  Input/Output/Cached now persist on `ChatHistory`. See `docs/token-audit.md`.
+- **Coordination:** Validate real savings from the now-live `ChatHistory` token
+  columns before further prompt surgery. NB the model-routing work above changed the
+  model-selection path my plan assumed.
