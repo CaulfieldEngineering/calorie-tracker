@@ -2,12 +2,19 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { callOpenRouter, callOpenRouterStream, type ORMessage } from './_lib/openrouter.js'
 import {
   selectModelTier,
-  MODEL_TIERS,
+  modelForTier,
   estimateTokensFromChars,
   estimateTurnCostUsd,
+  classifyFunction,
   isModelTier,
   type ModelTier,
 } from './_lib/model-router.js'
+import {
+  MAX_TURN_DURATION_S,
+  SOFT_TIMEOUT_MS,
+  MAX_TOOL_ROUNDS,
+  MAX_CONSECUTIVE_ASSISTANTS,
+} from './_lib/turn-limits.js'
 import {
   createRecord,
   getAuthHeadersFromRequest,
@@ -44,10 +51,9 @@ const TOOLS =
     : RAW_TOOLS
 import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
-// Bumped from 5 → 8 (devnote #65) so a "delete all my X entries" flow
-// can list_entries → delete_food_entries → ack within budget even if
-// the model wants an extra clarifying round in the middle.
-const MAX_TOOL_ROUNDS = 8
+// MAX_TOOL_ROUNDS, SOFT_TIMEOUT_MS, MAX_CONSECUTIVE_ASSISTANTS and the
+// maxDuration ceiling now live in ./_lib/turn-limits.ts (the single knob
+// — feat/server-side-turn-resilience). Imported above.
 
 /**
  * History compaction:
@@ -1057,7 +1063,18 @@ async function persistMessage(
  * response that would never arrive, and the user saw nothing happen
  * for several minutes until they navigated away.
  */
+// feat/server-side-turn-resilience — this literal is the ONE value that
+// can't be derived: Vercel reads `config.maxDuration` by static analysis
+// at build time, so it must be a literal (not an imported constant). It
+// MUST equal MAX_TURN_DURATION_S in ./_lib/turn-limits.ts. To go Pro:
+// set both to 300 (and MAX_TURN_DURATION_MS to 300_000). The assertion
+// below logs loudly if they ever drift.
 export const config = { maxDuration: 60 }
+if (config.maxDuration !== MAX_TURN_DURATION_S) {
+  console.error(
+    `[turn-limits] DRIFT: config.maxDuration=${config.maxDuration}s but MAX_TURN_DURATION_S=${MAX_TURN_DURATION_S}s — update the maxDuration literal in api/chat.ts to match the knob in turn-limits.ts`,
+  )
+}
 
 /**
  * Casual-message detector for context-block suppression (devnote
@@ -1491,7 +1508,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
    * The AbortController's signal is plumbed into callOpenRouterStream
    * so a slow OR call also gets cancelled when the watchdog fires.
    */
-  const SOFT_TIMEOUT_MS = 55_000
+  // SOFT_TIMEOUT_MS is derived from the maxDuration knob (turn-limits.ts).
   const orAbort = new AbortController()
   let softTimedOut = false
   const watchdogTimer = setTimeout(() => {
@@ -1693,11 +1710,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     //
     // The token audit (#143) found that the 6/14 runaway emitted 51
     // assistant rows for one user msg — well above any legitimate
-    // tool-loop budget. 10 is past MAX_TOOL_ROUNDS=8 (server
-    // per-invocation cap) plus a couple of MAX_AUTO_CONTINUE=5
-    // chain extensions — i.e. anything legitimate would have
-    // finished well before this triggers.
-    const MAX_CONSECUTIVE_ASSISTANTS = 10
+    // tool-loop budget. MAX_CONSECUTIVE_ASSISTANTS (turn-limits.ts) is
+    // kept ABOVE MAX_TOOL_ROUNDS so a single legit long turn (one
+    // assistant row per round) can't trip this guard on the next
+    // auto-continue — while still catching a real retry storm.
     let consecutiveAssistantsSinceUser = 0
     for (let i = historyRows.length - 1; i >= 0; i--) {
       const role = historyRows[i].Role as string | undefined
@@ -1882,7 +1898,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       estimatedInputTokens,
       overrideTier,
     })
-    const model = MODEL_TIERS[selectedTier].model
+    const model = modelForTier(selectedTier)
     console.log(
       `[chat] router → tier=${selectedTier} model=${model} imageCount=${imageParts} estInputTok=${estimatedInputTokens}${overrideTier ? ' (dev override)' : ''}`,
     )
@@ -1969,11 +1985,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const newMessages: ORMessage[] = []
     let modelError: string | undefined
-    // perf/model-routing-tiered — accumulate real OpenRouter token usage
-    // across the turn's rounds so we can log a per-turn cost estimate at
-    // the routed tier's rate (the before/after A/B counter).
+    // perf/model-routing — accumulate real OpenRouter token usage across
+    // the turn's rounds so we can log a per-turn cost estimate at the
+    // routed model's rate (the before/after A/B counter). anyToolCallFired
+    // drives the cost-tracker `function` dimension (agentic vs chat).
     let turnInputTokens = 0
     let turnOutputTokens = 0
+    let anyToolCallFired = false
+    // #206 — empty-round recovery state (see the round loop below).
+    let emptyRoundRetries = 0
+    const MAX_EMPTY_ROUND_RETRIES = 1
+    let turnIncompleteReason: string | null = null
 
     // Persist inline (devnote #96 enabler) — was previously a batched
     // for-loop after the tool round-trip completed. With batched
@@ -2133,7 +2155,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               : 0
           turnInputTokens += roundUsage.input
           turnOutputTokens += roundUsage.output
-          const roundCost = estimateTurnCostUsd(selectedTier, roundUsage.input, roundUsage.output)
+          const roundCost = estimateTurnCostUsd(model, roundUsage.input, roundUsage.output)
           console.log(
             `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
           )
@@ -2141,6 +2163,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
           (t) => t.id && t.function.name,
         )
+        // perf/model-routing — a tool fired this turn ⇒ `function=agentic`
+        // for the cost tracker (unless it was a photo turn).
+        if (reconstructedToolCalls.length > 0) anyToolCallFired = true
+
+        // #206 — empty-round handling. An empty round (no text, no tool
+        // calls) on round 0 just means the model said nothing; but on a
+        // round AFTER a tool call it means the model failed to reason
+        // over the tool results — the exact failure that produced Joe's
+        // "turn didn't finish cleanly" infinite loop (intermittent model
+        // flakiness after web_search). Two defenses, model-agnostic:
+        //   (a) retry the round ONCE before giving up — usually transient;
+        //   (b) NEVER persist an empty assistant message (content null +
+        //       no tool_calls). That row is a poison pill: replayed on the
+        //       next turn it makes the model echo the emptiness, which is
+        //       what made every "go on" re-hit the same dead end.
+        const isEmptyRound = assistantContent.trim() === '' && reconstructedToolCalls.length === 0
+        if (isEmptyRound && round > 0 && emptyRoundRetries < MAX_EMPTY_ROUND_RETRIES) {
+          emptyRoundRetries++
+          console.warn(
+            `[chat] #206 empty round ${round} after tool call (model=${model}, finish=${finishReason}) — retrying ${emptyRoundRetries}/${MAX_EMPTY_ROUND_RETRIES}`,
+          )
+          round-- // redo this round index on the next loop iteration
+          continue
+        }
+
         const assistantMsg: ORMessage = {
           role: 'assistant',
           content: assistantContent || null,
@@ -2148,10 +2195,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ? { tool_calls: reconstructedToolCalls }
             : {}),
         }
-        conversation.push(assistantMsg)
-        newMessages.push(assistantMsg)
-        emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
-        await persistInline(assistantMsg, roundUsage ?? undefined)
+        // #206 — only persist/keep a message that actually carries
+        // something (text or tool calls). Empty rounds are dropped so
+        // they can't poison the conversation history.
+        if (!isEmptyRound) {
+          conversation.push(assistantMsg)
+          newMessages.push(assistantMsg)
+          emit('assistant_end', { round, hasToolCalls: reconstructedToolCalls.length > 0 })
+          await persistInline(assistantMsg, roundUsage ?? undefined)
+        } else {
+          // Persistently empty even after the retry — record WHY for
+          // triage (#206/#204 diagnostic discipline). The tail-fallback
+          // below surfaces a user message; this is the server-side why.
+          turnIncompleteReason = `empty model response after ${round} round(s)/tool call(s) (model=${model}, finish=${finishReason ?? 'none'})`
+          console.warn(`[chat] #206 turn incomplete — ${turnIncompleteReason}`)
+        }
 
         if (finishReason === 'stop' || reconstructedToolCalls.length === 0) break
 
@@ -2329,7 +2387,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? `${continuationInfo.summary} That hit the per-turn time budget — continuing automatically.`
         : modelError
           ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
-          : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
+          // #206 — DROP the "say 'go on'" copy. That magic word was bad
+          // UX (Joe: "I don't want to have to prompt anything to tell it
+          // to continue") and didn't reliably resume. The server already
+          // retries an empty post-tool round (#206); if a turn still ends
+          // with no reply, surface a clean, honest message and let the
+          // user resend naturally. True invisible auto-resume (server
+          // backoff retries + client reconnect/resume) is the
+          // feat/server-side-turn-resilience overhaul.
+          : `I couldn't finish that one — your message is saved. Please send it again.`
       const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
       conversation.push(fallback)
       newMessages.push(fallback)
@@ -2391,15 +2457,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // surface the routed model in the response metadata. modelUsed is
     // NOT shown to the user; the client logs it / shows it in the
     // dev HUD and attaches it to the auto-bug diagnostic on errors.
-    const turnCostUsd = estimateTurnCostUsd(selectedTier, turnInputTokens, turnOutputTokens)
+    const chatFunction = classifyFunction({ imageCount: imageParts, toolCallsFired: anyToolCallFired })
+    const turnCostUsd = estimateTurnCostUsd(model, turnInputTokens, turnOutputTokens)
     console.log(
-      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} input=${turnInputTokens} output=${turnOutputTokens})`,
+      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens})`,
     )
 
     emit('final', {
       newMessages,
       modelUsed: model,
       modelTier: selectedTier,
+      chatFunction,
       ...(userImagesUploaded ? { userMessage: userRewritten } : {}),
       ...(friendlyModelError ? { modelError: friendlyModelError } : {}),
       // perf/model-routing-tiered — prefix the masked-error diagnostic
@@ -2407,6 +2475,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...(modelErrorDiagnostic
         ? { modelErrorDiagnostic: `[model=${model}] ${modelErrorDiagnostic}` }
         : {}),
+      // #206 — why a turn ended without a real reply (empty model response
+      // after a tool call). Non-user-facing; the client files it to the
+      // bug log so these become diagnosable instead of opaque.
+      ...(turnIncompleteReason ? { turnIncompleteReason: `[model=${model}] ${turnIncompleteReason}` } : {}),
       ...(friendlyPersistError ? { persistError: friendlyPersistError } : {}),
       // #127 — flag the trailing assistant bubble for the Continue
       // button. completedToolCount lets the client decide whether
