@@ -120,9 +120,15 @@ export function HealthPanel() {
           <Activity size={15} strokeWidth={1.75} /> Apple Health
         </h2>
         <p className="mt-1 text-xs text-slate-500">
-          Available only in the iOS app. Your Energy Balance card needs the iOS app to read calories
-          burned and weight.
+          Available only in the iOS app — Safari can&apos;t read HealthKit. The Energy Balance card
+          needs the iOS app to read calories burned and weight.
         </p>
+        <a
+          href="/ios/"
+          className="mt-3 inline-block rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white"
+        >
+          Install the iOS app
+        </a>
       </section>
     )
   }
