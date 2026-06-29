@@ -47,6 +47,17 @@ export interface EnergyResult {
   basal: EnergyDay[]
 }
 
+export interface HealthDiagnostics {
+  /** Running inside the native iOS shell (vs browser/PWA). */
+  native: boolean
+  /** The native HealthPlugin answered — i.e. it's compiled into this build. */
+  pluginResponds: boolean
+  /** HealthKit is available on the device. */
+  available: boolean
+  /** Raw bridge error when pluginResponds is false. */
+  error: string | null
+}
+
 export const WRITE_METRICS: WriteMetric[] = ['dietaryEnergy', 'protein', 'carbs', 'fat']
 export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnergy']
 
@@ -128,6 +139,30 @@ export const health = {
   async readEnergy(since: Date, until?: Date): Promise<EnergyResult> {
     if (!isNative()) return { active: [], basal: [] }
     return Native.readEnergy({ start: since.toISOString(), end: until?.toISOString() })
+  },
+
+  /**
+   * Non-swallowing diagnostic for the Settings status panel. Unlike
+   * isAvailable() (which returns false on any error), this surfaces WHY:
+   *  - native:false        → running in the browser/PWA (no HealthKit)
+   *  - pluginResponds:false → native shell is missing the HealthPlugin (the
+   *                           installed app build predates it → reinstall)
+   *  - available:false      → plugin present but HealthKit unavailable (e.g. iPad)
+   * The `error` is the raw bridge error (e.g. "Health plugin is not implemented").
+   */
+  async diagnose(): Promise<HealthDiagnostics> {
+    if (!isNative()) return { native: false, pluginResponds: false, available: false, error: null }
+    try {
+      const res = await Native.isAvailable()
+      return { native: true, pluginResponds: true, available: !!res?.available, error: null }
+    } catch (e) {
+      return {
+        native: true,
+        pluginResponds: false,
+        available: false,
+        error: e instanceof Error ? e.message : String(e),
+      }
+    }
   },
 
   /** kg → lb, for display (HealthKit stores canonical kg). */

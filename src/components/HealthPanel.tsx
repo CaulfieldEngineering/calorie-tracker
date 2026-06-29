@@ -1,32 +1,37 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Activity, RefreshCw } from 'lucide-react'
+import { App as CapApp } from '@capacitor/app'
 import {
   health,
   type HealthAuthStatus,
+  type HealthDiagnostics,
   type NutritionSample,
   type WriteMetric,
 } from '../lib/health'
 import {
   isHealthConnected,
+  isHealthNativePlatform,
   setHealthConnected,
   getHealthLastSync,
   setHealthLastSync,
 } from '../lib/health/connection'
 import { listEntries } from '../lib/api'
+import { reportError } from '../lib/errorReporter'
 import { localDate, parseEntryDateTime } from '../lib/time'
 
 /**
- * Apple Health — plumbing only (Phase 3).
+ * Apple Health — plumbing + diagnostics (Phase 3 / connect-bug triage).
  *
- * The In/Out/Net view moved to the Energy Balance dashboard card on the Diary
- * (Joe: "Settings is not the best spot for health metrics"). This panel is just
- * the connection controls: Connect / Connected + last-sync / Sync now /
- * Disconnect, with per-metric grant status tucked into a Details disclosure.
- * Renders an "iOS app only" note on web/PWA.
+ * The In/Out/Net view lives in the Energy Balance card. This panel is the
+ * connection controls plus a **diagnostics block** so a "Connect does nothing"
+ * report is never opaque: it shows the native build number and whether the
+ * HealthPlugin actually responds. The #1 cause of a dead Connect button is an
+ * installed app build that predates the plugin — the diagnostics make that
+ * visible and tell the user to reinstall.
  */
 
 export function HealthPanel() {
-  const [available, setAvailable] = useState<boolean | null>(null)
+  const native = isHealthNativePlatform()
   const [connected, setConnected] = useState(false)
   const [writeStatus, setWriteStatus] = useState<Record<WriteMetric, HealthAuthStatus> | null>(null)
   const [lastSync, setLastSync] = useState<number | null>(() => getHealthLastSync())
@@ -34,23 +39,34 @@ export function HealthPanel() {
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [diag, setDiag] = useState<HealthDiagnostics | null>(null)
+  const [buildInfo, setBuildInfo] = useState<string | null>(null)
+  const [diagTick, setDiagTick] = useState(0)
 
   useEffect(() => {
+    if (!native) return
     let cancelled = false
     void (async () => {
-      const av = await health.isAvailable()
+      const d = await health.diagnose()
       if (cancelled) return
-      setAvailable(av)
-      if (!av) return
-      const ws = await health.getWriteStatus()
-      if (cancelled) return
-      setWriteStatus(ws)
-      setConnected(isHealthConnected() || Object.values(ws).some((s) => s === 'granted'))
+      setDiag(d)
+      try {
+        const info = await CapApp.getInfo()
+        if (!cancelled) setBuildInfo(`${info.version} (build ${info.build})`)
+      } catch {
+        // getInfo unavailable — leave build unknown.
+      }
+      if (d.pluginResponds && d.available) {
+        const ws = await health.getWriteStatus()
+        if (cancelled) return
+        setWriteStatus(ws)
+        setConnected(isHealthConnected() || Object.values(ws).some((s) => s === 'granted'))
+      }
     })()
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [native, diagTick])
 
   async function connect() {
     setConnecting(true)
@@ -65,7 +81,14 @@ export function HealthPanel() {
         setError('Apple Health authorization was not granted.')
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+      // Capture in the bug system (same channel that caught #204) so a silent
+      // native failure leaves a trace even if the user can't read the console.
+      void reportError(`health connect failed: ${msg}`, {
+        component: 'health-panel',
+        detail: { flow: 'connect', buildInfo },
+      })
     } finally {
       setConnecting(false)
     }
@@ -76,7 +99,6 @@ export function HealthPanel() {
     setError(null)
     setSyncResult(null)
     try {
-      // Push today's logged meals → Apple Health nutrition samples.
       const entries = await listEntries({ from: localDate(), to: localDate() })
       const samples: NutritionSample[] = entries
         .filter((e) => (e.Calories ?? 0) > 0 || (e.Protein_g ?? 0) > 0)
@@ -109,11 +131,10 @@ export function HealthPanel() {
     setHealthConnected(false)
     setConnected(false)
     setSyncResult(null)
-    // Note: stored weight/energy rows clear with the Phase 4 server sync
-    // endpoints; for now this just stops local reads/writes.
   }
 
-  if (available === false) {
+  // ── Web / PWA — HealthKit doesn't exist in the browser. ──────────────────
+  if (!native) {
     return (
       <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight text-slate-100">
@@ -133,6 +154,9 @@ export function HealthPanel() {
     )
   }
 
+  // ── Native iOS shell ─────────────────────────────────────────────────────
+  const pluginMissing = diag != null && !diag.pluginResponds
+
   return (
     <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
       <div className="flex items-center justify-between">
@@ -146,7 +170,46 @@ export function HealthPanel() {
         )}
       </div>
 
-      {!connected ? (
+      {/* Diagnostics — always visible on native so a dead Connect is never opaque. */}
+      <div className="mt-3 rounded-md border border-slate-800/60 bg-slate-950/50 px-3 py-2 text-[11px]">
+        <div className="flex items-center justify-between">
+          <span className="uppercase tracking-wide text-slate-500">Diagnostics</span>
+          <button
+            type="button"
+            onClick={() => setDiagTick((n) => n + 1)}
+            className="text-slate-500 hover:text-slate-200"
+          >
+            <RefreshCw size={12} strokeWidth={1.75} />
+          </button>
+        </div>
+        <dl className="mt-1.5 space-y-0.5 font-mono tabular-nums text-slate-400">
+          <DiagRow k="App build" v={buildInfo ?? '…'} />
+          <DiagRow
+            k="HealthKit plugin"
+            v={diag == null ? '…' : diag.pluginResponds ? 'detected ✓' : 'not detected ✗'}
+            tone={diag == null ? undefined : diag.pluginResponds ? 'ok' : 'bad'}
+          />
+          <DiagRow
+            k="HealthKit on device"
+            v={diag == null ? '…' : diag.available ? 'available ✓' : 'unavailable ✗'}
+            tone={diag == null ? undefined : diag.available ? 'ok' : 'bad'}
+          />
+          {diag?.error && <DiagRow k="Error" v={diag.error} tone="bad" />}
+        </dl>
+      </div>
+
+      {pluginMissing ? (
+        <div className="mt-3 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+          This app build is missing the HealthKit plugin — it predates the Apple Health feature.
+          Reinstall the latest iOS app to enable Connect.
+          <a
+            href="/ios/"
+            className="mt-2 inline-block rounded-md bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-950 hover:bg-white"
+          >
+            Reinstall the iOS app
+          </a>
+        </div>
+      ) : !connected ? (
         <div className="mt-3">
           <p className="text-xs text-slate-500">
             Connect to push your logged meals to Apple Health and read your weight and calories burned
@@ -155,10 +218,10 @@ export function HealthPanel() {
           <button
             type="button"
             onClick={() => void connect()}
-            disabled={connecting || available === null}
+            disabled={connecting || diag == null}
             className="mt-3 rounded-md bg-slate-100 px-4 py-2 text-sm font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
           >
-            {connecting ? 'Connecting…' : 'Connect Apple Health'}
+            {connecting ? 'Connecting…' : diag == null ? 'Checking…' : 'Connect Apple Health'}
           </button>
         </div>
       ) : (
@@ -192,23 +255,16 @@ export function HealthPanel() {
           {writeStatus && (
             <details className="text-[11px] text-slate-500">
               <summary className="cursor-pointer select-none text-slate-400 hover:text-slate-200">
-                Details
+                Write access
               </summary>
-              <div className="mt-2 space-y-1">
-                <p className="text-slate-500">Write access (push to Apple Health):</p>
-                <ul className="grid grid-cols-2 gap-x-4 gap-y-0.5">
-                  {Object.entries(writeStatus).map(([metric, status]) => (
-                    <li key={metric} className="flex items-center justify-between">
-                      <span className="text-slate-400">{metric}</span>
-                      <span className={statusTone(status)}>{status}</span>
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-2 text-slate-600">
-                  iOS doesn&apos;t report read access. If weight or calories burned look missing, check
-                  iOS Settings → Privacy &amp; Security → Health → Calorie Tracker.
-                </p>
-              </div>
+              <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-0.5">
+                {Object.entries(writeStatus).map(([metric, status]) => (
+                  <li key={metric} className="flex items-center justify-between">
+                    <span className="text-slate-400">{metric}</span>
+                    <span className={statusTone(status)}>{status}</span>
+                  </li>
+                ))}
+              </ul>
             </details>
           )}
         </div>
@@ -220,6 +276,16 @@ export function HealthPanel() {
         </div>
       )}
     </section>
+  )
+}
+
+function DiagRow({ k, v, tone }: { k: string; v: string; tone?: 'ok' | 'bad' }) {
+  const color = tone === 'ok' ? 'text-emerald-400' : tone === 'bad' ? 'text-amber-400' : 'text-slate-300'
+  return (
+    <div className="flex items-baseline justify-between gap-2">
+      <dt className="text-slate-500">{k}</dt>
+      <dd className={`text-right ${color}`}>{v}</dd>
+    </div>
   )
 }
 
