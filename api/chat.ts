@@ -2372,7 +2372,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? `${continuationInfo.summary} That hit the per-turn time budget — continuing automatically.`
         : modelError
           ? `Something went wrong on my end — ${friendlyifyModelError(modelError)} Your message is saved; try again in a moment.`
-          : `I started working on that but the turn didn't finish cleanly. Your message is saved — say "go on" or restate what you want and I'll pick it up.`
+          // #206 — DROP the "say 'go on'" copy. That magic word was bad
+          // UX (Joe: "I don't want to have to prompt anything to tell it
+          // to continue") and didn't reliably resume. The server already
+          // retries an empty post-tool round (#206); if a turn still ends
+          // with no reply, surface a clean, honest message and let the
+          // user resend naturally. True invisible auto-resume (server
+          // backoff retries + client reconnect/resume) is the
+          // feat/server-side-turn-resilience overhaul.
+          : `I couldn't finish that one — your message is saved. Please send it again.`
       const fallback: ORMessage = { role: 'assistant', content: fallbackContent }
       conversation.push(fallback)
       newMessages.push(fallback)
