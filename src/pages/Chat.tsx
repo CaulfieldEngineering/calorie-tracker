@@ -1171,6 +1171,16 @@ export function ChatPage() {
       if (res.modelUsed) {
         setLastRouted({ model: res.modelUsed, tier: res.modelTier })
       }
+      // #206 — the turn ended without a real reply (empty after a tool
+      // call). The fallback bubble already tells the user; file the
+      // server's reason to the bug log so we can see WHY (these used to
+      // be opaque).
+      if (res.turnIncompleteReason) {
+        void reportError('chat turn incomplete — empty model response after tool (#206)', {
+          component: 'chat',
+          detail: { flow: 'chat-call', stage: 'turn-incomplete', diagnostic: res.turnIncompleteReason },
+        })
+      }
 
       if (queuedDeletions.length > 0) {
         clearDeletions(queuedDeletions.map((q) => q.entryId))

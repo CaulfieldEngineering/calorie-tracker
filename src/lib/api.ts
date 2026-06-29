@@ -109,14 +109,22 @@ export interface ChatResponse {
    */
   modelErrorDiagnostic?: string
   /**
-   * perf/model-routing-tiered — the OpenRouter model the server
-   * autonomously routed this turn to, and its tier. NOT user-facing
-   * (no model picker / disclaimer). Used by the dev HUD (`?debug=1`)
-   * and attached to the auto-bug diagnostic on errors so triage can
-   * see which tier was in play.
+   * perf/model-routing — the OpenRouter model the server autonomously
+   * routed this turn to, its tier, and the `function` it performed. NOT
+   * user-facing (no model picker / disclaimer). Used by the dev HUD
+   * (`?debug=1`), the upcoming cost tracker, and the auto-bug diagnostic.
    */
   modelUsed?: string
-  modelTier?: 'haiku' | 'sonnet' | 'opus'
+  modelTier?: 'tier1_chat' | 'tier2_vision' | 'tier3_agentic'
+  chatFunction?: 'chat' | 'photo_analysis' | 'agentic'
+  /**
+   * #206 — set when the turn ended without a real assistant reply (the
+   * model returned empty after a tool call, even after a retry). The
+   * "turn didn't finish cleanly" fallback bubble is shown to the user;
+   * this carries the non-user-facing reason for the bug log so the
+   * failure mode is diagnosable.
+   */
+  turnIncompleteReason?: string
   /**
    * Set when the server's soft-watchdog (#134) fired AND we want the
    * client to render a "Continue" affordance instead of the red error
