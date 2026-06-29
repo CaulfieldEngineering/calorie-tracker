@@ -10,6 +10,12 @@ import {
   type ModelTier,
 } from './_lib/model-router.js'
 import {
+  MAX_TURN_DURATION_S,
+  SOFT_TIMEOUT_MS,
+  MAX_TOOL_ROUNDS,
+  MAX_CONSECUTIVE_ASSISTANTS,
+} from './_lib/turn-limits.js'
+import {
   createRecord,
   getAuthHeadersFromRequest,
   getServerCircuitState,
@@ -45,10 +51,9 @@ const TOOLS =
     : RAW_TOOLS
 import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
-// Bumped from 5 → 8 (devnote #65) so a "delete all my X entries" flow
-// can list_entries → delete_food_entries → ack within budget even if
-// the model wants an extra clarifying round in the middle.
-const MAX_TOOL_ROUNDS = 8
+// MAX_TOOL_ROUNDS, SOFT_TIMEOUT_MS, MAX_CONSECUTIVE_ASSISTANTS and the
+// maxDuration ceiling now live in ./_lib/turn-limits.ts (the single knob
+// — feat/server-side-turn-resilience). Imported above.
 
 /**
  * History compaction:
@@ -1058,7 +1063,18 @@ async function persistMessage(
  * response that would never arrive, and the user saw nothing happen
  * for several minutes until they navigated away.
  */
+// feat/server-side-turn-resilience — this literal is the ONE value that
+// can't be derived: Vercel reads `config.maxDuration` by static analysis
+// at build time, so it must be a literal (not an imported constant). It
+// MUST equal MAX_TURN_DURATION_S in ./_lib/turn-limits.ts. To go Pro:
+// set both to 300 (and MAX_TURN_DURATION_MS to 300_000). The assertion
+// below logs loudly if they ever drift.
 export const config = { maxDuration: 60 }
+if (config.maxDuration !== MAX_TURN_DURATION_S) {
+  console.error(
+    `[turn-limits] DRIFT: config.maxDuration=${config.maxDuration}s but MAX_TURN_DURATION_S=${MAX_TURN_DURATION_S}s — update the maxDuration literal in api/chat.ts to match the knob in turn-limits.ts`,
+  )
+}
 
 /**
  * Casual-message detector for context-block suppression (devnote
@@ -1492,7 +1508,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
    * The AbortController's signal is plumbed into callOpenRouterStream
    * so a slow OR call also gets cancelled when the watchdog fires.
    */
-  const SOFT_TIMEOUT_MS = 55_000
+  // SOFT_TIMEOUT_MS is derived from the maxDuration knob (turn-limits.ts).
   const orAbort = new AbortController()
   let softTimedOut = false
   const watchdogTimer = setTimeout(() => {
@@ -1694,11 +1710,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     //
     // The token audit (#143) found that the 6/14 runaway emitted 51
     // assistant rows for one user msg — well above any legitimate
-    // tool-loop budget. 10 is past MAX_TOOL_ROUNDS=8 (server
-    // per-invocation cap) plus a couple of MAX_AUTO_CONTINUE=5
-    // chain extensions — i.e. anything legitimate would have
-    // finished well before this triggers.
-    const MAX_CONSECUTIVE_ASSISTANTS = 10
+    // tool-loop budget. MAX_CONSECUTIVE_ASSISTANTS (turn-limits.ts) is
+    // kept ABOVE MAX_TOOL_ROUNDS so a single legit long turn (one
+    // assistant row per round) can't trip this guard on the next
+    // auto-continue — while still catching a real retry storm.
     let consecutiveAssistantsSinceUser = 0
     for (let i = historyRows.length - 1; i >= 0; i--) {
       const role = historyRows[i].Role as string | undefined
