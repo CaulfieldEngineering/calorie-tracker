@@ -56,6 +56,35 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-06-29 19:08 EDT — Claude Dispatch — Health Connect dead in NATIVE app → diagnostics + root cause
+- **What:** Joe corrected me — he's **in the native app**, and Connect still does
+  nothing. Added a non-swallowing `health.diagnose()` and a **Diagnostics block**
+  in Settings → Apple Health (always visible on native): app build number
+  (`App.getInfo()`), "HealthKit plugin detected ✓/✗", "HealthKit on device ✓/✗",
+  and the raw bridge error. Fixed HealthPanel to branch on the **synchronous**
+  native check (not `isAvailable()===false`, which a missing-plugin native shell
+  also returns — it was wrongly showing the "Safari" message to native users).
+  When the plugin isn't detected, the panel now says "this build predates the
+  feature — reinstall" + link. Connect failures now also `reportError()` to the
+  bug system.
+- **Why / ROOT CAUSE (high confidence):** the shipped build is correct — OTA
+  `1.0.20` (commit `be4b0c4`, build run 2026-06-25) has HealthPlugin registered
+  (4 pbxproj refs), the `com.apple.developer.healthkit` entitlement, and both
+  Info.plist usage strings, and it signed successfully. **But the prior native
+  build was 2026-06-14 (widgets), before the plugin (06-24).** If Joe installed
+  before 06-25, his native shell has no HealthPlugin → `isAvailable()` throws
+  "not implemented" → swallowed to false → Connect can't work. The web JS is
+  always current (remote-URL); the Swift layer is frozen at install time.
+- **Files/area:** `src/lib/health/index.ts` (`diagnose()` + `HealthDiagnostics`),
+  `src/components/HealthPanel.tsx`.
+- **Status:** branch `fix/health-connect-diagnostics` → PR/merge. tsc/lint clean,
+  277 tests; web path verified (install link, diagnostics native-only, no crash).
+- **Coordination / for Joe:** Open Settings → Apple Health on the phone and read
+  the Diagnostics block. If **App build < 20** or **plugin not detected** →
+  reinstall from `/ios/` (build 20 has it). If build = 20 and plugin still not
+  detected → real plugin-registration bug, investigate next. Native build number
+  was previously invisible — that gap is what hid this.
+
 ### 2026-06-29 18:59 EDT — Claude Dispatch — Hotfix: Health "Connect" never a dead end on web
 - **What:** In web/PWA (Safari, `Capacitor.isNativePlatform()===false`) the Energy
   Balance card's HealthKit "Out" now shows an explanatory note + an **"Install the
