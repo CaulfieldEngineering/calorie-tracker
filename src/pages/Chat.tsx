@@ -47,6 +47,7 @@ import { Camera as CameraIcon, Square as StopIcon } from 'lucide-react'
 import { ImageLightbox } from '../components/ImageLightbox'
 import { Markdown } from '../components/Markdown'
 import { PageHeader } from '../components/PageHeader'
+import { EnergyBalanceCard } from '../components/EnergyBalanceCard'
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -1794,6 +1795,15 @@ export function ChatPage() {
           routed: {lastRouted.tier ?? '?'} · {lastRouted.model.replace('anthropic/', '')}
         </div>
       )}
+
+      {/* Energy Balance — compact today card pinned in the Chat header (#health
+          Phase 3). Sits outside the message scroller so it stays visible (the
+          log auto-scrolls to the latest message). */}
+      <div className="px-4 pt-3 md:px-6">
+        <div className="mx-auto max-w-3xl lg:max-w-4xl">
+          <EnergyBalanceCard range="day" compact />
+        </div>
+      </div>
 
       <div
         ref={scrollRef}
