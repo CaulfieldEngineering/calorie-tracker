@@ -187,6 +187,74 @@ export function SettingsPage() {
           </section>
 
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Energy Goal</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Where the Energy Balance card turns green. Net = calories in − calories burned
+              (active + basal).
+            </p>
+            <div className="mt-4 grid grid-cols-4 gap-1" role="tablist" aria-label="Energy goal type">
+              {(['maintenance', 'deficit', 'surplus', 'custom'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="tab"
+                  aria-selected={settings.energyGoalType === t}
+                  onClick={() => update('energyGoalType', t)}
+                  className={`rounded-md px-2 py-1.5 text-[11px] capitalize transition-colors ${
+                    settings.energyGoalType === t
+                      ? 'bg-slate-800 text-slate-100'
+                      : 'text-slate-500 hover:text-slate-300'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3">
+              {settings.energyGoalType === 'maintenance' && (
+                <p className="text-xs text-slate-500">Aiming for net 0 — eat roughly what you burn.</p>
+              )}
+              {(settings.energyGoalType === 'deficit' || settings.energyGoalType === 'surplus') && (
+                <div className="flex items-center gap-2">
+                  {(settings.energyGoalType === 'deficit' ? [250, 500, 750] : [250, 500]).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => update('energyGoalKcal', v)}
+                      className={`rounded-md border px-3 py-1.5 text-xs tabular-nums transition-colors ${
+                        Math.abs(settings.energyGoalKcal) === v
+                          ? 'border-slate-600 bg-slate-800 text-slate-100'
+                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      {settings.energyGoalType === 'deficit' ? '−' : '+'}
+                      {v}
+                    </button>
+                  ))}
+                  <span className="text-[11px] text-slate-600">kcal/day</span>
+                </div>
+              )}
+              {settings.energyGoalType === 'custom' && (
+                <label className="grid max-w-[12rem] gap-1.5">
+                  <span className="text-[11px] uppercase tracking-wide text-slate-500">
+                    Net target (kcal)
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={settings.energyGoalKcal}
+                    onChange={(e) => update('energyGoalKcal', Number(e.target.value))}
+                    className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-slate-600 focus:outline-none"
+                  />
+                  <span className="text-[11px] text-slate-600">
+                    Negative = deficit, positive = surplus.
+                  </span>
+                </label>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold tracking-tight text-slate-100">Reminders</h2>
               <button
