@@ -56,6 +56,21 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-06-29 21:36 EDT — Claude Dispatch — Removed Energy Balance card from Chat (Diary-only now)
+- **What:** Removed `<EnergyBalanceCard>` (+ its import) from `src/pages/Chat.tsx`.
+  The card is **Diary-only** now. Component is unchanged and still reused by Diary
+  (day/week/month); only the Chat consumer is gone. Chat is back to header →
+  message stream → composer.
+- **Why:** Joe: "Why do we have this card in front of the chat?" It pushed his
+  meals down and showed a half-empty card (no AH connection). My scope-creep —
+  the original direction was AH data on **Diary only**.
+- **Files/area:** `src/pages/Chat.tsx` (removal only).
+- **Status:** branch `fix/remove-energy-balance-from-chat` → merge. tsc clean,
+  277 tests; verified in dev (Chat has no card, Diary still does, no console errors).
+- **Coordination — DO NOT re-add the card to Chat.** It lives only on Diary by
+  design. (The `compact` mode on EnergyBalanceCard is now unused but kept for
+  potential reuse.)
+
 ### 2026-06-29 19:08 EDT — Claude Dispatch — Health Connect dead in NATIVE app → diagnostics + root cause
 - **What:** Joe corrected me — he's **in the native app**, and Connect still does
   nothing. Added a non-swallowing `health.diagnose()` and a **Diagnostics block**
