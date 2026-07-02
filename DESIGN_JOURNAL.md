@@ -49,8 +49,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-07-02 10:26 EDT | Clean Diary (In/Out/Deficit + macros + weight) via **auto-BMR basal** — root-caused the perpetual dead "Connect" CTA to the false "HealthKit emits basal automatically" assumption (Joe has a Whoop, no Watch → AH has no basal). Basal now computed (Mifflin-St Jeor) so Out never blanks; AH is optional (adds active + weight). | `src/lib/settings.ts`, NEW `src/lib/health/bmr-calculator.ts`, `src/lib/health/useEnergyData.ts` + `energy-balance.ts` (comments only), `EnergyBalanceCard.tsx`, `src/pages/Settings.tsx` | `feat/diary-bmr-energy` | **Reads AH + computes BMR LIVE per session — does NOT touch the (unapplied) EnergyDaily/WeightSamples tables Dispatch is redesigning for Whoop.** Does not touch `HealthPanel.tsx` or the native connect flow. Coordinated: this is the Diary consumer of the health lib, not the health lib's native/persistence internals. |
-| Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these |
+| Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
@@ -81,10 +80,11 @@ _Clear your row when the work ships or you stop. One row per active thread._
   `src/components/EnergyBalanceCard.tsx` (rewrite), `src/pages/Settings.tsx` (Profile
   section + `NullableNumberField`). Tests: NEW `bmr-calculator.test.ts` +
   `useEnergyData.test.ts` (day-build). Plan file: `quirky-snacking-tome`.
-- **Status:** on branch `feat/diary-bmr-energy`. `tsc -b` clean, `vite build` clean,
-  **288 tests green** (277 + 11 new). Lint: my files clean (pre-existing
-  set-state-in-effect errors remain in `EntryDetailModal.tsx`/`Chat.tsx`, untouched).
-  Not yet committed/PR'd pending Joe's go-ahead.
+- **Status:** **MERGED to main via PR #14** (merge `c68d172`, 2026-07-02). `tsc -b`
+  clean, `vite build` clean, **288 tests green** (277 + 11 new). Lint: my files clean
+  (pre-existing set-state-in-effect errors remain in `EntryDetailModal.tsx`/`Chat.tsx`,
+  untouched). Deploying to prod for Joe to test on device. **Action for Joe:** enter
+  Settings → Profile (height/age/sex/weight) so Out computes.
 - **Coordination — for Dispatch:** I deliberately kept this to the **Diary consumer
   of the health lib** and read AH + compute BMR **LIVE per session** — I did **NOT**
   touch `HealthPanel.tsx`, the native connect flow, or the unapplied
