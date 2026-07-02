@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { health, type WeightSample } from './index'
 import type { DailyEnergy, EnergyGoal } from './energy-balance'
 import { isEnergyDemo, isHealthConnected, getHealthLastSync } from './connection'
-import { loadSettings } from '../settings'
+import { computeBmr, lbToKg } from './bmr-calculator'
+import { loadSettings, saveSettings } from '../settings'
 import { listEntries } from '../api'
 import { entryLocalDate, localDate, localOffsetMinutes, shiftDateString } from '../time'
 import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
@@ -66,11 +67,44 @@ function demoDays(windowDays: number): { days: DailyEnergy[]; weightSeries: Weig
   return { days, weightSeries }
 }
 
+/** One day's food-derived totals, keyed by local date. */
+export type DayMacros = { consumed: number; protein: number; carbs: number; fat: number }
+
 /**
- * Loads the last `windowDays` days of energy (consumed from the diary, burned
- * from HealthKit) plus a weight series. Energy In always loads (works on web);
- * Out/weight need HealthKit, so off-device those days carry null energy and are
- * excluded from averages. Recomputes on meal log + foreground.
+ * Assemble the per-day energy series (pure — unit-tested directly).
+ *
+ * Basal is the profile-derived BMR (constant across the window), NOT Apple
+ * Health — HealthKit has no basal without a wearable. Active comes from Apple
+ * Health only when it's available AND connected (`healthReady`); otherwise 0.
+ * When the profile is incomplete (`bmr == null`) the day carries null energy —
+ * the same "no data" shape the averages already exclude — so the Diary shows a
+ * "complete your profile" hint rather than a wrong Out.
+ */
+export function buildDailyEnergy(params: {
+  days: string[]
+  macrosByDay: Map<string, DayMacros>
+  activeByDay: Map<string, number>
+  bmr: number | null
+  healthReady: boolean
+}): DailyEnergy[] {
+  const { days, macrosByDay, activeByDay, bmr, healthReady } = params
+  return days.map((day) => {
+    const m = macrosByDay.get(day) ?? { consumed: 0, protein: 0, carbs: 0, fat: 0 }
+    const energy =
+      bmr != null
+        ? { active: healthReady ? (activeByDay.get(day) ?? 0) : 0, basal: bmr }
+        : { active: null, basal: null }
+    return { day, consumed: m.consumed, protein: m.protein, carbs: m.carbs, fat: m.fat, ...energy }
+  })
+}
+
+/**
+ * Loads the last `windowDays` days of energy plus a weight series. Energy In +
+ * macros come from the diary (always, works on web). Energy Out = basal (BMR
+ * computed from the Settings profile — works everywhere, no wearable needed) +
+ * active (Apple Health, 0 when disconnected/off-device). Weight still needs
+ * HealthKit. Days without a computable BMR (profile incomplete) carry null
+ * energy and are excluded from averages. Recomputes on meal log + foreground.
  */
 export function useEnergyData(windowDays: number): EnergyData {
   const demo = isEnergyDemo()
@@ -103,7 +137,6 @@ export function useEnergyData(windowDays: number): EnergyData {
     const offset = localOffsetMinutes()
 
     // Energy In + macros — diary, always available.
-    type DayMacros = { consumed: number; protein: number; carbs: number; fat: number }
     const macrosByDay = new Map<string, DayMacros>()
     try {
       const entries = await listEntries({ from: start, to: today, offsetMinutes: offset })
@@ -120,13 +153,13 @@ export function useEnergyData(windowDays: number): EnergyData {
       setError(e instanceof Error ? e.message : String(e))
     }
 
-    // Energy Out + weight — HealthKit only.
+    // Active energy + weight — HealthKit only. (Basal is computed below from
+    // the profile, not read from Health.)
     const av = await health.isAvailable()
     setAvailable(av)
     const conn = isHealthConnected()
     setConnected(conn)
     const activeByDay = new Map<string, number>()
-    const basalByDay = new Map<string, number>()
     let weights: WeightSample[] = []
     if (av && conn) {
       try {
@@ -135,24 +168,41 @@ export function useEnergyData(windowDays: number): EnergyData {
           health.readEnergy(startDate),
           health.readWeight(startDate),
         ])
+        // energyRes.basal is intentionally ignored — HealthKit has no basal
+        // without an Apple Watch, and the BMR estimate is authoritative here.
         for (const r of energyRes.active) activeByDay.set(r.day, r.kcal)
-        for (const r of energyRes.basal) basalByDay.set(r.day, r.kcal)
         weights = w
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       }
     }
 
-    const built: DailyEnergy[] = enumerateDays(start, today).map((day) => {
-      const m = macrosByDay.get(day) ?? { consumed: 0, protein: 0, carbs: 0, fat: 0 }
-      const basal = basalByDay.get(day)
-      // A real energy day needs a positive basal (profile-derived); active can
-      // legitimately be 0 without a wearable. Missing/zero basal = no data.
-      const energy =
-        av && conn && basal != null && basal > 0
-          ? { active: activeByDay.get(day) ?? 0, basal }
-          : { active: null, basal: null }
-      return { day, consumed: m.consumed, protein: m.protein, carbs: m.carbs, fat: m.fat, ...energy }
+    // Basal = BMR from the Settings profile. Best-effort: refresh the stored
+    // BMR weight from the latest Apple Health reading so basal tracks real
+    // weight; when Health is disconnected we keep the stored value so Out stays
+    // populated. The value-diff guard avoids a write on every refresh.
+    const settings = loadSettings()
+    let weightLbForBmr = settings.weightLb
+    if (weights.length) {
+      const latestLb = Math.round(health.kgToLb(weights[weights.length - 1].kg) * 10) / 10
+      if (latestLb !== settings.weightLb) {
+        weightLbForBmr = latestLb
+        saveSettings({ ...settings, weightLb: latestLb })
+      }
+    }
+    const bmr = computeBmr({
+      heightCm: settings.heightCm,
+      ageYears: settings.ageYears,
+      sex: settings.sex,
+      weightKg: weightLbForBmr != null ? lbToKg(weightLbForBmr) : null,
+    })
+
+    const built = buildDailyEnergy({
+      days: enumerateDays(start, today),
+      macrosByDay,
+      activeByDay,
+      bmr,
+      healthReady: av && conn,
     })
 
     setDays(built)

@@ -6,10 +6,13 @@
  * can stay dumb and Joe can tune thresholds with live feedback without
  * touching React.
  *
- * Note on basal vs active (Joe has no wearable): HealthKit emits
- * basalEnergyBurned automatically from the Health profile (age/sex/height/
- * weight), so Out is meaningful even when active is 0. The card surfaces the
- * split and labels active honestly; the math here just sums them.
+ * Note on basal vs active (Joe has no wearable): contrary to a long-standing
+ * misconception, HealthKit does NOT derive basalEnergyBurned from the Health
+ * profile without an Apple Watch — for a Whoop/no-watch user, Apple Health has
+ * no basal at all. So the app computes basal itself via Mifflin-St Jeor from
+ * the Settings profile (see `bmr-calculator.ts` + `useEnergyData.ts`); Apple
+ * Health contributes only *active* energy and weight. The math here just sums
+ * whatever active + basal it's handed, and the card labels active honestly.
  */
 
 export type EnergyGoalType = 'maintenance' | 'deficit' | 'surplus' | 'custom'
@@ -133,9 +136,10 @@ export function formatGoal(goal: EnergyGoal): string {
 }
 
 /**
- * One day's energy. `active`/`basal` are null when HealthKit had no energy
- * data for that day (web, not connected, or before the profile existed) — such
- * days are excluded from averages rather than zero-padded.
+ * One day's energy. `basal` is the profile-derived BMR; `active` is Apple
+ * Health active energy (0 without a wearable). Both are null only when the
+ * profile is incomplete (no computable BMR) — such days are excluded from
+ * averages rather than zero-padded.
  */
 export interface DailyEnergy {
   day: string // YYYY-MM-DD local
@@ -157,7 +161,7 @@ export interface AverageBalance {
   windowDays: number
   /** Days with at least one food entry (consumed > 0). */
   loggedDays: number
-  /** Days with HealthKit energy data. */
+  /** Days with computable energy (BMR available → profile complete). */
   energyDays: number
   /** Days with BOTH — the basis for avgNet. */
   netDays: number
