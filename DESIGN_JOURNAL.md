@@ -49,7 +49,6 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-07-02 12:03 EDT | Chat day-separation: visual day-rule dividers at midnight + server-side day markers in the model's history (root cause of "AI mentions yesterday's food": rowToMessage drops CreatedAt → model sees one flat undated stream) | `src/lib/chat-helpers.ts`, `src/pages/Chat.tsx` (divider render), `api/chat.ts` (history mapping + prompt), tests | `feat/chat-day-separation` | Not touching health/energy surfaces. api/ change → will run standalone tsc over api files before shipping (the #204 rule). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
@@ -83,7 +82,8 @@ _Clear your row when the work ships or you stop. One row per active thread._
   render), `api/chat.ts` (annotateNewDayMarkers, weekdayName, buildTemporalContext,
   BASE_SYSTEM, summarizer), tests in `src/lib/chat-helpers.test.ts` +
   `api/chat.test.ts`.
-- **Status:** branch `feat/chat-day-separation` → PR/merge. `tsc -b` + build clean,
+- **Status:** **MERGED to main via PR #16** (merge `1aa4fe0`, 2026-07-02).
+  `tsc -b` + build clean,
   **313 tests green** (296 + 17 new). **api/ standalone tsc: zero NEW errors** —
   note there are **39 pre-existing latent type errors** in api/ (tools.ts
   ToolContext.auth, chat.ts toolResult unknowns, etc.) visible under
