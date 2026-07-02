@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  dividerKind,
+  formatDayDivider,
   previewText,
   shouldShowDivider,
   formatDivider,
@@ -52,6 +54,63 @@ describe('shouldShowDivider', () => {
 
   it('SAME_BUCKET_MS is exactly 1 hour', () => {
     expect(SAME_BUCKET_MS).toBe(60 * 60 * 1000)
+  })
+})
+
+describe('dividerKind', () => {
+  it("classifies the first message as 'day'", () => {
+    expect(dividerKind(null, 1_700_000_000_000)).toBe('day')
+  })
+
+  it('returns null when the same-day gap is under one hour', () => {
+    const t1 = new Date('2026-05-17T12:00:00Z').getTime()
+    expect(dividerKind(t1, t1 + 59 * 60 * 1000)).toBeNull()
+  })
+
+  it("classifies a same-day gap over one hour as 'time'", () => {
+    const t1 = new Date('2026-05-17T12:00:00Z').getTime()
+    expect(dividerKind(t1, t1 + 61 * 60 * 1000)).toBe('time')
+  })
+
+  it("classifies a calendar-day change as 'day' even on a short gap", () => {
+    const t1 = new Date('2026-05-17T23:59:00').getTime() // local times — day
+    const t2 = new Date('2026-05-18T00:01:00').getTime() // boundary is local
+    expect(dividerKind(t1, t2)).toBe('day')
+  })
+
+  it('agrees with shouldShowDivider', () => {
+    const t1 = new Date('2026-05-17T12:00:00Z').getTime()
+    for (const t2 of [t1 + 10_000, t1 + 61 * 60 * 1000, t1 + 30 * 60 * 60 * 1000]) {
+      expect(shouldShowDivider(t1, t2)).toBe(dividerKind(t1, t2) !== null)
+    }
+  })
+})
+
+describe('formatDayDivider', () => {
+  // Pin "now" so the relative labels are stable. Local-midday avoids any
+  // date-boundary ambiguity.
+  const now = new Date('2026-05-17T12:00:00')
+
+  it("labels the current day 'Today' (date only, no time)", () => {
+    expect(formatDayDivider(new Date('2026-05-17T08:30:00').getTime(), now)).toBe('Today')
+  })
+
+  it("labels the previous day 'Yesterday'", () => {
+    expect(formatDayDivider(new Date('2026-05-16T21:00:00').getTime(), now)).toBe('Yesterday')
+  })
+
+  it('uses the weekday inside a week', () => {
+    const ts = new Date('2026-05-13T10:00:00').getTime()
+    expect(formatDayDivider(ts, now)).toBe(
+      new Date(ts).toLocaleDateString(undefined, { weekday: 'long' }),
+    )
+  })
+
+  it('uses an absolute date with year beyond a week', () => {
+    const ts = new Date('2026-04-02T10:00:00').getTime()
+    expect(formatDayDivider(ts, now)).toBe(
+      new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+    )
   })
 })
 

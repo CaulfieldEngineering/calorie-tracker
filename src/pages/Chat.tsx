@@ -25,11 +25,12 @@ import {
   type QueuedChatMessage,
 } from '../lib/chat-error'
 import {
+  dividerKind,
+  formatDayDivider,
   formatDivider,
   hasVisibleAssistantReply,
   previewText,
   shouldFireTimeoutWatchdog,
-  shouldShowDivider,
   TIMEOUT_BANNER_MESSAGE,
 } from '../lib/chat-helpers'
 import {
@@ -952,10 +953,12 @@ export function ChatPage() {
     return m
   }, [messages])
 
-  /** Interleave date/time dividers between message groups, iMessage-style. */
+  /** Interleave date/time dividers between message groups, iMessage-style.
+   *  Day boundaries get a full-width rule ('day'); same-day gaps keep the
+   *  subtle centered time label ('time'). */
   const items = useMemo(() => {
     type Item =
-      | { kind: 'divider'; key: string; label: string }
+      | { kind: 'divider'; key: string; label: string; style: 'day' | 'time' }
       | { kind: 'message'; key: string; message: ChatMessage }
     const out: Item[] = []
     let prevTime: number | null = null
@@ -964,11 +967,13 @@ export function ChatPage() {
         out.push({ kind: 'message', key: m.id, message: m })
         continue
       }
-      if (shouldShowDivider(prevTime, m.createdAt)) {
+      const style = dividerKind(prevTime, m.createdAt)
+      if (style) {
         out.push({
           kind: 'divider',
           key: `d-${m.id}`,
-          label: formatDivider(m.createdAt, prevTime),
+          style,
+          label: style === 'day' ? formatDayDivider(m.createdAt) : formatDivider(m.createdAt, prevTime),
         })
       }
       out.push({ kind: 'message', key: m.id, message: m })
@@ -1821,12 +1826,22 @@ export function ChatPage() {
         <div ref={scrollContentRef} className="mx-auto flex max-w-3xl flex-col gap-4 lg:max-w-4xl lg:gap-5">
           {items.map((it) =>
             it.kind === 'divider' ? (
-              <div
-                key={it.key}
-                className="flex justify-center py-1 text-[11px] uppercase tracking-wide text-slate-600"
-              >
-                {it.label}
-              </div>
+              it.style === 'day' ? (
+                // Day boundary — full-width rule so a new day is unmissable
+                // (the user starts each morning mid-thread, no greeting).
+                <div key={it.key} role="separator" aria-label={it.label} className="flex items-center gap-3 py-2">
+                  <span aria-hidden="true" className="h-px flex-1 bg-slate-800/60" />
+                  <span className="text-[11px] uppercase tracking-wide text-slate-500">{it.label}</span>
+                  <span aria-hidden="true" className="h-px flex-1 bg-slate-800/60" />
+                </div>
+              ) : (
+                <div
+                  key={it.key}
+                  className="flex justify-center py-1 text-[11px] uppercase tracking-wide text-slate-600"
+                >
+                  {it.label}
+                </div>
+              )
             ) : (
               <ChatItem
                 key={it.key}
