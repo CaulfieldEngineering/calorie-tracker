@@ -49,11 +49,45 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code | 2026-07-02 11:38 EDT | Settings overhaul + profile hardening: birth date replaces stored age (age computed, auto-updates), weight field locks to Apple Health when connected, Settings page decluttered (Goals merge, App card, reorder) | `src/lib/settings.ts`, `src/lib/health/bmr-calculator.ts` (+`ageFromBirthDate`), `src/lib/health/useEnergyData.ts` (1-line), `src/pages/Settings.tsx` (layout), `EnergyBalanceCard.tsx` (copy) | `feat/settings-overhaul-birthdate` | `HealthPanel.tsx` untouched (only repositioned in the page). Reads `isHealthConnected`/`isHealthNativePlatform` from connection.ts (read-only). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-07-02 11:44 EDT — Claude Code — Settings overhaul: birth date replaces stored age; weight locks to Apple Health; page decluttered
+- **What:** (1) The BMR profile now stores a **birth date** (`birthDate`
+  "YYYY-MM-DD") instead of a static age — age is derived at read time via a new
+  pure `ageFromBirthDate()` in `bmr-calculator.ts`, so it never goes stale.
+  `loadSettings()` soft-migrates a legacy stored `ageYears` to an approximate
+  Jan-1 birth date (age stays correct at migration time) so Out doesn't blank.
+  (2) The Profile **weight field locks** (read-only + "Synced from Apple
+  Health") when the app runs native AND Health is connected AND a synced value
+  exists — AH is the weight source of truth; the empty-value case stays
+  editable so BMR can't get bricked. (3) **Settings page decluttered**: new
+  order Profile → Goals → Apple Health → Reminders → AI → App → Account;
+  "Daily Targets" + "Energy Goal" merged into one **Goals** card; Camera toggle,
+  What's new, Dev Notes, and the iOS-updates link merged into one **App** card
+  (divided rows); footer iOS link removed (now an App row).
+- **Why:** Joe: settings getting cluttered; wanted age locked to a birth date
+  and weight locked to AH when connected.
+- **Files/area:** `src/lib/settings.ts` (field swap + migration),
+  `src/lib/health/bmr-calculator.ts` (+`ageFromBirthDate`),
+  `src/lib/health/useEnergyData.ts` (derive age, 1 line), `src/pages/Settings.tsx`
+  (layout overhaul), `EnergyBalanceCard.tsx` (hint copy "age" → "birth date").
+  Tests: +`src/lib/settings.test.ts` (migration) and ageFromBirthDate cases in
+  `bmr-calculator.test.ts`.
+- **Status:** branch `feat/settings-overhaul-birthdate` → PR/merge to main.
+  `tsc -b` + `vite build` clean, **296 tests green** (288 + 8 new); my files
+  lint-clean.
+- **Coordination — for Dispatch:** `HealthPanel.tsx` untouched (component only
+  repositioned in the Settings page — it now sits right after Goals). I read
+  `isHealthConnected`/`isHealthNativePlatform` from `connection.ts` (read-only)
+  for the weight lock. **`UserSettings.ageYears` no longer exists** — anything
+  you build against the profile should use `birthDate` + `ageFromBirthDate()`.
+  The weight-lock check is render-time; if you ever add an in-page
+  connect-state event, the Profile card could subscribe to unlock live.
 
 ### 2026-07-02 10:35 EDT — Claude Code — Clean Diary (In/Out/Deficit) + auto-BMR basal; killed the perpetual dead "Connect" CTA
 - **What:** Reworked the Diary energy view. **Calories Out is now basal (BMR,
