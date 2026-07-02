@@ -49,12 +49,50 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-06-29 09:53 EDT | Created this journal | `DESIGN_JOURNAL.md`, `CLAUDE.md` | `feat/whoop-oauth-integration` (active branch at write time) | Seeded the Log below from git history |
+| Claude Code | 2026-07-02 10:26 EDT | Clean Diary (In/Out/Deficit + macros + weight) via **auto-BMR basal** — root-caused the perpetual dead "Connect" CTA to the false "HealthKit emits basal automatically" assumption (Joe has a Whoop, no Watch → AH has no basal). Basal now computed (Mifflin-St Jeor) so Out never blanks; AH is optional (adds active + weight). | `src/lib/settings.ts`, NEW `src/lib/health/bmr-calculator.ts`, `src/lib/health/useEnergyData.ts` + `energy-balance.ts` (comments only), `EnergyBalanceCard.tsx`, `src/pages/Settings.tsx` | `feat/diary-bmr-energy` | **Reads AH + computes BMR LIVE per session — does NOT touch the (unapplied) EnergyDaily/WeightSamples tables Dispatch is redesigning for Whoop.** Does not touch `HealthPanel.tsx` or the native connect flow. Coordinated: this is the Diary consumer of the health lib, not the health lib's native/persistence internals. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these |
 
 ---
 
 ## Log — newest first
+
+### 2026-07-02 10:35 EDT — Claude Code — Clean Diary (In/Out/Deficit) + auto-BMR basal; killed the perpetual dead "Connect" CTA
+- **What:** Reworked the Diary energy view. **Calories Out is now basal (BMR,
+  Mifflin-St Jeor from a new Settings profile) + active (Apple Health, 0 when
+  off/disconnected)** instead of reading basal from HealthKit. The card is now a
+  clean **In / Out / Deficit + macros + weight** (removed the big Net hero, the
+  dead `compact`/`CompactBody`/`BigStat` path, and the blocking "Connect Apple
+  Health" CTA). When the profile is incomplete the card shows a "complete your
+  profile" link to Settings; when there's no active source it says Out is
+  basal-only and AH is optional.
+- **Why / ROOT CAUSE:** the real bug behind Joe's "Connect does nothing / Out is
+  always blank" wasn't just the stale native install — it was the **false premise**
+  in `energy-balance.ts` that "HealthKit emits basalEnergyBurned automatically from
+  the Health profile." It does **not** without an Apple Watch. Joe uses a Whoop,
+  so AH has no basal → `useEnergyData` gated every day on `basal>0` → every day was
+  null → `avgBurned` always null → the Connect CTA showed forever and Out never
+  populated. Reinstalling would NOT have fixed it. Computing basal locally makes Out
+  work regardless of AH.
+- **Files/area:** `src/lib/settings.ts` (+`Sex` type, `heightCm`/`ageYears`/`sex`/
+  `weightLb` — null-defaulted, backward-compatible), NEW `src/lib/health/bmr-calculator.ts`
+  (`computeBmr`+`lbToKg`, pure), `src/lib/health/useEnergyData.ts` (BMR injection +
+  new exported pure `buildDailyEnergy` helper + best-effort AH-weight → profile seed),
+  `src/lib/health/energy-balance.ts` (comment/JSDoc only — **no logic/type change**),
+  `src/components/EnergyBalanceCard.tsx` (rewrite), `src/pages/Settings.tsx` (Profile
+  section + `NullableNumberField`). Tests: NEW `bmr-calculator.test.ts` +
+  `useEnergyData.test.ts` (day-build). Plan file: `quirky-snacking-tome`.
+- **Status:** on branch `feat/diary-bmr-energy`. `tsc -b` clean, `vite build` clean,
+  **288 tests green** (277 + 11 new). Lint: my files clean (pre-existing
+  set-state-in-effect errors remain in `EntryDetailModal.tsx`/`Chat.tsx`, untouched).
+  Not yet committed/PR'd pending Joe's go-ahead.
+- **Coordination — for Dispatch:** I deliberately kept this to the **Diary consumer
+  of the health lib** and read AH + compute BMR **LIVE per session** — I did **NOT**
+  touch `HealthPanel.tsx`, the native connect flow, or the unapplied
+  EnergyDaily/WeightSamples tables you're redesigning for Whoop, so no collision with
+  the multi-source persistence work. `energy-balance.ts` is comment-only. When Whoop
+  active energy lands, it flows into Out via the existing `active` slot with no card
+  change. Weight display is intentionally **AH-only** (Joe's choice); `weightLb` in
+  Settings is just the BMR input (AH best-effort seeds it).
 
 ### 2026-06-29 21:36 EDT — Claude Dispatch — Removed Energy Balance card from Chat (Diary-only now)
 - **What:** Removed `<EnergyBalanceCard>` (+ its import) from `src/pages/Chat.tsx`.
