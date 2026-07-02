@@ -1,5 +1,8 @@
 import type { EnergyGoalType } from './health/energy-balance'
 
+/** Biological sex, as required by the Mifflin-St Jeor BMR formula. */
+export type Sex = 'male' | 'female'
+
 export interface MealReminder {
   id: string
   /** 24h "HH:mm" local time. */
@@ -30,6 +33,24 @@ export interface UserSettings {
    */
   energyGoalType: EnergyGoalType
   energyGoalKcal: number
+  /**
+   * BMR profile (Mifflin-St Jeor). Drives "Calories Out" — basal is computed
+   * from these, since Apple Health has no basal energy without an Apple Watch.
+   * `null` = not yet entered → basal is unknown and the Diary prompts to fill
+   * the profile. Weight is stored in **lb** to match the app's lb-everywhere
+   * display; the BMR calculator converts to kg internally. When Apple Health
+   * is connected and has a weight reading, `weightLb` is best-effort refreshed
+   * from it (see `useEnergyData`), but BMR still computes from the stored value
+   * when Health is disconnected — so Out never goes blank.
+   *
+   * `null` (not `undefined`) is deliberate: it's JSON-serializable and survives
+   * the `{ ...defaults, ...parsed }` merge, whereas `undefined` is dropped by
+   * `JSON.stringify` and would silently revert to the default each save/load.
+   */
+  heightCm: number | null
+  ageYears: number | null
+  sex: Sex | null
+  weightLb: number | null
 }
 
 const KEY = 'calorie-tracker.settings.v1'
@@ -43,6 +64,10 @@ const defaults: UserSettings = {
   savePhotosToAlbum: true,
   energyGoalType: 'maintenance',
   energyGoalKcal: 500,
+  heightCm: null,
+  ageYears: null,
+  sex: null,
+  weightLb: null,
 }
 
 export function loadSettings(): UserSettings {

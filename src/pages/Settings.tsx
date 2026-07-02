@@ -255,6 +255,52 @@ export function SettingsPage() {
           </section>
 
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Profile</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Used to calculate your basal metabolic rate (calories burned at rest). Without a
+              wearable, this is your Calories Out on the Energy Balance card.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              <NullableNumberField
+                label="Height (cm)"
+                value={settings.heightCm}
+                onChange={(v) => update('heightCm', v)}
+              />
+              <NullableNumberField
+                label="Age (years)"
+                value={settings.ageYears}
+                onChange={(v) => update('ageYears', v)}
+              />
+              <NullableNumberField
+                label="Weight (lb)"
+                value={settings.weightLb}
+                onChange={(v) => update('weightLb', v)}
+              />
+              <div className="grid min-w-0 gap-1.5">
+                <span className="text-[11px] uppercase tracking-wide text-slate-500">Sex</span>
+                <div className="grid grid-cols-2 gap-1" role="tablist" aria-label="Sex">
+                  {(['male', 'female'] as const).map((sx) => (
+                    <button
+                      key={sx}
+                      type="button"
+                      role="tab"
+                      aria-selected={settings.sex === sx}
+                      onClick={() => update('sex', sx)}
+                      className={`rounded-md px-2 py-2 text-xs capitalize transition-colors ${
+                        settings.sex === sx
+                          ? 'bg-slate-800 text-slate-100'
+                          : 'bg-slate-950 text-slate-500 hover:text-slate-300'
+                      }`}
+                    >
+                      {sx}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold tracking-tight text-slate-100">Reminders</h2>
               <button
@@ -712,6 +758,37 @@ function NumberField({
         // w-full + min-w-0 fixes the Daily-Targets row blowing out its
         // grid cell on iOS (devnote #39). Native number-input width was
         // ignoring the column width without these.
+        className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-slate-600 focus:outline-none"
+      />
+    </label>
+  )
+}
+
+/**
+ * Like NumberField but for optional profile fields: renders empty when the
+ * value is null and emits null when the input is cleared (so an un-filled BMR
+ * field stays "unknown" rather than defaulting to 0).
+ */
+function NullableNumberField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: number | null
+  onChange: (v: number | null) => void
+}) {
+  return (
+    <label className="grid min-w-0 gap-1.5">
+      <span className="text-[11px] uppercase tracking-wide text-slate-500">{label}</span>
+      <input
+        type="number"
+        inputMode="numeric"
+        value={value ?? ''}
+        onChange={(e) => {
+          const t = e.target.value.trim()
+          onChange(t === '' ? null : Number(t))
+        }}
         className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 focus:border-slate-600 focus:outline-none"
       />
     </label>
