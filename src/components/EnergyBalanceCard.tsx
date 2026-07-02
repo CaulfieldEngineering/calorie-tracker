@@ -1,22 +1,22 @@
-import { Activity, ArrowDown, ArrowUp, Minus, RefreshCw, Scale } from 'lucide-react'
+import { Activity, RefreshCw, Scale } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useEnergyData } from '../lib/health/useEnergyData'
 import { averageBalance, formatGoal, type AverageBalance } from '../lib/health/energy-balance'
 import { health, type WeightSample } from '../lib/health'
-import { isHealthNativePlatform, setHealthConnected } from '../lib/health/connection'
-import { useState } from 'react'
 
 /**
- * Energy Balance — In (consumed) · Out (active + basal) · Net, colour-coded
- * against the daily goal. Driven by a single `range`:
+ * Energy Balance — a clean In / Out / Deficit view for the Diary, plus macros
+ * and weight. Driven by a single `range`:
  *   day   → today
  *   week  → 7-day average
  *   month → 30-day average
  *
- * Two consumers: the Diary header passes the selected tab's range (full
- * layout, replaces the old Week Summary card); the Chat header passes
- * range="day" compact. Energy In + macros always render (diary data, works on
- * web); Out/Net/weight need HealthKit. Basal carries Out without a wearable,
- * and active 0 is labelled honestly. Append ?energyDemo=1 to preview on web.
+ * Energy In + macros come from the diary (always work, even on web). Out =
+ * basal (BMR computed from the Settings profile — no wearable needed) + active
+ * (Apple Health, 0 when disconnected). Deficit = Out − In (positive = ate below
+ * burn). Weight comes from Apple Health only. When the profile is incomplete,
+ * Out can't be computed and the card prompts to fill it in. Append
+ * ?energyDemo=1 to preview on web.
  */
 
 const TONE_TEXT = { emerald: 'text-emerald-400', amber: 'text-amber-400', rose: 'text-rose-400' } as const
@@ -24,31 +24,9 @@ const TONE_TEXT = { emerald: 'text-emerald-400', amber: 'text-amber-400', rose: 
 type Range = 'day' | 'week' | 'month'
 const RANGE_DAYS: Record<Range, number> = { day: 1, week: 7, month: 30 }
 
-export function EnergyBalanceCard({ range, compact = false }: { range: Range; compact?: boolean }) {
-  // Diary fetches 30d once and slices per tab (instant tab switches); the
-  // compact Chat card only needs today.
-  const windowDays = compact ? 1 : 30
-  const data = useEnergyData(windowDays)
-  const [connecting, setConnecting] = useState(false)
-  const [connectError, setConnectError] = useState<string | null>(null)
-
-  async function connect() {
-    setConnecting(true)
-    setConnectError(null)
-    try {
-      const { granted } = await health.requestAuthorization()
-      if (granted) {
-        setHealthConnected(true)
-        data.refresh()
-      } else {
-        setConnectError('Apple Health authorization was not granted.')
-      }
-    } catch (e) {
-      setConnectError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setConnecting(false)
-    }
-  }
+export function EnergyBalanceCard({ range }: { range: Range }) {
+  // Fetch 30d once and slice per tab so tab switches are instant.
+  const data = useEnergyData(30)
 
   const { days, weightSeries, goal } = data
   const n = RANGE_DAYS[range]
@@ -80,92 +58,66 @@ export function EnergyBalanceCard({ range, compact = false }: { range: Range; co
         </div>
       </div>
 
-      {compact ? (
-        <CompactBody summary={summary} />
-      ) : (
-        <FullBody
-          range={range}
-          summary={summary}
-          currentWeight={currentWeight}
-          weightSeries={weightSeries.filter((w) => w.date.slice(0, 10) >= startDay)}
-        />
-      )}
-
-      {/* Connect CTA — only when HealthKit data is entirely absent. */}
-      {summary.avgBurned == null && !data.loading && (
-        <NotConnected
-          isNative={isHealthNativePlatform()}
-          available={data.available}
-          connecting={connecting}
-          onConnect={connect}
-        />
-      )}
-
-      {connectError && (
-        <div className="mt-3 rounded-md border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">
-          {connectError}
-          <span className="mt-1 block text-rose-300/70">
-            If you denied access, re-enable it in iOS Settings → Privacy &amp; Security → Health → Calorie
-            Tracker.
-          </span>
-        </div>
-      )}
+      <Body
+        range={range}
+        summary={summary}
+        currentWeight={currentWeight}
+        weightSeries={weightSeries.filter((w) => w.date.slice(0, 10) >= startDay)}
+        loading={data.loading}
+      />
     </section>
   )
 }
 
-// ── Full layout (Diary) ──────────────────────────────────────────────────────
-
-function FullBody({
+function Body({
   range,
   summary,
   currentWeight,
   weightSeries,
+  loading,
 }: {
   range: Range
   summary: AverageBalance
   currentWeight: WeightSample | null
   weightSeries: WeightSample[]
+  loading: boolean
 }) {
   const n = RANGE_DAYS[range]
   const isAvg = range !== 'day'
-  const netKnown = summary.avgNet != null
   const outKnown = summary.avgBurned != null
+  const deficitKnown = summary.avgNet != null
+  // avgNet = In − Out. A deficit (ate below burn) is Out − In = −avgNet, shown
+  // positive so "+300" reads as a 300 kcal deficit and "−150" as a surplus.
+  const deficit = deficitKnown ? -(summary.avgNet as number) : null
 
   return (
     <div className="mt-2">
       <p className="text-[11px] text-slate-500">{loggedSubtitle(range, summary)}</p>
 
-      {/* Hero: Net */}
-      {netKnown ? (
-        <div className="mt-2 flex items-end gap-2">
-          <NetIcon net={summary.avgNet as number} tone={summary.tone} />
-          <span className={`font-mono text-4xl font-bold leading-none tabular-nums ${toneText(summary.tone)}`}>
-            {fmtSigned(summary.avgNet as number)}
-          </span>
-          <span className="pb-1 text-xs text-slate-500">kcal net{isAvg ? ' / day' : ''}</span>
-        </div>
-      ) : null}
-      {netKnown && summary.netDays < n && summary.netDays > 0 && (
-        <p className="mt-1 text-[10px] text-slate-600">Based on {summary.netDays} of {n} days</p>
-      )}
-
-      {/* In · Out */}
-      <div className="mt-3 grid grid-cols-2 gap-3">
+      {/* In · Out · Deficit */}
+      <div className="mt-3 grid grid-cols-3 gap-2">
         <Metric label={isAvg ? 'In / day' : 'In'} value={summary.avgConsumed} unit="kcal" />
-        {outKnown ? (
-          <Metric
-            label={isAvg ? 'Out / day' : 'Out'}
-            value={summary.avgBurned}
-            unit="kcal"
-            sub={summary.hasActive ? undefined : 'Basal only'}
-          />
-        ) : (
-          <div className="rounded-md border border-dashed border-slate-800 px-2 py-2 text-center text-[10px] leading-tight text-slate-500">
-            Connect Apple Health to see calories burned
-          </div>
-        )}
+        <Metric
+          label={isAvg ? 'Out / day' : 'Out'}
+          value={summary.avgBurned}
+          unit="kcal"
+          sub={outKnown && !summary.hasActive ? 'Basal only' : undefined}
+        />
+        <Metric
+          label="Deficit"
+          value={deficit}
+          unit="kcal"
+          signed
+          tone={summary.tone ? toneText(summary.tone) : undefined}
+          sub={deficit != null ? (deficit > 0 ? 'under burn' : deficit < 0 ? 'over burn' : 'even') : undefined}
+        />
       </div>
+
+      {isAvg && summary.netDays > 0 && summary.netDays < n && (
+        <p className="mt-2 text-[10px] text-slate-600">
+          Deficit based on {summary.netDays} of {n} days logged
+        </p>
+      )}
 
       {/* Macros */}
       {summary.avgProtein != null && (
@@ -178,7 +130,7 @@ function FullBody({
         </p>
       )}
 
-      {/* Weight */}
+      {/* Weight — Apple Health only; the row simply doesn't render off-device. */}
       {currentWeight && (
         <div className="mt-3 flex items-center justify-between border-t border-slate-800/40 pt-3">
           <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-slate-500">
@@ -192,7 +144,11 @@ function FullBody({
             {isAvg && summary.weightDeltaKg != null && (
               <span
                 className={`font-mono text-xs tabular-nums ${
-                  summary.weightDeltaKg < 0 ? 'text-emerald-400' : summary.weightDeltaKg > 0 ? 'text-amber-400' : 'text-slate-500'
+                  summary.weightDeltaKg < 0
+                    ? 'text-emerald-400'
+                    : summary.weightDeltaKg > 0
+                      ? 'text-amber-400'
+                      : 'text-slate-500'
                 }`}
               >
                 {fmtSigned(Math.round(summary.weightDeltaKg * 2.2046226218 * 10) / 10)} lb
@@ -202,10 +158,27 @@ function FullBody({
         </div>
       )}
 
+      {/* Profile incomplete → Out can't be computed. Point to Settings instead
+          of the old dead "Connect Apple Health" button (Out no longer needs AH). */}
+      {summary.avgBurned == null && !loading && (
+        <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
+          <p className="text-[11px] leading-snug text-slate-500">
+            Add your height, age, sex and weight in Settings to calculate calories burned.
+          </p>
+          <Link
+            to="/settings"
+            className="mt-2 inline-block rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white"
+          >
+            Complete your profile
+          </Link>
+        </div>
+      )}
+
+      {/* Apple Health is optional — it only adds active energy + weight. */}
       {outKnown && !summary.hasActive && (
-        <p className="mt-2 text-[11px] leading-snug text-slate-600">
-          Out is basal only — active energy needs a worn Apple Watch or similar. Basal is calculated from
-          your Health profile.
+        <p className="mt-3 text-[11px] leading-snug text-slate-600">
+          Out is your basal metabolic rate, estimated from your profile. Connect Apple Health in
+          Settings to add active calories and weight.
         </p>
       )}
     </div>
@@ -218,24 +191,6 @@ function loggedSubtitle(range: Range, s: AverageBalance): string {
   return `${s.loggedDays} of ${n} days logged`
 }
 
-// ── Compact layout (Chat) ────────────────────────────────────────────────────
-
-function CompactBody({ summary }: { summary: AverageBalance }) {
-  return (
-    <div className="mt-3 grid grid-cols-3 gap-2">
-      <BigStat label="In" value={summary.avgConsumed} unit="kcal" />
-      <BigStat label="Out" value={summary.avgBurned} unit="kcal" />
-      <BigStat
-        label="Net"
-        value={summary.avgNet}
-        unit="kcal"
-        signed
-        tone={summary.tone ? toneText(summary.tone) : undefined}
-      />
-    </div>
-  )
-}
-
 // ── Shared bits ──────────────────────────────────────────────────────────────
 
 function toneText(tone: AverageBalance['tone']): string {
@@ -246,104 +201,32 @@ function fmtSigned(v: number): string {
   return `${v > 0 ? '+' : ''}${v}`
 }
 
-function NetIcon({ net, tone }: { net: number; tone: AverageBalance['tone'] }) {
-  const cls = toneText(tone)
-  if (net > 25) return <ArrowUp size={26} strokeWidth={2.25} className={cls} aria-label="surplus" />
-  if (net < -25) return <ArrowDown size={26} strokeWidth={2.25} className={cls} aria-label="deficit" />
-  return <Minus size={26} strokeWidth={2.25} className={cls} aria-label="at target" />
-}
-
 function Metric({
   label,
   value,
   unit,
   sub,
-}: {
-  label: string
-  value: number | null
-  unit: string
-  sub?: string
-}) {
-  return (
-    <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-3 py-2">
-      <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
-      <div className="font-mono text-lg font-semibold tabular-nums text-slate-100">
-        {value != null ? Math.round(value) : '—'}
-        <span className="ml-1 text-[10px] font-normal text-slate-600">{unit}</span>
-      </div>
-      {sub && <div className="text-[10px] text-slate-600">{sub}</div>}
-    </div>
-  )
-}
-
-function BigStat({
-  label,
-  value,
-  unit,
   signed,
   tone,
 }: {
   label: string
   value: number | null
   unit: string
+  sub?: string
   signed?: boolean
   tone?: string
 }) {
   const display = value == null ? '—' : signed ? fmtSigned(Math.round(value)) : `${Math.round(value)}`
   return (
-    <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-2 py-2 text-center">
+    <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-2.5 py-2">
       <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
-      <div className={`font-mono text-xl font-semibold tabular-nums ${tone ?? 'text-slate-100'}`}>
-        {display}
-      </div>
-      <div className="text-[10px] text-slate-600">{unit}</div>
-    </div>
-  )
-}
-
-function NotConnected({
-  isNative,
-  available,
-  connecting,
-  onConnect,
-}: {
-  isNative: boolean
-  available: boolean | null
-  connecting: boolean
-  onConnect: () => void
-}) {
-  // Web / PWA: HealthKit doesn't exist in Safari. Never show a dead Connect
-  // button — explain why and link to the iOS app install page (same-origin,
-  // works in browser + PWA).
-  if (!isNative) {
-    return (
-      <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
-        <p className="text-[11px] leading-snug text-slate-500">
-          Calories burned come from Apple Health, which only works in the Calorie Tracker iOS app —
-          Safari can&apos;t read HealthKit.
-        </p>
-        <a
-          href="/ios/"
-          className="mt-2 inline-block rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white"
-        >
-          Install the iOS app
-        </a>
-      </div>
-    )
-  }
-  // Native iOS shell: real Connect flow. `available === null` is the brief
-  // HealthKit-availability probe; show a Checking… state rather than a button
-  // that no-ops.
-  return (
-    <div className="mt-3 text-center">
-      <button
-        type="button"
-        onClick={onConnect}
-        disabled={connecting || available === null}
-        className="rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500"
+      <div
+        className={`font-mono text-lg font-semibold tabular-nums ${value != null && tone ? tone : 'text-slate-100'}`}
       >
-        {connecting ? 'Connecting…' : available === null ? 'Checking…' : 'Connect Apple Health'}
-      </button>
+        {display}
+        <span className="ml-1 text-[10px] font-normal text-slate-600">{unit}</span>
+      </div>
+      {sub && <div className="text-[10px] text-slate-600">{sub}</div>}
     </div>
   )
 }
