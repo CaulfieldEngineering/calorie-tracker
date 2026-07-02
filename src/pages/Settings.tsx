@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BellRing, ChevronRight, LogOut, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { BellRing, ChevronRight, Lock, LogOut, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { loadSettings, saveSettings, type MealReminder, type UserSettings } from '../lib/settings'
+import { isHealthConnected, isHealthNativePlatform } from '../lib/health/connection'
 import {
   ensureNotificationPermission,
   isNativeReminderPlatform,
@@ -37,6 +38,14 @@ export function SettingsPage() {
   const { user, configured, signOut } = useAuth()
   const navigate = useNavigate()
   const [signingOut, setSigningOut] = useState(false)
+
+  // Apple Health owns weight when connected (useEnergyData refreshes weightLb
+  // from the latest reading), so the field locks. Only when a synced value
+  // exists — locking an empty field would leave BMR uncomputable with no way
+  // to type a weight. Computed per render; connecting via the panel below
+  // shows up on the next visit to this page.
+  const weightLocked =
+    isHealthNativePlatform() && isHealthConnected() && settings.weightLb != null
 
   async function handleSignOut() {
     if (signingOut) return
@@ -137,62 +146,90 @@ export function SettingsPage() {
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6">
         <div className="mx-auto max-w-3xl space-y-4">
+          {/* Profile — the BMR inputs (Calories Out). Birth date instead of a
+              stored age so it never goes stale; weight is locked to Apple
+              Health when connected (AH is the weight source of truth). */}
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">AI</h2>
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Profile</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Pick a model from the list, or leave on Server default. Custom OpenRouter
-              models (anything not in the list) can be set via developer tooling. Browse
-              available models at{' '}
-              <a
-                href="https://openrouter.ai/models"
-                target="_blank"
-                rel="noreferrer"
-                className="text-slate-300 underline decoration-slate-700 hover:decoration-slate-500"
-              >
-                openrouter.ai/models
-              </a>
-              .
+              Used to calculate your basal metabolic rate (calories burned at rest). Without a
+              wearable, this is your Calories Out on the Energy Balance card.
             </p>
-
-            <div className="mt-4 grid gap-4 text-sm">
-              <ModelField
-                label="Reasoning Model"
-                value={settings.reasoningModel}
-                presets={REASONING_PRESETS}
-                onChange={(v) => update('reasoningModel', v)}
+            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              <label className="grid min-w-0 gap-1.5">
+                <span className="text-[11px] uppercase tracking-wide text-slate-500">Birth date</span>
+                <input
+                  type="date"
+                  value={settings.birthDate ?? ''}
+                  onChange={(e) => update('birthDate', e.target.value === '' ? null : e.target.value)}
+                  className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 [color-scheme:dark] focus:border-slate-600 focus:outline-none"
+                />
+              </label>
+              <div className="grid min-w-0 gap-1.5">
+                <span className="text-[11px] uppercase tracking-wide text-slate-500">Sex</span>
+                <div className="grid grid-cols-2 gap-1" role="tablist" aria-label="Sex">
+                  {(['male', 'female'] as const).map((sx) => (
+                    <button
+                      key={sx}
+                      type="button"
+                      role="tab"
+                      aria-selected={settings.sex === sx}
+                      onClick={() => update('sex', sx)}
+                      className={`rounded-md px-2 py-2 text-xs capitalize transition-colors ${
+                        settings.sex === sx
+                          ? 'bg-slate-800 text-slate-100'
+                          : 'bg-slate-950 text-slate-500 hover:text-slate-300'
+                      }`}
+                    >
+                      {sx}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <NullableNumberField
+                label="Height (cm)"
+                value={settings.heightCm}
+                onChange={(v) => update('heightCm', v)}
               />
-              <ModelField
-                label="Vision Model"
-                value={settings.visionModel}
-                presets={VISION_PRESETS}
-                onChange={(v) => update('visionModel', v)}
-              />
+              {weightLocked ? (
+                <div className="grid min-w-0 gap-1.5">
+                  <span className="text-[11px] uppercase tracking-wide text-slate-500">Weight (lb)</span>
+                  <div className="flex w-full min-w-0 items-center justify-between rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
+                    <span className="text-sm tabular-nums text-slate-300">{settings.weightLb}</span>
+                    <Lock size={12} strokeWidth={1.75} className="shrink-0 text-slate-600" />
+                  </div>
+                  <span className="text-[11px] text-slate-600">Synced from Apple Health</span>
+                </div>
+              ) : (
+                <NullableNumberField
+                  label="Weight (lb)"
+                  value={settings.weightLb}
+                  onChange={(v) => update('weightLb', v)}
+                />
+              )}
             </div>
           </section>
 
+          {/* Goals — daily targets + the energy goal (formerly two cards). */}
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Daily Targets</h2>
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Goals</h2>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
               <NumberField
-                label="Calories"
+                label="Daily calories"
                 value={settings.dailyKcal}
                 onChange={(v) => update('dailyKcal', v)}
               />
               <NumberField
-                label="Protein (g)"
+                label="Daily protein (g)"
                 value={settings.dailyProteinG}
                 onChange={(v) => update('dailyProteinG', v)}
               />
             </div>
-          </section>
-
-          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Energy Goal</h2>
+            <p className="mt-4 text-[11px] uppercase tracking-wide text-slate-500">Energy goal</p>
             <p className="mt-1 text-xs text-slate-500">
-              Where the Energy Balance card turns green. Net = calories in − calories burned
-              (active + basal).
+              Colours the Deficit on the Energy Balance card.
             </p>
-            <div className="mt-4 grid grid-cols-4 gap-1" role="tablist" aria-label="Energy goal type">
+            <div className="mt-2 grid grid-cols-4 gap-1" role="tablist" aria-label="Energy goal type">
               {(['maintenance', 'deficit', 'surplus', 'custom'] as const).map((t) => (
                 <button
                   key={t}
@@ -254,51 +291,7 @@ export function SettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Profile</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Used to calculate your basal metabolic rate (calories burned at rest). Without a
-              wearable, this is your Calories Out on the Energy Balance card.
-            </p>
-            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-              <NullableNumberField
-                label="Height (cm)"
-                value={settings.heightCm}
-                onChange={(v) => update('heightCm', v)}
-              />
-              <NullableNumberField
-                label="Age (years)"
-                value={settings.ageYears}
-                onChange={(v) => update('ageYears', v)}
-              />
-              <NullableNumberField
-                label="Weight (lb)"
-                value={settings.weightLb}
-                onChange={(v) => update('weightLb', v)}
-              />
-              <div className="grid min-w-0 gap-1.5">
-                <span className="text-[11px] uppercase tracking-wide text-slate-500">Sex</span>
-                <div className="grid grid-cols-2 gap-1" role="tablist" aria-label="Sex">
-                  {(['male', 'female'] as const).map((sx) => (
-                    <button
-                      key={sx}
-                      type="button"
-                      role="tab"
-                      aria-selected={settings.sex === sx}
-                      onClick={() => update('sex', sx)}
-                      className={`rounded-md px-2 py-2 text-xs capitalize transition-colors ${
-                        settings.sex === sx
-                          ? 'bg-slate-800 text-slate-100'
-                          : 'bg-slate-950 text-slate-500 hover:text-slate-300'
-                      }`}
-                    >
-                      {sx}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
+          <HealthPanel />
 
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
             <div className="flex items-center justify-between">
@@ -383,82 +376,105 @@ export function SettingsPage() {
           </section>
 
           <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">Camera</h2>
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm text-slate-200">Save photos to Photos</p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Photos taken in the app land in a "Calorie Tracker" album. iOS app only.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => update('savePhotosToAlbum', !settings.savePhotosToAlbum)}
-                role="switch"
-                aria-checked={settings.savePhotosToAlbum}
-                aria-label="Save photos to Photos album"
-                className={`relative h-6 w-10 shrink-0 rounded-full transition-colors before:absolute before:-inset-2.5 before:content-[''] ${
-                  settings.savePhotosToAlbum ? 'bg-emerald-600' : 'bg-slate-700'
-                }`}
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">AI</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Pick a model from the list, or leave on Server default. Custom OpenRouter
+              models (anything not in the list) can be set via developer tooling. Browse
+              available models at{' '}
+              <a
+                href="https://openrouter.ai/models"
+                target="_blank"
+                rel="noreferrer"
+                className="text-slate-300 underline decoration-slate-700 hover:decoration-slate-500"
               >
-                <span
-                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
-                    settings.savePhotosToAlbum ? 'left-[18px]' : 'left-0.5'
-                  }`}
-                />
-              </button>
+                openrouter.ai/models
+              </a>
+              .
+            </p>
+
+            <div className="mt-4 grid gap-4 text-sm">
+              <ModelField
+                label="Reasoning Model"
+                value={settings.reasoningModel}
+                presets={REASONING_PRESETS}
+                onChange={(v) => update('reasoningModel', v)}
+              />
+              <ModelField
+                label="Vision Model"
+                value={settings.visionModel}
+                presets={VISION_PRESETS}
+                onChange={(v) => update('visionModel', v)}
+              />
             </div>
           </section>
 
-          <HealthPanel />
-
-          {/*
-            #144 — user-facing changelog. Opens the same WhatsNewModal
-            the first-launch auto-popup uses, but without a `since`
-            cap so the user sees the full 60-day window. Visually
-            distinct from the Dev Notes row below: green sparkle icon
-            on the left, plus a slightly more prominent border to
-            telegraph "tap me, this is for you" — DevNotes is a
-            developer-facing affordance.
-          */}
-          <button
-            type="button"
-            onClick={() => setWhatsNewOpen(true)}
-            className="flex w-full items-center justify-between rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/60 sm:p-5"
-          >
-            <span className="flex items-center gap-2.5">
-              <Sparkles size={15} strokeWidth={1.75} className="text-emerald-400" />
-              <span className="text-sm font-semibold tracking-tight text-slate-100">
-                What&apos;s new
-              </span>
-            </span>
-            <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
-          </button>
-
-          {/*
-            Dev Notes was an inline section with a filter, copy-as-md
-            button, and the full list of notes — too much chrome on a
-            settings page. It's now behind this row trigger; tap to open
-            the centered DevNotesModal (devnote #53). Optional badge
-            shows the open-note count once it's loaded.
-          */}
-          <button
-            type="button"
-            onClick={() => setDevNotesOpen(true)}
-            className="flex w-full items-center justify-between rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/60 sm:p-5"
-          >
-            <span className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight text-slate-100">
-                Dev Notes
-              </span>
-              {openNoteCount != null && openNoteCount > 0 && (
-                <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-300">
-                  {openNoteCount}
+          {/* App — housekeeping rows that used to be four separate cards:
+              the camera toggle, What's new (#144, the user-facing changelog),
+              Dev Notes (#53, developer-facing, behind a modal), and the OTA
+              install page for the sideloaded iOS shell (plain same-origin
+              navigation so it works in browser, PWA, and the native WebView). */}
+          <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4 sm:p-5">
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100">App</h2>
+            <div className="mt-2 divide-y divide-slate-800/40">
+              <div className="flex items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm text-slate-200">Save photos to Photos</p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Photos taken in the app land in a "Calorie Tracker" album. iOS app only.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => update('savePhotosToAlbum', !settings.savePhotosToAlbum)}
+                  role="switch"
+                  aria-checked={settings.savePhotosToAlbum}
+                  aria-label="Save photos to Photos album"
+                  className={`relative h-6 w-10 shrink-0 rounded-full transition-colors before:absolute before:-inset-2.5 before:content-[''] ${
+                    settings.savePhotosToAlbum ? 'bg-emerald-600' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
+                      settings.savePhotosToAlbum ? 'left-[18px]' : 'left-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWhatsNewOpen(true)}
+                className="flex w-full items-center justify-between py-3 text-left transition-colors hover:text-slate-100"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Sparkles size={15} strokeWidth={1.75} className="text-emerald-400" />
+                  <span className="text-sm text-slate-200">What&apos;s new</span>
                 </span>
-              )}
-            </span>
-            <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
-          </button>
+                <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDevNotesOpen(true)}
+                className="flex w-full items-center justify-between py-3 text-left transition-colors hover:text-slate-100"
+              >
+                <span className="flex items-center gap-2">
+                  <span className="text-sm text-slate-200">Dev Notes</span>
+                  {openNoteCount != null && openNoteCount > 0 && (
+                    <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-300">
+                      {openNoteCount}
+                    </span>
+                  )}
+                </span>
+                <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
+              </button>
+              <a
+                href="/ios/"
+                className="flex w-full items-center justify-between py-3 transition-colors hover:text-slate-100"
+              >
+                <span className="text-sm text-slate-200">Check for iOS updates</span>
+                <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
+              </a>
+            </div>
+          </section>
 
           {/*
             Account section (#120 Phase E). Only renders when auth is
@@ -489,18 +505,6 @@ export function SettingsPage() {
           )}
 
           <p className="text-center text-[11px] text-slate-600">Saved automatically on this device.</p>
-
-          {/* OTA install page for the sideloaded iOS shell. Plain same-origin
-              navigation so it works in browser, PWA, and the native WebView;
-              the install page has a "Back to app" link for the return trip. */}
-          <p className="text-center">
-            <a
-              href="/ios/"
-              className="text-[11px] text-slate-500 underline decoration-slate-700 underline-offset-2 transition-colors hover:text-slate-300"
-            >
-              Check for iOS updates
-            </a>
-          </p>
 
           <BuildInfo />
         </div>
