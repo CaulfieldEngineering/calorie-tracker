@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import {
+  annotateNewDayMarkers,
   describeModelFailure,
   friendlyifyModelError,
   isCasualUserMessage,
   summarizeCompletedWork,
   toolCategoryForRejectionCap,
   UNEXPECTED_RESPONSE_MESSAGE,
+  weekdayName,
 } from './chat'
 
 /**
@@ -308,5 +310,121 @@ describe('toolCategoryForRejectionCap (#130)', () => {
     expect(blockedCategories.has(toolCategoryForRejectionCap('save_food_entries'))).toBe(true)
     // Unrelated category still free.
     expect(blockedCategories.has(toolCategoryForRejectionCap('update_food_entry'))).toBe(false)
+  })
+})
+
+/**
+ * Day-separation regression coverage. The bug: rowToMessage drops CreatedAt,
+ * so the model saw one flat undated stream and treated yesterday's food as
+ * today's. annotateNewDayMarkers prefixes "[New day: …]" to the first user
+ * message of each local day. CreatedAt fixtures use explicit Z suffixes so
+ * the tests are deterministic regardless of the machine's timezone.
+ */
+
+describe('weekdayName', () => {
+  it('names a known date deterministically', () => {
+    // 2026-01-01 is a Thursday (anchor); computed via UTC, no locale.
+    expect(weekdayName('2026-01-01')).toBe(
+      ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
+        new Date(Date.UTC(2026, 0, 1)).getUTCDay()
+      ],
+    )
+  })
+
+  it('returns empty string for malformed input', () => {
+    expect(weekdayName('not-a-date')).toBe('')
+    expect(weekdayName('')).toBe('')
+  })
+})
+
+describe('annotateNewDayMarkers', () => {
+  const EDT = -240 // UTC-4 (parseClientNow's convention: negative west of UTC)
+
+  const userRow = (content: string, createdUtc: string) => ({
+    Role: 'user',
+    Content: content,
+    CreatedAt: createdUtc,
+  })
+  const assistantRow = (content: string, createdUtc: string) => ({
+    Role: 'assistant',
+    Content: content,
+    CreatedAt: createdUtc,
+  })
+
+  it('marks the first user message of each local day, once per day', () => {
+    const rows = [
+      userRow('eggs for breakfast', '2026-07-01T12:00:00Z'), // 08:00 EDT Jul 1
+      assistantRow('Logged.', '2026-07-01T12:00:05Z'),
+      userRow('chicken for lunch', '2026-07-01T17:00:00Z'), // same local day
+      assistantRow('Logged.', '2026-07-01T17:00:05Z'),
+      userRow('oatmeal', '2026-07-02T11:30:00Z'), // 07:30 EDT Jul 2 — new day
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    expect(out).toHaveLength(5)
+    expect(out[0].content).toMatch(/^\[New day: \w+ 2026-07-01\]\neggs for breakfast$/)
+    expect(out[2].content).toBe('chicken for lunch') // same day — no second marker
+    expect(out[4].content).toMatch(/^\[New day: \w+ 2026-07-02\]\noatmeal$/)
+  })
+
+  it('uses the LOCAL day, not the UTC day', () => {
+    // 2026-07-02T02:00Z is still 22:00 EDT on Jul 1 — same local day as the
+    // first message, so no marker despite the UTC date changing.
+    const rows = [
+      userRow('dinner', '2026-07-01T23:00:00Z'), // 19:00 EDT Jul 1
+      userRow('late snack', '2026-07-02T02:00:00Z'), // 22:00 EDT Jul 1
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    expect(out[0].content).toMatch(/^\[New day: /)
+    expect(out[1].content).toBe('late snack')
+  })
+
+  it('never marks assistant rows, even when they start a new day', () => {
+    const rows = [
+      userRow('pizza', '2026-07-01T23:00:00Z'),
+      assistantRow('Logged (turn spilled past midnight).', '2026-07-02T04:30:00Z'), // 00:30 EDT Jul 2
+      userRow('coffee', '2026-07-02T12:00:00Z'), // 08:00 EDT Jul 2
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    expect(out[1].content).toBe('Logged (turn spilled past midnight).')
+    expect(out[2].content).toMatch(/^\[New day: \w+ 2026-07-02\]\ncoffee$/)
+  })
+
+  it('skips rows without a usable CreatedAt and does not reset the day', () => {
+    const rows = [
+      userRow('eggs', '2026-07-01T12:00:00Z'),
+      { Role: 'user', Content: 'mystery row' }, // no CreatedAt
+      userRow('toast', '2026-07-01T13:00:00Z'), // same day — still no marker
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    expect(out[1].content).toBe('mystery row')
+    expect(out[2].content).toBe('toast')
+  })
+
+  it('prefixes a text part when content is a parts array', () => {
+    const rows = [
+      {
+        Role: 'user',
+        Content: JSON.stringify([{ type: 'text', text: 'photo of lunch' }]),
+        CreatedAt: '2026-07-01T12:00:00Z',
+      },
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    const content = out[0].content
+    expect(Array.isArray(content)).toBe(true)
+    if (Array.isArray(content)) {
+      expect(content[0]).toMatchObject({ type: 'text' })
+      expect((content[0] as { text: string }).text).toMatch(/^\[New day: /)
+      expect(content[1]).toMatchObject({ type: 'text', text: 'photo of lunch' })
+    }
+  })
+
+  it('is deterministic — same input, same output (prompt-cache stability)', () => {
+    const rows = [
+      userRow('eggs', '2026-07-01T12:00:00Z'),
+      userRow('oatmeal', '2026-07-02T11:30:00Z'),
+    ]
+    const a = annotateNewDayMarkers(rows, EDT)
+    const b = annotateNewDayMarkers(rows, EDT)
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b))
   })
 })

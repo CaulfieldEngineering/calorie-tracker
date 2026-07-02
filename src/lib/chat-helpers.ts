@@ -134,6 +134,24 @@ export function shouldFireTimeoutWatchdog(opts: {
 export const SAME_BUCKET_MS = 60 * 60 * 1000
 
 /**
+ * Classify the divider between two consecutive messages.
+ *  - 'day'  → the message starts a new calendar day (or is the first of
+ *    the render pass / follows an untimestamped message). Rendered as a
+ *    full-width rule so day boundaries are unmissable — the user starts
+ *    each morning mid-thread without any "good morning" message.
+ *  - 'time' → same day, but the gap exceeds SAME_BUCKET_MS. Rendered as
+ *    the original subtle centered time label.
+ *  - null   → no divider.
+ */
+export function dividerKind(prev: number | null, curr: number): 'day' | 'time' | null {
+  if (prev == null) return 'day'
+  if (!Number.isFinite(curr) || curr <= 0) return null
+  if (!Number.isFinite(prev) || prev <= 0) return 'day'
+  if (new Date(prev).toDateString() !== new Date(curr).toDateString()) return 'day'
+  return curr - prev > SAME_BUCKET_MS ? 'time' : null
+}
+
+/**
  * Decide whether a divider should appear between two consecutive
  * messages (#75). Returns true when:
  *  - There's no previous message (first divider in render pass).
@@ -141,11 +159,25 @@ export const SAME_BUCKET_MS = 60 * 60 * 1000
  *  - The same-day gap exceeds SAME_BUCKET_MS.
  */
 export function shouldShowDivider(prev: number | null, curr: number): boolean {
-  if (prev == null) return true
-  if (!Number.isFinite(curr) || curr <= 0) return false
-  if (!Number.isFinite(prev) || prev <= 0) return true
-  if (new Date(prev).toDateString() !== new Date(curr).toDateString()) return true
-  return curr - prev > SAME_BUCKET_MS
+  return dividerKind(prev, curr) !== null
+}
+
+/**
+ * Label for a 'day' divider — date only (times live in the same-day
+ * dividers and each bubble's hover timestamp). "Today" / "Yesterday",
+ * weekday inside a week, absolute with year beyond that.
+ */
+export function formatDayDivider(curr: number, now?: Date): string {
+  const d = new Date(curr)
+  const today = now ?? new Date()
+  const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
+  if (sameDay(d, today)) return 'Today'
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  if (sameDay(d, yesterday)) return 'Yesterday'
+  const ageDays = Math.floor((today.getTime() - d.getTime()) / 86400000)
+  if (ageDays < 7) return d.toLocaleDateString(undefined, { weekday: 'long' })
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 /**

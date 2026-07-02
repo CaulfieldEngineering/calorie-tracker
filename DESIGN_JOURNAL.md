@@ -49,11 +49,53 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code | 2026-07-02 12:03 EDT | Chat day-separation: visual day-rule dividers at midnight + server-side day markers in the model's history (root cause of "AI mentions yesterday's food": rowToMessage drops CreatedAt → model sees one flat undated stream) | `src/lib/chat-helpers.ts`, `src/pages/Chat.tsx` (divider render), `api/chat.ts` (history mapping + prompt), tests | `feat/chat-day-separation` | Not touching health/energy surfaces. api/ change → will run standalone tsc over api files before shipping (the #204 rule). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-07-02 12:10 EDT — Claude Code — Chat day-separation: day-rule dividers + day markers in the model's history
+- **What:** (1) **Visual:** day boundaries in the Chat stream now render as a
+  full-width horizontal rule with a date label ("Today" / "Yesterday" / weekday
+  / absolute) — new `dividerKind()` + `formatDayDivider()` in `chat-helpers.ts`;
+  same-day >1h gaps keep the old subtle centered time label (`shouldShowDivider`
+  is now a thin wrapper over `dividerKind`, existing tests untouched).
+  (2) **Model:** new exported `annotateNewDayMarkers()` in `api/chat.ts` prefixes
+  `[New day: Wednesday 2026-07-01]` to the FIRST user message of each local day
+  when mapping ChatHistory rows → model messages (markers are prefixed into
+  existing messages, never inserted as new ones — compaction turn-counting,
+  trailing-user stripping, and tool pairing untouched; deterministic from
+  CreatedAt+offset so the prompt-cache prefix stays stable). BASE_SYSTEM gained a
+  "DAY MARKERS" section explaining them (and: never echo them). (3)
+  `buildStaleSinceText` → `buildTemporalContext`: always emits "Today is
+  <weekday>, YYYY-MM-DD (user local)"; when the previous user message was on an
+  earlier LOCAL day it emits a strong "DAY BOUNDARY" notice (fires even on a
+  short 11:58 PM → 12:05 AM gap); else the old #76 stale-gap hint. (4) The
+  compaction summarizer is told to attribute foods to explicit calendar dates
+  using the markers.
+- **Why:** Joe never says "good morning" — he wakes up and keeps messaging the
+  same thread. ROOT CAUSE: `rowToMessage` drops `CreatedAt`, so the model saw one
+  flat undated stream and mentioned yesterday's food as if it were today's. The
+  UI's old day divider was also just a faint text label, easy to miss.
+- **Files/area:** `src/lib/chat-helpers.ts`, `src/pages/Chat.tsx` (items memo +
+  render), `api/chat.ts` (annotateNewDayMarkers, weekdayName, buildTemporalContext,
+  BASE_SYSTEM, summarizer), tests in `src/lib/chat-helpers.test.ts` +
+  `api/chat.test.ts`.
+- **Status:** branch `feat/chat-day-separation` → PR/merge. `tsc -b` + build clean,
+  **313 tests green** (296 + 17 new). **api/ standalone tsc: zero NEW errors** —
+  note there are **39 pre-existing latent type errors** in api/ (tools.ts
+  ToolContext.auth, chat.ts toolResult unknowns, etc.) visible under
+  `npx tsc --noEmit --ignoreConfig --skipLibCheck --strict --module nodenext
+  --moduleResolution nodenext api/chat.ts` — identical count on main; future
+  cleanup candidate.
+- **Coordination — for Dispatch:** BASE_SYSTEM changed (day-markers section) →
+  one-time prompt-cache invalidation; the marker text must stay deterministic
+  (fixed English weekday table, no toLocaleDateString) — don't localize it.
+  History mapping now goes through `annotateNewDayMarkers` (which wraps
+  `rowToMessage(row, false)`); if you touch history assembly, keep markers
+  user-row-only and prefix-style (no synthetic messages).
 
 ### 2026-07-02 11:44 EDT — Claude Code — Settings overhaul: birth date replaces stored age; weight locks to Apple Health; page decluttered
 - **What:** (1) The BMR profile now stores a **birth date** (`birthDate`
