@@ -163,7 +163,7 @@ function Body({
       {summary.avgBurned == null && !loading && (
         <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
           <p className="text-[11px] leading-snug text-slate-500">
-            Add your height, age, sex and weight in Settings to calculate calories burned.
+            Add your height, birth date, sex and weight in Settings to calculate calories burned.
           </p>
           <Link
             to="/settings"

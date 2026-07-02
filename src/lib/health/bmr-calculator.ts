@@ -20,6 +20,25 @@ export function lbToKg(lb: number): number {
   return lb / LB_PER_KG
 }
 
+/**
+ * Full years between a "YYYY-MM-DD" birth date and `today` (device local).
+ * Settings stores the birth date rather than an age so the age can never go
+ * stale. Returns null for a missing/malformed date or an implausible result
+ * (future date, 130+), matching computeBmr's "invalid → null" convention.
+ */
+export function ageFromBirthDate(birthDate: string | null, today: Date = new Date()): number | null {
+  if (!birthDate) return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate)
+  if (!m) return null
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  let age = today.getFullYear() - y
+  const beforeBirthday =
+    today.getMonth() + 1 < mo || (today.getMonth() + 1 === mo && today.getDate() < d)
+  if (beforeBirthday) age--
+  return age > 0 && age < 130 ? age : null
+}
+
 export interface BmrProfile {
   heightCm: number | null
   ageYears: number | null
