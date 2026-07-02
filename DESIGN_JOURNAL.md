@@ -49,7 +49,6 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-07-02 11:38 EDT | Settings overhaul + profile hardening: birth date replaces stored age (age computed, auto-updates), weight field locks to Apple Health when connected, Settings page decluttered (Goals merge, App card, reorder) | `src/lib/settings.ts`, `src/lib/health/bmr-calculator.ts` (+`ageFromBirthDate`), `src/lib/health/useEnergyData.ts` (1-line), `src/pages/Settings.tsx` (layout), `EnergyBalanceCard.tsx` (copy) | `feat/settings-overhaul-birthdate` | `HealthPanel.tsx` untouched (only repositioned in the page). Reads `isHealthConnected`/`isHealthNativePlatform` from connection.ts (read-only). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
@@ -78,7 +77,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
   (layout overhaul), `EnergyBalanceCard.tsx` (hint copy "age" → "birth date").
   Tests: +`src/lib/settings.test.ts` (migration) and ageFromBirthDate cases in
   `bmr-calculator.test.ts`.
-- **Status:** branch `feat/settings-overhaul-birthdate` → PR/merge to main.
+- **Status:** **MERGED to main via PR #15** (merge `f2885ab`, 2026-07-02).
   `tsc -b` + `vite build` clean, **296 tests green** (288 + 8 new); my files
   lint-clean.
 - **Coordination — for Dispatch:** `HealthPanel.tsx` untouched (component only
