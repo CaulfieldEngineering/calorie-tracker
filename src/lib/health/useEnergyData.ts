@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { health, type WeightSample } from './index'
 import type { DailyEnergy, EnergyGoal } from './energy-balance'
 import { isEnergyDemo, isHealthConnected, getHealthLastSync } from './connection'
-import { computeBmr, lbToKg } from './bmr-calculator'
+import { ageFromBirthDate, computeBmr, lbToKg } from './bmr-calculator'
 import { loadSettings, saveSettings } from '../settings'
 import { listEntries } from '../api'
 import { entryLocalDate, localDate, localOffsetMinutes, shiftDateString } from '../time'
@@ -192,7 +192,7 @@ export function useEnergyData(windowDays: number): EnergyData {
     }
     const bmr = computeBmr({
       heightCm: settings.heightCm,
-      ageYears: settings.ageYears,
+      ageYears: ageFromBirthDate(settings.birthDate),
       sex: settings.sex,
       weightKg: weightLbForBmr != null ? lbToKg(weightLbForBmr) : null,
     })

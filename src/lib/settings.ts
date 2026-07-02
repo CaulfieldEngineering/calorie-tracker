@@ -37,18 +37,23 @@ export interface UserSettings {
    * BMR profile (Mifflin-St Jeor). Drives "Calories Out" — basal is computed
    * from these, since Apple Health has no basal energy without an Apple Watch.
    * `null` = not yet entered → basal is unknown and the Diary prompts to fill
-   * the profile. Weight is stored in **lb** to match the app's lb-everywhere
-   * display; the BMR calculator converts to kg internally. When Apple Health
-   * is connected and has a weight reading, `weightLb` is best-effort refreshed
-   * from it (see `useEnergyData`), but BMR still computes from the stored value
-   * when Health is disconnected — so Out never goes blank.
+   * the profile.
+   *
+   * `birthDate` is a local "YYYY-MM-DD"; age is derived at read time
+   * (`ageFromBirthDate`) so it never goes stale the way a stored age would.
+   * Weight is stored in **lb** to match the app's lb-everywhere display; the
+   * BMR calculator converts to kg internally. When Apple Health is connected
+   * it is the weight source of truth: `useEnergyData` refreshes `weightLb`
+   * from the latest reading and Settings locks the field. When Health is
+   * disconnected the field is editable and BMR uses the stored value — so Out
+   * never goes blank.
    *
    * `null` (not `undefined`) is deliberate: it's JSON-serializable and survives
    * the `{ ...defaults, ...parsed }` merge, whereas `undefined` is dropped by
    * `JSON.stringify` and would silently revert to the default each save/load.
    */
   heightCm: number | null
-  ageYears: number | null
+  birthDate: string | null
   sex: Sex | null
   weightLb: number | null
 }
@@ -65,7 +70,7 @@ const defaults: UserSettings = {
   energyGoalType: 'maintenance',
   energyGoalKcal: 500,
   heightCm: null,
-  ageYears: null,
+  birthDate: null,
   sex: null,
   weightLb: null,
 }
@@ -74,9 +79,17 @@ export function loadSettings(): UserSettings {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return { ...defaults }
-    const parsed = JSON.parse(raw) as Partial<UserSettings>
-    const merged = { ...defaults, ...parsed }
+    const parsed = JSON.parse(raw) as Partial<UserSettings> & { ageYears?: number | null }
+    const merged: UserSettings = { ...defaults, ...parsed }
     if (!Array.isArray(merged.reminders)) merged.reminders = []
+    // Migration: the profile briefly stored a static age (`ageYears`). Seed an
+    // approximate birth date from it (Jan 1 keeps the age correct at migration
+    // time) so Calories Out keeps working; the user can set the real date in
+    // Settings → Profile.
+    if (merged.birthDate == null && typeof parsed.ageYears === 'number' && parsed.ageYears > 0) {
+      merged.birthDate = `${new Date().getFullYear() - Math.floor(parsed.ageYears)}-01-01`
+    }
+    delete (merged as unknown as Record<string, unknown>).ageYears
     return merged
   } catch {
     return { ...defaults }

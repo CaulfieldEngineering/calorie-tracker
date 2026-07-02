@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeBmr, lbToKg } from './bmr-calculator'
+import { ageFromBirthDate, computeBmr, lbToKg } from './bmr-calculator'
 import { health } from './index'
 
 describe('computeBmr (Mifflin-St Jeor)', () => {
@@ -30,6 +30,33 @@ describe('computeBmr (Mifflin-St Jeor)', () => {
     expect(computeBmr({ heightCm: NaN, ageYears: 30, sex: 'male', weightKg: 80 })).toBeNull()
     expect(computeBmr({ heightCm: 180, ageYears: 30, sex: 'male', weightKg: 0 })).toBeNull()
     expect(computeBmr({ heightCm: 180, ageYears: 30, sex: 'male', weightKg: -5 })).toBeNull()
+  })
+})
+
+describe('ageFromBirthDate', () => {
+  // Fixed "today" so the tests don't depend on the wall clock.
+  const today = new Date(2026, 6, 2) // 2026-07-02 local
+
+  it('counts full years only after the birthday has passed', () => {
+    expect(ageFromBirthDate('1985-03-15', today)).toBe(41) // birthday passed
+    expect(ageFromBirthDate('1985-11-20', today)).toBe(40) // birthday upcoming
+  })
+
+  it('bumps the age on the birthday itself', () => {
+    expect(ageFromBirthDate('1985-07-02', today)).toBe(41)
+    expect(ageFromBirthDate('1985-07-03', today)).toBe(40)
+  })
+
+  it('returns null for missing or malformed input', () => {
+    expect(ageFromBirthDate(null, today)).toBeNull()
+    expect(ageFromBirthDate('', today)).toBeNull()
+    expect(ageFromBirthDate('15/03/1985', today)).toBeNull()
+    expect(ageFromBirthDate('1985-13-40', today)).toBeNull()
+  })
+
+  it('returns null for implausible results (future date, 130+)', () => {
+    expect(ageFromBirthDate('2030-01-01', today)).toBeNull()
+    expect(ageFromBirthDate('1880-01-01', today)).toBeNull()
   })
 })
 
