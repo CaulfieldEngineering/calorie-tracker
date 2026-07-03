@@ -167,6 +167,10 @@ export interface AverageBalance {
   netDays: number
   avgConsumed: number | null
   avgBurned: number | null
+  /** Out itemization: avg basal (BMR) and avg active (Apple Health) over the
+   *  energy days. avgBasal + avgActive ≈ avgBurned. */
+  avgBasal: number | null
+  avgActive: number | null
   avgNet: number | null
   avgProtein: number | null
   avgCarbs: number | null
@@ -203,6 +207,8 @@ export function averageBalance(
 
   const avgConsumed = mean(logged.map((d) => d.consumed))
   const avgBurned = mean(withEnergy.map((d) => (d.active as number) + (d.basal as number)))
+  const avgBasal = mean(withEnergy.map((d) => d.basal as number))
+  const avgActive = mean(withEnergy.map((d) => d.active as number))
   const avgNet = mean(withBoth.map((d) => d.consumed - ((d.active as number) + (d.basal as number))))
   const avgProtein = mean(logged.map((d) => d.protein))
   const avgCarbs = mean(logged.map((d) => d.carbs))
@@ -222,6 +228,8 @@ export function averageBalance(
     netDays: withBoth.length,
     avgConsumed,
     avgBurned,
+    avgBasal,
+    avgActive,
     avgNet,
     avgProtein,
     avgCarbs,
