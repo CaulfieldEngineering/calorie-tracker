@@ -155,14 +155,19 @@ export function SettingsPage() {
               Used to calculate your basal metabolic rate (calories burned at rest). Without a
               wearable, this is your Calories Out on the Energy Balance card.
             </p>
-            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+            <div className="mt-4 space-y-3 text-sm">
+              {/* Birth date + Sex — full width each on phones and 2-col on sm+.
+                  The iOS native date control paints wider than its CSS box and
+                  overran the Sex column in the cramped side-by-side layout;
+                  full width (+ appearance-none) removes any column to overrun. */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="grid min-w-0 gap-1.5">
                 <span className="text-[11px] uppercase tracking-wide text-slate-500">Birth date</span>
                 <input
                   type="date"
                   value={settings.birthDate ?? ''}
                   onChange={(e) => update('birthDate', e.target.value === '' ? null : e.target.value)}
-                  className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 [color-scheme:dark] focus:border-slate-600 focus:outline-none"
+                  className="w-full min-w-0 appearance-none rounded-md border border-slate-800 bg-slate-950 px-3 py-2 text-sm tabular-nums text-slate-100 [color-scheme:dark] focus:border-slate-600 focus:outline-none"
                 />
               </label>
               <div className="grid min-w-0 gap-1.5">
@@ -186,6 +191,9 @@ export function SettingsPage() {
                   ))}
                 </div>
               </div>
+              </div>
+              {/* Height + Weight — unchanged 2-col row. */}
+              <div className="grid grid-cols-2 gap-3">
               <NullableNumberField
                 label="Height (cm)"
                 value={settings.heightCm}
@@ -207,6 +215,7 @@ export function SettingsPage() {
                   onChange={(v) => update('weightLb', v)}
                 />
               )}
+              </div>
             </div>
           </section>
 
