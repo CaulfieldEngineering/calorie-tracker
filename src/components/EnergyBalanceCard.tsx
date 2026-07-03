@@ -94,24 +94,33 @@ function Body({
     <div className="mt-2">
       <p className="text-[11px] text-slate-500">{loggedSubtitle(range, summary)}</p>
 
-      {/* In · Out · Deficit */}
+      {/* In · Out · Deficit — three equal-height boxes (no per-box captions,
+          so the row stays even). The Out breakdown is a single line below. */}
       <div className="mt-3 grid grid-cols-3 gap-2">
         <Metric label={isAvg ? 'In / day' : 'In'} value={summary.avgConsumed} unit="kcal" />
-        <Metric
-          label={isAvg ? 'Out / day' : 'Out'}
-          value={summary.avgBurned}
-          unit="kcal"
-          sub={outKnown && !summary.hasActive ? 'Basal only' : undefined}
-        />
+        <Metric label={isAvg ? 'Out / day' : 'Out'} value={summary.avgBurned} unit="kcal" />
         <Metric
           label="Deficit"
           value={deficit}
           unit="kcal"
           signed
           tone={summary.tone ? toneText(summary.tone) : undefined}
-          sub={deficit != null ? (deficit > 0 ? 'under burn' : deficit < 0 ? 'over burn' : 'even') : undefined}
         />
       </div>
+
+      {/* Out itemization — basal (BMR) + active (Apple Health). One muted line,
+          full width so it fits; active shown only when it's a real contribution. */}
+      {summary.avgBasal != null && (
+        <p className="mt-2 text-[10px] text-slate-600">
+          <span className="text-slate-500">Out: </span>
+          <span className="font-mono tabular-nums text-slate-400">
+            {Math.round(summary.avgBasal)} basal
+            {summary.avgActive != null && Math.round(summary.avgActive) > 0
+              ? ` + ${Math.round(summary.avgActive)} active`
+              : ''}
+          </span>
+        </p>
+      )}
 
       {isAvg && summary.netDays > 0 && summary.netDays < n && (
         <p className="mt-2 text-[10px] text-slate-600">

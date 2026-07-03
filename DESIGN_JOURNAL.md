@@ -55,6 +55,28 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-03 10:44 EDT — Claude Dispatch — UI polish: Profile layout + Energy Balance card tighten
+- **What:** (1) **Settings > Profile:** Birth Date + Sex now full-width-stacked on
+  phones (`grid-cols-1 sm:grid-cols-2`) + `appearance-none` on the date input;
+  Height/Weight kept as their own 2-col row. (2) **EnergyBalanceCard:** dropped the
+  per-box captions ("under burn"/"over burn"/"even" and "Basal only") so In/Out/
+  Deficit are equal height, and added one muted line under the row —
+  `Out: {basal} basal [+ {active} active]` (active only when >0). Added
+  `avgBasal`/`avgActive` to `AverageBalance`/`averageBalance` for the breakdown.
+- **Why:** Joe: iOS date control overran the Sex column; and the Deficit box's
+  "under burn" caption made the 3 boxes uneven. Wanted basal/active itemized
+  without extra real estate.
+- **Files/area:** `src/pages/Settings.tsx`, `src/components/EnergyBalanceCard.tsx`,
+  `src/lib/health/energy-balance.ts`. Two commits (one per fix).
+- **Status:** branch `polish/profile-layout-and-energy-card-cleanup` → merge.
+  tsc/lint clean, **313 tests**, prod build clean. Verified at 320/375px in the
+  (Chromium) preview via bounding-box inspection.
+- **Coordination:** The Profile overrun was **not reproducible in the Chromium
+  preview at any width** — it's an iOS-WebKit `input[type=date]` quirk; the fix is
+  geometric (full-width on phone) so it can't recur. `averageBalance` gained
+  `avgBasal`/`avgActive` (additive; existing logic untouched — safe for the
+  auto-BMR path). Applies to day/week/month (same card).
+
 ### 2026-07-02 12:10 EDT — Claude Code — Chat day-separation: day-rule dividers + day markers in the model's history
 - **What:** (1) **Visual:** day boundaries in the Chat stream now render as a
   full-width horizontal rule with a date label ("Today" / "Yesterday" / weekday
