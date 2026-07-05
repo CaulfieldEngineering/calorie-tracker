@@ -30,6 +30,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "writeNutrition", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readWeight", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readEnergy", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readWorkouts", returnType: CAPPluginReturnPromise),
     ]
 
     private let store = HKHealthStore()
@@ -89,6 +90,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
 
         var readTypes = Set<HKObjectType>()
         for k in readKeys { if let t = quantityType(k) { readTypes.insert(t) } }
+        // Workouts are always requested (Diary Activity section).
+        readTypes.insert(HKObjectType.workoutType())
         var writeTypes = Set<HKSampleType>()
         for k in writeKeys { if let t = quantityType(k) { writeTypes.insert(t) } }
 
@@ -118,6 +121,68 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         call.resolve(["write": result])
+    }
+
+    // MARK: - Read workouts
+
+    /// Discrete HKWorkout samples in range, each with its recorded active energy
+    /// and a readable activity name. Feeds the Diary Activity section. Uses the
+    /// workout's own totalEnergyBurned (available iOS 15+; deprecated in 18 but
+    /// functional) — accurate enough for the itemization; a per-workout
+    /// ActiveEnergyBurned statistics query is a later refinement.
+    @objc func readWorkouts(_ call: CAPPluginCall) {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            call.reject("HealthKit is not available on this device")
+            return
+        }
+        let start = parseDate(call.getString("start"))
+        let end = parseDate(call.getString("end")) ?? Date()
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+
+        let query = HKSampleQuery(sampleType: .workoutType(), predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: [sort]) { _, results, error in
+            if let error = error {
+                call.reject("Workout query failed: \(error.localizedDescription)")
+                return
+            }
+            let kcal = HKUnit.kilocalorie()
+            let out: [[String: Any]] = (results as? [HKWorkout] ?? []).map { w in
+                let active = w.totalEnergyBurned?.doubleValue(for: kcal) ?? 0
+                return [
+                    "id": w.uuid.uuidString,
+                    "startAt": self.isoString(w.startDate),
+                    "endAt": self.isoString(w.endDate),
+                    "activityName": Self.activityName(w.workoutActivityType),
+                    "durationMin": (w.duration / 60.0 * 10).rounded() / 10,
+                    "activeKcal": active.rounded(),
+                    "sourceApp": w.sourceRevision.source.name,
+                ]
+            }
+            call.resolve(["workouts": out])
+        }
+        store.execute(query)
+    }
+
+    /// Readable name for the common HKWorkoutActivityType values.
+    private static func activityName(_ t: HKWorkoutActivityType) -> String {
+        switch t {
+        case .running: return "Running"
+        case .walking: return "Walking"
+        case .cycling: return "Cycling"
+        case .hiking: return "Hiking"
+        case .swimming: return "Swimming"
+        case .yoga: return "Yoga"
+        case .functionalStrengthTraining: return "Functional Strength Training"
+        case .traditionalStrengthTraining: return "Traditional Strength Training"
+        case .highIntensityIntervalTraining: return "HIIT"
+        case .coreTraining: return "Core Training"
+        case .elliptical: return "Elliptical"
+        case .rowing: return "Rowing"
+        case .stairClimbing: return "Stair Climbing"
+        case .pilates: return "Pilates"
+        case .dance: return "Dance"
+        default: return "Workout"
+        }
     }
 
     // MARK: - Write nutrition
