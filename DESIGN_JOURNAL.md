@@ -55,6 +55,36 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-05 18:56 EDT — Claude Dispatch — Diary Activity section: workout itemization + swipe-to-ignore
+- **What:** New Diary DAY section (below the Energy Balance card, above meals)
+  listing the discrete workouts contributing to Active energy + an "Ambient
+  activity" row. Swipe-left → Ignore (red); ignored rows collapse into
+  "Ignored (N)" with per-row Restore; Undo snackbar (5s). **Ignoring subtracts
+  that workout's kcal from the card's Out in real time** (shared ignore state +
+  `WORKOUTS_CHANGED` event; `useEnergyData` sets today's active = total − ignored).
+  Section self-hides when the day has no workouts/ambient. **DAY only** — not
+  added to WEEK/MONTH (per Joe; confirm before treating those).
+- **Files/area:** NEW `src/lib/health/workouts.ts` (+test), `useWorkouts.ts`,
+  `src/components/ActivitySection.tsx`; edits to `useEnergyData.ts` (Out recalc),
+  `EnergyBalanceCard` unaffected, `index.ts` + `HealthPlugin.swift` (`readWorkouts`),
+  `SwipeableRow.tsx` (additive `hideLeftAction` prop), `Diary.tsx` (inject).
+- **Migration:** `scripts/migrations/2026-07-05-health-workouts.sql`
+  `[draft — NOT applied]` — `HealthWorkouts` table (per-workout ignore, RLS).
+- **Status:** branch `feat/diary-workout-itemization` → **DRAFT PR** (not merged):
+  UI + interaction fully verified via `?workoutDemo=1` (list, swipe-ignore, Out
+  505→260, restore, snackbar), but real workout data needs the native build +
+  sync, so it can't function with Joe's real data yet. tsc/lint clean, 321 tests,
+  prod build clean.
+- **Coordination / caveats:**
+  - Ignore state is **localStorage** (`health.ignoredWorkouts.v1`) for now →
+    moves to `HealthWorkouts.ignored` when the migration + sync land.
+  - `HealthPlugin.readWorkouts` is **native — unverified without an iOS build.**
+  - The Out recalc adjusts *today's* active in the shared 30-day series, so it
+    also very slightly lowers the 7d/30d average Out (today is one of those days).
+    Arguably correct; flagged for Joe.
+  - `SwipeableRow` gained an optional `hideLeftAction` (defaults false — meal rows
+    unaffected).
+
 ### 2026-07-03 10:44 EDT — Claude Dispatch — UI polish: Profile layout + Energy Balance card tighten
 - **What:** (1) **Settings > Profile:** Birth Date + Sex now full-width-stacked on
   phones (`grid-cols-1 sm:grid-cols-2`) + `appearance-none` on the date input;
