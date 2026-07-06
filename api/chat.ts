@@ -1067,12 +1067,25 @@ export function annotateNewDayMarkers(
  */
 let tokenColumnsAvailable = true
 
+/**
+ * Token-audit-v2 — same runtime-degradation mechanism for the model-
+ * attribution columns (ModelUsed/ModelTier/CacheCreationTokens, see
+ * scripts/migrations/2026-07-06-add-model-attribution-columns.sql).
+ * Separate flag from tokenColumnsAvailable so a deploy that lands
+ * before the new migration keeps persisting the older token columns.
+ */
+let attributionColumnsAvailable = true
+
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
   preUploadedAttachments: NocoAttachmentMeta[] | undefined,
   auth: SupaAuth,
-  usage?: { input: number; output: number; cached: number },
+  usage?: { input: number; output: number; cached: number; cacheCreation: number },
+  // Which model/tier produced this row (assistant rows only). Passed
+  // explicitly — persistMessage is module-level, so the handler's
+  // request-scoped routing choice isn't in scope here.
+  attribution?: { model: string; tier: string },
 ): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
   const uploadedAttachments: NocoAttachmentMeta[] = []
@@ -1153,26 +1166,42 @@ async function persistMessage(
     baseFields.OutputTokens = usage.output
     baseFields.CachedTokens = usage.cached
   }
+  // Token-audit-v2 — model attribution + cache-write count (assistant
+  // rows only, keyed on `attribution` presence rather than usage so a
+  // row whose usage chunk was lost still gets its model recorded).
+  if (attributionColumnsAvailable && attribution) {
+    baseFields.ModelUsed = attribution.model
+    baseFields.ModelTier = attribution.tier
+    baseFields.CacheCreationTokens = usage?.cacheCreation ?? null
+  }
   try {
     await createRecord(tableId, baseFields, auth)
   } catch (err) {
     const msgText = err instanceof Error ? err.message : String(err)
     // PostgREST returns "Could not find the 'X' column" when the
     // schema's missing a column we're trying to write. Detect that
-    // specific failure and retry without the token columns — flag
-    // them as unavailable so we don't try again this session.
+    // specific failure and retry without the optional columns — flag
+    // them as unavailable so we don't try again this session. BOTH
+    // optional column sets are dropped on this path: PostgREST names
+    // only the FIRST missing column, so a partial retry could fail
+    // again and lose the row (the audit's verifier caught this).
     if (
-      tokenColumnsAvailable &&
-      usage &&
-      /column.*does not exist|could not find the .* column|PGRST204/i.test(msgText)
+      (tokenColumnsAvailable && usage) || (attributionColumnsAvailable && attribution)
     ) {
+      if (!/column.*does not exist|could not find the .* column|PGRST204/i.test(msgText)) {
+        throw err
+      }
       console.warn(
-        '[chat] InputTokens/OutputTokens/CachedTokens columns missing on ChatHistory — retrying without; run scripts/migrations/2026-06-15-add-token-usage-columns.sql via Supabase SQL editor to enable persistence (#190).',
+        '[chat] optional ChatHistory columns missing — retrying without token/attribution fields; run scripts/migrations/2026-06-15-add-token-usage-columns.sql and scripts/migrations/2026-07-06-add-model-attribution-columns.sql via Supabase SQL editor.',
       )
       tokenColumnsAvailable = false
+      attributionColumnsAvailable = false
       delete baseFields.InputTokens
       delete baseFields.OutputTokens
       delete baseFields.CachedTokens
+      delete baseFields.ModelUsed
+      delete baseFields.ModelTier
+      delete baseFields.CacheCreationTokens
       await createRecord(tableId, baseFields, auth)
     } else {
       throw err
@@ -2127,6 +2156,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // drives the cost-tracker `function` dimension (agentic vs chat).
     let turnInputTokens = 0
     let turnOutputTokens = 0
+    // Token-audit-v2 — cache telemetry for the honest turn-cost log.
+    let turnCachedTokens = 0
+    let turnCacheCreationTokens = 0
     let anyToolCallFired = false
     // #206 — empty-round recovery state (see the round loop below).
     let emptyRoundRetries = 0
@@ -2147,15 +2179,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // persistErrors in the response, same as before.
     const persistInline = async (
       msg: ORMessage,
-      usage?: { input: number; output: number; cached: number },
+      usage?: { input: number; output: number; cached: number; cacheCreation: number },
     ) => {
       // #120 Phase D — closure picks up the request-scoped `auth` so
       // every appended assistant/tool row gets persisted under the
       // same identity context as the rest of this turn.
       // #190 — assistant rows pass roundUsage so token counts land
       // on the persisted row. Tool/user rows pass undefined.
+      // Token-audit-v2 — assistant rows also record which model/tier
+      // produced them (closure over this turn's routing choice; the
+      // model is fixed per turn). Keyed on role, not usage, so a row
+      // whose usage chunk was lost still gets attributed.
       try {
-        await persistMessage(msg, tableId, undefined, auth, usage)
+        await persistMessage(
+          msg,
+          tableId,
+          undefined,
+          auth,
+          usage,
+          msg.role === 'assistant' ? { model, tier: selectedTier } : undefined,
+        )
       } catch (err) {
         persistErrors.push(err instanceof Error ? err.message : String(err))
       }
@@ -2229,7 +2272,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         emit('assistant_start', { round })
         let assistantContent = ''
         let finishReason: string | null = null
-        let roundUsage: { input: number; output: number; cached: number } | null = null
+        let roundUsage: { input: number; output: number; cached: number; cacheCreation: number } | null = null
         const toolCallsByIdx = new Map<
           number,
           { id: string; type: 'function'; function: { name: string; arguments: string } }
@@ -2252,6 +2295,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                   u.prompt_tokens_details?.cached_tokens ??
                   u.cache_read_input_tokens ??
                   0,
+                // Token-audit-v2 — cache WRITES were being dropped here,
+                // making a cold cache-write round indistinguishable from
+                // a cache miss (both showed cached=0) in the audit data.
+                cacheCreation: u.cache_creation_input_tokens ?? 0,
               }
             }
             const c = chunk.choices?.[0]
@@ -2291,9 +2338,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               : 0
           turnInputTokens += roundUsage.input
           turnOutputTokens += roundUsage.output
-          const roundCost = estimateTurnCostUsd(model, roundUsage.input, roundUsage.output)
+          turnCachedTokens += roundUsage.cached
+          turnCacheCreationTokens += roundUsage.cacheCreation
+          const roundCost = estimateTurnCostUsd(
+            model,
+            roundUsage.input,
+            roundUsage.output,
+            roundUsage.cached,
+            roundUsage.cacheCreation,
+          )
           console.log(
-            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
+            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} cacheWrite=${roundUsage.cacheCreation} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
           )
         }
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
@@ -2594,9 +2649,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // NOT shown to the user; the client logs it / shows it in the
     // dev HUD and attaches it to the auto-bug diagnostic on errors.
     const chatFunction = classifyFunction({ imageCount: imageParts, toolCallsFired: anyToolCallFired })
-    const turnCostUsd = estimateTurnCostUsd(model, turnInputTokens, turnOutputTokens)
+    const turnCostUsd = estimateTurnCostUsd(
+      model,
+      turnInputTokens,
+      turnOutputTokens,
+      turnCachedTokens,
+      turnCacheCreationTokens,
+    )
     console.log(
-      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens})`,
+      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens} cached=${turnCachedTokens} cacheWrite=${turnCacheCreationTokens})`,
     )
 
     emit('final', {
