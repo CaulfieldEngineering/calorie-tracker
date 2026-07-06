@@ -49,6 +49,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code | 2026-07-06 10:12 EDT | Implementing the audited token fixes as 3 sequential PRs: (A) fix+bound the dead compaction summarizer, (B) ModelUsed/Tier + CacheCreationTokens telemetry + cache-aware cost estimator, (C) incremental conversation caching (copy-on-write tail breakpoint, 5m TTL) | `api/chat.ts`, `api/_lib/model-router.ts`, `api/_lib/openrouter.ts`, new migration SQL | `fix/compaction-summarizer` → `feat/token-telemetry` → `feat/incremental-prompt-cache` | See 07-06 audit Log entry for the verified specs + caveats. Don't touch `api/chat.ts` compaction/caching/persist regions until these land. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
