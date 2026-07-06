@@ -108,6 +108,46 @@ describe('cost-tracking math is keyed by MODEL (so a tier can swap providers)', 
     expect(priceForModel('some/unknown-model')).toEqual({ inputPerMTok: 0, outputPerMTok: 0 })
   })
 
+  // Token-audit-v2 — cache-aware pricing. inputTokens is the TOTAL
+  // prompt count (cached reads + cache writes included), so the cached
+  // portions are re-priced out of the base amount.
+  it('prices cached reads at 0.1x the input rate', () => {
+    // Haiku $1/MTok. 30K total, 14K cached reads, no writes:
+    // (16K*1 + 14K*0.1)/1e6*1 = 0.0174
+    expect(estimateTurnCostUsd('anthropic/claude-haiku-4.5', 30_000, 0, 14_000)).toBeCloseTo(
+      0.0174,
+      6,
+    )
+  })
+
+  it('prices cache writes at 2x the input rate (1h TTL)', () => {
+    // 30K total, 0 reads, 14K written: (16K*1 + 14K*2)/1e6*1 = 0.044
+    expect(estimateTurnCostUsd('anthropic/claude-haiku-4.5', 30_000, 0, 0, 14_000)).toBeCloseTo(
+      0.044,
+      6,
+    )
+  })
+
+  it('a fully-warm call is far cheaper than the flat estimate', () => {
+    const flat = estimateTurnCostUsd('anthropic/claude-haiku-4.5', 30_000, 233)
+    const warm = estimateTurnCostUsd('anthropic/claude-haiku-4.5', 30_000, 233, 14_000)
+    expect(warm).toBeLessThan(flat)
+  })
+
+  it('clamps corrupt usage (cached > input) instead of going negative', () => {
+    const cost = estimateTurnCostUsd('anthropic/claude-haiku-4.5', 10_000, 0, 50_000, 50_000)
+    expect(cost).toBeGreaterThanOrEqual(0)
+    // Everything treated as cached reads: 10K*0.1/1e6*1
+    expect(cost).toBeCloseTo(0.001, 6)
+  })
+
+  it('defaults keep the legacy flat behavior (backward compatible)', () => {
+    expect(estimateTurnCostUsd('anthropic/claude-haiku-4.5', 12_000, 800)).toBeCloseTo(
+      12_000 / 1e6 + (800 / 1e6) * 5,
+      9,
+    )
+  })
+
   it('clamps negative token counts to 0', () => {
     expect(estimateTurnCostUsd('google/gemini-2.5-flash', -100, -100)).toBe(0)
   })
