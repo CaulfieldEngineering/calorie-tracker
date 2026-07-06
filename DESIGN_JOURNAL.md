@@ -55,6 +55,49 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-06 09:31 EDT — Claude Code — Token-usage audit v2 (analysis only, no code changed) — found a DEAD compaction summarizer
+- **What:** Multi-agent audit of real token spend using the live
+  InputTokens/OutputTokens/CachedTokens columns (2026-06-25→07-05: 130 calls,
+  3.86M input, 0.79% output, **34.8% cache-hit**, ~$9–12/mo). Full ranked +
+  adversarially-verified optimization list is in the chat session; headline
+  findings for both agents:
+  - **BUG — compaction summarizer is DEAD since bbe914d (06-26):** `api/chat.ts`
+    (~line 816) calls `MODEL_TIERS.haiku.model` but `MODEL_TIERS` doesn't exist
+    anywhere (router exports `TIER_MODELS`); every compaction call throws
+    ReferenceError, swallowed → `summary:null`. History has been hard-truncated
+    with NO summary for 10 days. The #204 api/-not-typechecked class again.
+    **Fix must ALSO bound the summarizer input** — the older-slice is ~200K tok
+    (whole-table fetch), at/over Haiku's context; a naive one-line fix would 400
+    or cost $25–40/mo. Cap to ~30–50 recent dropped messages.
+  - **Cache truth:** cached prefix = exactly tools+BASE_SYSTEM (14,159 tok, 1h
+    TTL). Dynamic block + history are NEVER cached → rounds 2+ (64.6% of calls)
+    re-bill ~18K tok/round full-rate. 60.9% of round-1 calls have cached=0
+    (TTL misses between sporadic turns).
+  - Top verified fixes: (1) moving cache breakpoint on the conversation tail
+    (5m TTL, copy-on-write, never mark assistant msgs) ≈ $2.8–3.6/mo, billing-
+    only, zero prompt-byte change; (2) fix+bound the summarizer; (3) A/B Haiku
+    vision for photo turns behind an offline replay eval; (4) persist
+    ModelUsed/Tier + CacheCreationTokens columns (attribution is currently
+    impossible) + fix `estimateTurnCostUsd` cache pricing; (5) max_tokens=4096 +
+    MAX_TOOL_ROUNDS 25→12 **only with finish_reason='length' handling** (a naive
+    cap can CREATE a retry-burn via truncated tool JSON).
+  - Rejected after adversarial verify (don't resurrect without re-reading the
+    verdicts): moving dynamic context out of the system msg (the sliding
+    compaction window busts cross-turn cache anyway), client watchdog abort
+    (server dies at 60s before the 120s watchdog), BASE_SYSTEM/tools dedupe
+    (it's inside the cached prefix, and the runtime guard at chat.ts:~2044
+    greps the prompt for those exact strings).
+- **Why:** Joe asked for a comprehensive token-usage review ("reduce as much as
+  possible without compromising accuracy").
+- **Files/area:** none changed — read-only audit. Stale comments noted:
+  Chat.tsx:387 says MAX_TOOL_ROUNDS=8 (actual 25); model-router.ts:17-19 header
+  still says tier1=Gemini Flash (actual Haiku since #206 revert).
+- **Status:** analysis delivered; implementation pending Joe's pick.
+- **Coordination:** if either agent touches `api/chat.ts` compaction or caching
+  before the fixes ship, read this entry first. The summarizer fix is the
+  urgent one — it's an ACCURACY bug (no continuity summary at all), not a cost
+  tweak.
+
 ### 2026-07-03 10:44 EDT — Claude Dispatch — UI polish: Profile layout + Energy Balance card tighten
 - **What:** (1) **Settings > Profile:** Birth Date + Sex now full-width-stacked on
   phones (`grid-cols-1 sm:grid-cols-2`) + `appearance-none` on the date input;
