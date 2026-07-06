@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   annotateNewDayMarkers,
+  boundOlderForSummary,
   describeModelFailure,
   friendlyifyModelError,
   isCasualUserMessage,
@@ -9,6 +10,7 @@ import {
   UNEXPECTED_RESPONSE_MESSAGE,
   weekdayName,
 } from './chat'
+import type { ORMessage } from './_lib/openrouter.js'
 
 /**
  * Regression coverage for the #105 casual-message detector.
@@ -426,5 +428,66 @@ describe('annotateNewDayMarkers', () => {
     const a = annotateNewDayMarkers(rows, EDT)
     const b = annotateNewDayMarkers(rows, EDT)
     expect(JSON.stringify(a)).toBe(JSON.stringify(b))
+  })
+})
+
+/**
+ * Token-audit-v2 — the compaction summarizer's input bound. The audit
+ * found the summarizer had been dead (MODEL_TIERS ReferenceError) and
+ * that naively fixing it would ship the whole ~200K-token dropped slice
+ * to Haiku. boundOlderForSummary caps the slice on a tool-pair-safe
+ * boundary.
+ */
+describe('boundOlderForSummary', () => {
+  const user = (text: string): ORMessage => ({ role: 'user', content: text })
+  const assistantWithTool = (id: string): ORMessage => ({
+    role: 'assistant',
+    content: null,
+    tool_calls: [{ id, type: 'function', function: { name: 'save_food_entry', arguments: '{}' } }],
+  })
+  const toolResult = (id: string): ORMessage => ({ role: 'tool', content: 'ok', tool_call_id: id })
+
+  it('returns the array unchanged when at or under the cap', () => {
+    const older = [user('a'), user('b')]
+    expect(boundOlderForSummary(older, 2)).toBe(older)
+  })
+
+  it('keeps only the most recent messages when over the cap', () => {
+    const older = Array.from({ length: 100 }, (_, i) => user(`m${i}`))
+    const out = boundOlderForSummary(older, 40)
+    expect(out).toHaveLength(40)
+    expect(out[0]).toEqual(user('m60'))
+    expect(out[out.length - 1]).toEqual(user('m99'))
+  })
+
+  it('never starts the slice with an orphaned tool result', () => {
+    // Layout: ..., user, assistant(tool_calls), tool, user — cap of 3
+    // would naively cut between assistant and tool. The safe split must
+    // push past the orphan.
+    const older = [
+      user('old-1'),
+      user('old-2'),
+      assistantWithTool('t1'),
+      toolResult('t1'),
+      user('new'),
+    ]
+    const out = boundOlderForSummary(older, 3)
+    expect(out[0].role).not.toBe('tool')
+    for (const [i, m] of out.entries()) {
+      if (m.role === 'tool') {
+        const prev = out[i - 1]
+        expect(prev?.role === 'assistant' && (prev.tool_calls?.length ?? 0) > 0 || out[i - 1]?.role === 'tool').toBe(true)
+      }
+    }
+  })
+
+  it('handles a slice that is entirely one giant tool loop', () => {
+    const older: ORMessage[] = [user('start')]
+    for (let i = 0; i < 30; i++) {
+      older.push(assistantWithTool(`t${i}`), toolResult(`t${i}`))
+    }
+    const out = boundOlderForSummary(older, 10)
+    expect(out.length).toBeGreaterThan(0)
+    expect(out[0].role).not.toBe('tool')
   })
 })

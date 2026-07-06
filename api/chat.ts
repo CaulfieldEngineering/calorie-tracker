@@ -7,6 +7,7 @@ import {
   estimateTurnCostUsd,
   classifyFunction,
   isModelTier,
+  TIER_MODELS,
   type ModelTier,
 } from './_lib/model-router.js'
 import {
@@ -76,6 +77,12 @@ const MAX_USER_TURNS = 6
 // Fallback raw-message cap so a single mega-turn (many tool rounds)
 // doesn't grow unbounded.
 const MAX_TOTAL_MESSAGES = 40
+// Token-audit-v2 — cap on how many of the DROPPED (older) messages the
+// compaction summarizer reads. The full dropped slice of this persistent
+// thread measures ~200K tokens (at/over Haiku's context window); 40
+// messages ≈ the last several dropped turns ≈ 8-15K tokens — the part
+// with actual continuity value.
+const SUMMARY_INPUT_MAX_MESSAGES = 40
 
 const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnotes #104 / #105) — ABSOLUTE TOP PRIORITY, OVERRIDES EVERYTHING BELOW ###
 
@@ -746,6 +753,24 @@ function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
 }
 
 /**
+ * Token-audit-v2 — bound the compaction summarizer's input. `older` is
+ * the WHOLE dropped slice of a persistent thread (measured ~200K tokens
+ * on the live table — at/over Haiku's context window). Summarizing all
+ * of it would 400 or cost ~100x the summary's value, so feed only the
+ * most recent dropped messages: they carry the continuity that matters
+ * (recent-but-truncated turns); ancient history is already covered by
+ * the day-stamped diary itself. Uses findSafeSplit so the slice never
+ * starts with a tool result orphaned from its assistant tool_call.
+ */
+export function boundOlderForSummary(
+  older: ORMessage[],
+  cap: number = SUMMARY_INPUT_MAX_MESSAGES,
+): ORMessage[] {
+  if (older.length <= cap) return older
+  return older.slice(findSafeSplit(older, older.length - cap))
+}
+
+/**
  * Find the safe split point preserving the last N user turns
  * (devnote #88). Walks backwards from the end counting user
  * messages; once we've passed N, that's our cut. Then nudges
@@ -807,20 +832,27 @@ async function maybeCompact(
   const older = messages.slice(0, split)
   const recent = messages.slice(split)
 
+  const boundedOlder = boundOlderForSummary(older)
+
   try {
     const result = await callOpenRouter({
-      // Mechanical summarization — always Haiku (token-cost-audit).
-      // ~3x cheaper in/out and the 5-8 sentence factual summary quality
-      // is indistinguishable from Sonnet's here. Independent of the
-      // turn's routed chat tier (perf/model-routing-tiered).
-      model: MODEL_TIERS.haiku.model,
+      // Mechanical summarization — always the cheap tier (token-cost-
+      // audit): ~3x cheaper in/out and the 5-8 sentence factual summary
+      // quality is indistinguishable from Sonnet's here. Independent of
+      // the turn's routed chat tier (perf/model-routing-tiered).
+      // (Token-audit-v2: this line previously read `MODEL_TIERS.haiku
+      // .model` — an identifier that never existed. Every compaction
+      // call threw ReferenceError, swallowed below → summary:null,
+      // silently, since 06-26. api/ isn't typechecked by tsc -b; run
+      // the standalone api tsc before touching this file.)
+      model: TIER_MODELS.tier1_chat,
       messages: [
         {
           role: 'system',
           content:
             'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant has continuity context without the full history. Focus on: what foods were logged or modified, the user\'s preferences or habits, and any open threads. Attribute foods and events to their calendar dates — bracketed "[New day: …]" markers in the transcript mark where each local day starts; state dates explicitly (e.g. "On 2026-07-01 the user logged …") so days never blur together. 5-8 sentences max. Plain text. No preamble.',
         },
-        ...older,
+        ...boundedOlder,
         { role: 'user', content: 'Summarize the conversation above.' },
       ],
       temperature: 0.1,
