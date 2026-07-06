@@ -52,6 +52,60 @@ const TOOLS =
     : RAW_TOOLS
 import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
+/**
+ * Token-audit-v2 — incremental conversation caching. The static prefix
+ * (tools + BASE_SYSTEM, two 1h breakpoints above/at buildSystemPrompt)
+ * covers only ~14K of a ~30K-token call; the conversation itself was
+ * never cached, so every round 2+ of a tool loop (64.6% of all calls,
+ * measured) re-billed ~18K tokens at full input rate. This helper
+ * returns the per-request message list with a THIRD cache breakpoint
+ * (Anthropic allows 4) on the last text part of the tail message —
+ * Anthropic's documented incremental-conversation pattern. Round 2's
+ * prefix then byte-matches round 1's write and reads at 0.1x.
+ *
+ * Rules (each one is a verifier-flagged hazard — don't relax them):
+ *  - COPY-ON-WRITE: the returned array holds a shallow-copied tail
+ *    (message + content array). The shared `conversation` objects are
+ *    NEVER mutated — they flow into newMessages (client payload), the
+ *    persist path, and tailIsAssistantText, all of which must keep
+ *    seeing marker-free, original-shaped messages. Because markers
+ *    exist only on per-request copies, no sweeping is ever needed.
+ *  - Only user/tool tails are marked (the loop always appends a tool
+ *    result before the next call; an assistant tail means the loop is
+ *    exiting). Assistant content is never converted string→parts.
+ *  - Default 5-minute TTL (no ttl field): rounds are seconds apart, and
+ *    a 5m write bills 1.25x vs 2x for 1h.
+ *  - A tail with no text part (e.g. photo-only user message) is left
+ *    unmarked — cache_control is typed on text parts only.
+ */
+export function withTailCacheMarker(messages: ORMessage[]): ORMessage[] {
+  if (messages.length === 0) return messages
+  const last = messages[messages.length - 1]
+  if (last.role !== 'user' && last.role !== 'tool') return messages
+
+  let content: ORMessage['content']
+  if (typeof last.content === 'string' && last.content.length > 0) {
+    content = [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }]
+  } else if (Array.isArray(last.content)) {
+    let lastTextIdx = -1
+    for (let i = last.content.length - 1; i >= 0; i--) {
+      if (last.content[i].type === 'text') {
+        lastTextIdx = i
+        break
+      }
+    }
+    if (lastTextIdx === -1) return messages
+    content = last.content.map((p, i) =>
+      i === lastTextIdx && p.type === 'text'
+        ? { ...p, cache_control: { type: 'ephemeral' as const } }
+        : p,
+    )
+  } else {
+    return messages
+  }
+  return [...messages.slice(0, -1), { ...last, content }]
+}
+
 // MAX_TOOL_ROUNDS, SOFT_TIMEOUT_MS, MAX_CONSECUTIVE_ASSISTANTS and the
 // maxDuration ceiling now live in ./_lib/turn-limits.ts (the single knob
 // — feat/server-side-turn-resilience). Imported above.
@@ -2255,7 +2309,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const stream = await callOpenRouterStream(
           {
             model,
-            messages: conversation,
+            // Token-audit-v2 — per-request copy with a moving cache
+            // breakpoint on the tail (see withTailCacheMarker). The
+            // shared `conversation` array itself is never mutated.
+            messages: withTailCacheMarker(conversation),
             tools: TOOLS,
             temperature: 0.3,
             // #190 — opt into the trailing usage chunk so we can
