@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   annotateNewDayMarkers,
+  boundOlderForSummary,
   describeModelFailure,
   friendlyifyModelError,
   isCasualUserMessage,
@@ -8,7 +9,9 @@ import {
   toolCategoryForRejectionCap,
   UNEXPECTED_RESPONSE_MESSAGE,
   weekdayName,
+  withTailCacheMarker,
 } from './chat'
+import type { ORMessage } from './_lib/openrouter.js'
 
 /**
  * Regression coverage for the #105 casual-message detector.
@@ -426,5 +429,167 @@ describe('annotateNewDayMarkers', () => {
     const a = annotateNewDayMarkers(rows, EDT)
     const b = annotateNewDayMarkers(rows, EDT)
     expect(JSON.stringify(a)).toBe(JSON.stringify(b))
+  })
+})
+
+/**
+ * Token-audit-v2 — the compaction summarizer's input bound. The audit
+ * found the summarizer had been dead (MODEL_TIERS ReferenceError) and
+ * that naively fixing it would ship the whole ~200K-token dropped slice
+ * to Haiku. boundOlderForSummary caps the slice on a tool-pair-safe
+ * boundary.
+ */
+describe('boundOlderForSummary', () => {
+  const user = (text: string): ORMessage => ({ role: 'user', content: text })
+  const assistantWithTool = (id: string): ORMessage => ({
+    role: 'assistant',
+    content: null,
+    tool_calls: [{ id, type: 'function', function: { name: 'save_food_entry', arguments: '{}' } }],
+  })
+  const toolResult = (id: string): ORMessage => ({ role: 'tool', content: 'ok', tool_call_id: id })
+
+  it('returns the array unchanged when at or under the cap', () => {
+    const older = [user('a'), user('b')]
+    expect(boundOlderForSummary(older, 2)).toBe(older)
+  })
+
+  it('keeps only the most recent messages when over the cap', () => {
+    const older = Array.from({ length: 100 }, (_, i) => user(`m${i}`))
+    const out = boundOlderForSummary(older, 40)
+    expect(out).toHaveLength(40)
+    expect(out[0]).toEqual(user('m60'))
+    expect(out[out.length - 1]).toEqual(user('m99'))
+  })
+
+  it('never starts the slice with an orphaned tool result', () => {
+    // Layout: ..., user, assistant(tool_calls), tool, user — cap of 3
+    // would naively cut between assistant and tool. The safe split must
+    // push past the orphan.
+    const older = [
+      user('old-1'),
+      user('old-2'),
+      assistantWithTool('t1'),
+      toolResult('t1'),
+      user('new'),
+    ]
+    const out = boundOlderForSummary(older, 3)
+    expect(out[0].role).not.toBe('tool')
+    for (const [i, m] of out.entries()) {
+      if (m.role === 'tool') {
+        const prev = out[i - 1]
+        expect(prev?.role === 'assistant' && (prev.tool_calls?.length ?? 0) > 0 || out[i - 1]?.role === 'tool').toBe(true)
+      }
+    }
+  })
+
+  it('handles a slice that is entirely one giant tool loop', () => {
+    const older: ORMessage[] = [user('start')]
+    for (let i = 0; i < 30; i++) {
+      older.push(assistantWithTool(`t${i}`), toolResult(`t${i}`))
+    }
+    const out = boundOlderForSummary(older, 10)
+    expect(out.length).toBeGreaterThan(0)
+    expect(out[0].role).not.toBe('tool')
+  })
+})
+
+/**
+ * Token-audit-v2 — the moving tail cache breakpoint. The critical
+ * property is COPY-ON-WRITE: `conversation` objects are shared with the
+ * client payload and the persist path, so markers must exist ONLY on
+ * the per-request copies (the verifier traced marker leakage into
+ * newMessages / the data-URL persist fallback as the failure mode).
+ */
+describe('withTailCacheMarker', () => {
+  const hasMarker = (m: ORMessage): boolean =>
+    Array.isArray(m.content) &&
+    m.content.some((p) => p.type === 'text' && 'cache_control' in p && p.cache_control != null)
+
+  it('marks a string user tail by converting it to a single marked text part', () => {
+    const tail: ORMessage = { role: 'user', content: 'eggs and toast' }
+    const out = withTailCacheMarker([{ role: 'assistant', content: 'hi' }, tail])
+    const marked = out[out.length - 1]
+    expect(hasMarker(marked)).toBe(true)
+    expect(Array.isArray(marked.content) && marked.content[0]).toMatchObject({
+      type: 'text',
+      text: 'eggs and toast',
+      cache_control: { type: 'ephemeral' },
+    })
+    // 5m default TTL — no ttl field (1.25x write vs 2x for 1h).
+    const part = (marked.content as Array<{ cache_control?: { ttl?: string } }>)[0]
+    expect(part.cache_control?.ttl).toBeUndefined()
+  })
+
+  it('marks a tool-result tail (the round-2+ case)', () => {
+    const tail: ORMessage = { role: 'tool', content: '{"ok":true}', tool_call_id: 't1' }
+    const out = withTailCacheMarker([tail])
+    expect(hasMarker(out[0])).toBe(true)
+    expect(out[0].tool_call_id).toBe('t1')
+  })
+
+  it('NEVER mutates the input array or its messages (copy-on-write)', () => {
+    const tail: ORMessage = { role: 'user', content: 'pizza' }
+    const partsTail: ORMessage = {
+      role: 'user',
+      content: [{ type: 'text', text: 'photo of lunch' }, { type: 'image_url', image_url: { url: 'https://x/y.jpg' } }],
+    }
+    for (const t of [tail, partsTail]) {
+      const conversation = [{ role: 'assistant' as const, content: 'prior' }, t]
+      const before = JSON.stringify(conversation)
+      withTailCacheMarker(conversation)
+      expect(JSON.stringify(conversation)).toBe(before)
+    }
+    // The tail object itself keeps its original shape (string stays string).
+    expect(typeof tail.content).toBe('string')
+  })
+
+  it('marks only the LAST text part when the tail has mixed parts', () => {
+    const out = withTailCacheMarker([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'first' },
+          { type: 'image_url', image_url: { url: 'https://x/y.jpg' } },
+          { type: 'text', text: 'second' },
+        ],
+      },
+    ])
+    const parts = out[0].content as Array<{ type: string; cache_control?: unknown }>
+    expect(parts[0].cache_control).toBeUndefined()
+    expect(parts[2].cache_control).toBeDefined()
+  })
+
+  it('never marks an assistant tail (loop-exit shape, string stays untouched)', () => {
+    const messages: ORMessage[] = [{ role: 'assistant', content: 'done!' }]
+    const out = withTailCacheMarker(messages)
+    expect(out).toBe(messages)
+    expect(typeof out[0].content).toBe('string')
+  })
+
+  it('skips unmarkable tails: photo-only, empty string, null content', () => {
+    const photoOnly: ORMessage = {
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'https://x/y.jpg' } }],
+    }
+    for (const m of [photoOnly, { role: 'user' as const, content: '' }, { role: 'user' as const, content: null }]) {
+      const messages = [m]
+      expect(withTailCacheMarker(messages)).toBe(messages)
+    }
+    expect(withTailCacheMarker([])).toEqual([])
+  })
+
+  it('produces exactly one marker per request (breakpoint budget)', () => {
+    const conversation: ORMessage[] = [
+      { role: 'user', content: 'log eggs' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: 'save_food_entry', arguments: '{}' } }] },
+      { role: 'tool', content: 'ok', tool_call_id: 't1' },
+    ]
+    // Simulate two consecutive rounds re-assembling from the same shared
+    // conversation — each request must carry exactly one marker.
+    for (let i = 0; i < 2; i++) {
+      const out = withTailCacheMarker(conversation)
+      expect(out.filter(hasMarker)).toHaveLength(1)
+      expect(hasMarker(out[out.length - 1])).toBe(true)
+    }
   })
 })

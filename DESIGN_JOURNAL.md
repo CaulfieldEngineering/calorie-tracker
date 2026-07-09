@@ -84,6 +84,89 @@ _Clear your row when the work ships or you stop. One row per active thread._
     Arguably correct; flagged for Joe.
   - `SwipeableRow` gained an optional `hideLeftAction` (defaults false — meal rows
     unaffected).
+### 2026-07-06 18:43 EDT — Claude Code — Token fixes SHIPPED: summarizer revived (PR #19), attribution telemetry (PR #20), incremental conversation caching (PR #21)
+- **What:** All three audited fixes merged to main:
+  - **PR #19 (`18e9c7e`)** — compaction summarizer revived (`TIER_MODELS.tier1_chat`)
+    AND input-bounded: new exported `boundOlderForSummary()` caps the summarized
+    slice to the most recent 40 dropped messages on a `findSafeSplit` boundary.
+    Standalone api tsc error count dropped 39→38 (the dead reference was one of
+    the latent set).
+  - **PR #20 (`ab097f8`)** — ChatHistory gains `ModelUsed`/`ModelTier`/
+    `CacheCreationTokens` (nullable; code degrades gracefully pre-migration via
+    `attributionColumnsAvailable`, and the #190 retry now drops BOTH optional
+    column sets so a partial schema can't lose rows). `roundUsage` captures
+    `cache_creation_input_tokens`. `estimateTurnCostUsd` now prices cache reads
+    0.1x / writes 2x (backward-compatible signature).
+    **⚠ MIGRATION NOT APPLIED:** `scripts/migrations/2026-07-06-add-model-attribution-columns.sql`
+    needs a paste-run in the Supabase SQL editor (remote apply failed — pooler
+    region unknown). Until then attribution silently degrades.
+  - **PR #21 (`198e3dd`)** — new `withTailCacheMarker()`: per-request copy of the
+    conversation with a third cache breakpoint (5m TTL) on the tail message's
+    last text part, so rounds 2+ read the growing conversation at 0.1x instead
+    of full rate (~$2.8–3.6/mo, ~30% of the bill). COPY-ON-WRITE: the shared
+    `conversation` objects are never mutated — markers exist only on per-request
+    copies. 8-angle adversarial review: one finding (tool-role parts-array wire
+    shape) — settled by LIVE OpenRouter probes: 200 OK, 4,489 tokens written to
+    cache through a marked tool tail and read back on the follow-up call.
+- **Why:** Joe approved the audit's implementation order (accuracy bug first,
+  then observability, then the big billing win).
+- **Files/area:** `api/chat.ts`, `api/_lib/model-router.ts(+test)`,
+  `api/chat.test.ts`, new migration SQL.
+- **Status:** all merged to main; **329 tests green**; builds clean; standalone
+  api tsc zero new errors across all three PRs.
+- **Coordination — for Dispatch:**
+  1. **Run the 07-06 migration** (see ⚠ above) — and note the 06-24 health
+     migration is STILL unapplied too.
+  2. Requests to the model now flow through `withTailCacheMarker(conversation)`
+     — if you touch the round loop, keep the copy-on-write rule (never mutate
+     `conversation` messages, never mark assistant tails).
+  3. **Post-deploy gate:** round-2+ `CachedTokens` should jump ~14K → ~25-30K.
+     If OpenRouter 400s appear on tool rounds, revert PR #21 only.
+  4. `estimateTurnCostUsd` gained optional cached/cacheCreation params — pass
+     them if you add call sites, or costs get overstated.
+
+### 2026-07-06 09:31 EDT — Claude Code — Token-usage audit v2 (analysis only, no code changed) — found a DEAD compaction summarizer
+- **What:** Multi-agent audit of real token spend using the live
+  InputTokens/OutputTokens/CachedTokens columns (2026-06-25→07-05: 130 calls,
+  3.86M input, 0.79% output, **34.8% cache-hit**, ~$9–12/mo). Full ranked +
+  adversarially-verified optimization list is in the chat session; headline
+  findings for both agents:
+  - **BUG — compaction summarizer is DEAD since bbe914d (06-26):** `api/chat.ts`
+    (~line 816) calls `MODEL_TIERS.haiku.model` but `MODEL_TIERS` doesn't exist
+    anywhere (router exports `TIER_MODELS`); every compaction call throws
+    ReferenceError, swallowed → `summary:null`. History has been hard-truncated
+    with NO summary for 10 days. The #204 api/-not-typechecked class again.
+    **Fix must ALSO bound the summarizer input** — the older-slice is ~200K tok
+    (whole-table fetch), at/over Haiku's context; a naive one-line fix would 400
+    or cost $25–40/mo. Cap to ~30–50 recent dropped messages.
+  - **Cache truth:** cached prefix = exactly tools+BASE_SYSTEM (14,159 tok, 1h
+    TTL). Dynamic block + history are NEVER cached → rounds 2+ (64.6% of calls)
+    re-bill ~18K tok/round full-rate. 60.9% of round-1 calls have cached=0
+    (TTL misses between sporadic turns).
+  - Top verified fixes: (1) moving cache breakpoint on the conversation tail
+    (5m TTL, copy-on-write, never mark assistant msgs) ≈ $2.8–3.6/mo, billing-
+    only, zero prompt-byte change; (2) fix+bound the summarizer; (3) A/B Haiku
+    vision for photo turns behind an offline replay eval; (4) persist
+    ModelUsed/Tier + CacheCreationTokens columns (attribution is currently
+    impossible) + fix `estimateTurnCostUsd` cache pricing; (5) max_tokens=4096 +
+    MAX_TOOL_ROUNDS 25→12 **only with finish_reason='length' handling** (a naive
+    cap can CREATE a retry-burn via truncated tool JSON).
+  - Rejected after adversarial verify (don't resurrect without re-reading the
+    verdicts): moving dynamic context out of the system msg (the sliding
+    compaction window busts cross-turn cache anyway), client watchdog abort
+    (server dies at 60s before the 120s watchdog), BASE_SYSTEM/tools dedupe
+    (it's inside the cached prefix, and the runtime guard at chat.ts:~2044
+    greps the prompt for those exact strings).
+- **Why:** Joe asked for a comprehensive token-usage review ("reduce as much as
+  possible without compromising accuracy").
+- **Files/area:** none changed — read-only audit. Stale comments noted:
+  Chat.tsx:387 says MAX_TOOL_ROUNDS=8 (actual 25); model-router.ts:17-19 header
+  still says tier1=Gemini Flash (actual Haiku since #206 revert).
+- **Status:** analysis delivered; implementation pending Joe's pick.
+- **Coordination:** if either agent touches `api/chat.ts` compaction or caching
+  before the fixes ship, read this entry first. The summarizer fix is the
+  urgent one — it's an ACCURACY bug (no continuity summary at all), not a cost
+  tweak.
 
 ### 2026-07-03 10:44 EDT — Claude Dispatch — UI polish: Profile layout + Energy Balance card tighten
 - **What:** (1) **Settings > Profile:** Birth Date + Sex now full-width-stacked on

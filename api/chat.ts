@@ -7,6 +7,7 @@ import {
   estimateTurnCostUsd,
   classifyFunction,
   isModelTier,
+  TIER_MODELS,
   type ModelTier,
 } from './_lib/model-router.js'
 import {
@@ -51,6 +52,60 @@ const TOOLS =
     : RAW_TOOLS
 import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
 
+/**
+ * Token-audit-v2 — incremental conversation caching. The static prefix
+ * (tools + BASE_SYSTEM, two 1h breakpoints above/at buildSystemPrompt)
+ * covers only ~14K of a ~30K-token call; the conversation itself was
+ * never cached, so every round 2+ of a tool loop (64.6% of all calls,
+ * measured) re-billed ~18K tokens at full input rate. This helper
+ * returns the per-request message list with a THIRD cache breakpoint
+ * (Anthropic allows 4) on the last text part of the tail message —
+ * Anthropic's documented incremental-conversation pattern. Round 2's
+ * prefix then byte-matches round 1's write and reads at 0.1x.
+ *
+ * Rules (each one is a verifier-flagged hazard — don't relax them):
+ *  - COPY-ON-WRITE: the returned array holds a shallow-copied tail
+ *    (message + content array). The shared `conversation` objects are
+ *    NEVER mutated — they flow into newMessages (client payload), the
+ *    persist path, and tailIsAssistantText, all of which must keep
+ *    seeing marker-free, original-shaped messages. Because markers
+ *    exist only on per-request copies, no sweeping is ever needed.
+ *  - Only user/tool tails are marked (the loop always appends a tool
+ *    result before the next call; an assistant tail means the loop is
+ *    exiting). Assistant content is never converted string→parts.
+ *  - Default 5-minute TTL (no ttl field): rounds are seconds apart, and
+ *    a 5m write bills 1.25x vs 2x for 1h.
+ *  - A tail with no text part (e.g. photo-only user message) is left
+ *    unmarked — cache_control is typed on text parts only.
+ */
+export function withTailCacheMarker(messages: ORMessage[]): ORMessage[] {
+  if (messages.length === 0) return messages
+  const last = messages[messages.length - 1]
+  if (last.role !== 'user' && last.role !== 'tool') return messages
+
+  let content: ORMessage['content']
+  if (typeof last.content === 'string' && last.content.length > 0) {
+    content = [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }]
+  } else if (Array.isArray(last.content)) {
+    let lastTextIdx = -1
+    for (let i = last.content.length - 1; i >= 0; i--) {
+      if (last.content[i].type === 'text') {
+        lastTextIdx = i
+        break
+      }
+    }
+    if (lastTextIdx === -1) return messages
+    content = last.content.map((p, i) =>
+      i === lastTextIdx && p.type === 'text'
+        ? { ...p, cache_control: { type: 'ephemeral' as const } }
+        : p,
+    )
+  } else {
+    return messages
+  }
+  return [...messages.slice(0, -1), { ...last, content }]
+}
+
 // MAX_TOOL_ROUNDS, SOFT_TIMEOUT_MS, MAX_CONSECUTIVE_ASSISTANTS and the
 // maxDuration ceiling now live in ./_lib/turn-limits.ts (the single knob
 // — feat/server-side-turn-resilience). Imported above.
@@ -76,6 +131,12 @@ const MAX_USER_TURNS = 6
 // Fallback raw-message cap so a single mega-turn (many tool rounds)
 // doesn't grow unbounded.
 const MAX_TOTAL_MESSAGES = 40
+// Token-audit-v2 — cap on how many of the DROPPED (older) messages the
+// compaction summarizer reads. The full dropped slice of this persistent
+// thread measures ~200K tokens (at/over Haiku's context window); 40
+// messages ≈ the last several dropped turns ≈ 8-15K tokens — the part
+// with actual continuity value.
+const SUMMARY_INPUT_MAX_MESSAGES = 40
 
 const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnotes #104 / #105) — ABSOLUTE TOP PRIORITY, OVERRIDES EVERYTHING BELOW ###
 
@@ -746,6 +807,24 @@ function findSafeSplit(messages: ORMessage[], desiredSplit: number): number {
 }
 
 /**
+ * Token-audit-v2 — bound the compaction summarizer's input. `older` is
+ * the WHOLE dropped slice of a persistent thread (measured ~200K tokens
+ * on the live table — at/over Haiku's context window). Summarizing all
+ * of it would 400 or cost ~100x the summary's value, so feed only the
+ * most recent dropped messages: they carry the continuity that matters
+ * (recent-but-truncated turns); ancient history is already covered by
+ * the day-stamped diary itself. Uses findSafeSplit so the slice never
+ * starts with a tool result orphaned from its assistant tool_call.
+ */
+export function boundOlderForSummary(
+  older: ORMessage[],
+  cap: number = SUMMARY_INPUT_MAX_MESSAGES,
+): ORMessage[] {
+  if (older.length <= cap) return older
+  return older.slice(findSafeSplit(older, older.length - cap))
+}
+
+/**
  * Find the safe split point preserving the last N user turns
  * (devnote #88). Walks backwards from the end counting user
  * messages; once we've passed N, that's our cut. Then nudges
@@ -807,20 +886,27 @@ async function maybeCompact(
   const older = messages.slice(0, split)
   const recent = messages.slice(split)
 
+  const boundedOlder = boundOlderForSummary(older)
+
   try {
     const result = await callOpenRouter({
-      // Mechanical summarization — always Haiku (token-cost-audit).
-      // ~3x cheaper in/out and the 5-8 sentence factual summary quality
-      // is indistinguishable from Sonnet's here. Independent of the
-      // turn's routed chat tier (perf/model-routing-tiered).
-      model: MODEL_TIERS.haiku.model,
+      // Mechanical summarization — always the cheap tier (token-cost-
+      // audit): ~3x cheaper in/out and the 5-8 sentence factual summary
+      // quality is indistinguishable from Sonnet's here. Independent of
+      // the turn's routed chat tier (perf/model-routing-tiered).
+      // (Token-audit-v2: this line previously read `MODEL_TIERS.haiku
+      // .model` — an identifier that never existed. Every compaction
+      // call threw ReferenceError, swallowed below → summary:null,
+      // silently, since 06-26. api/ isn't typechecked by tsc -b; run
+      // the standalone api tsc before touching this file.)
+      model: TIER_MODELS.tier1_chat,
       messages: [
         {
           role: 'system',
           content:
             'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant has continuity context without the full history. Focus on: what foods were logged or modified, the user\'s preferences or habits, and any open threads. Attribute foods and events to their calendar dates — bracketed "[New day: …]" markers in the transcript mark where each local day starts; state dates explicitly (e.g. "On 2026-07-01 the user logged …") so days never blur together. 5-8 sentences max. Plain text. No preamble.',
         },
-        ...older,
+        ...boundedOlder,
         { role: 'user', content: 'Summarize the conversation above.' },
       ],
       temperature: 0.1,
@@ -1035,12 +1121,25 @@ export function annotateNewDayMarkers(
  */
 let tokenColumnsAvailable = true
 
+/**
+ * Token-audit-v2 — same runtime-degradation mechanism for the model-
+ * attribution columns (ModelUsed/ModelTier/CacheCreationTokens, see
+ * scripts/migrations/2026-07-06-add-model-attribution-columns.sql).
+ * Separate flag from tokenColumnsAvailable so a deploy that lands
+ * before the new migration keeps persisting the older token columns.
+ */
+let attributionColumnsAvailable = true
+
 async function persistMessage(
   msg: ORMessage,
   tableId: string,
   preUploadedAttachments: NocoAttachmentMeta[] | undefined,
   auth: SupaAuth,
-  usage?: { input: number; output: number; cached: number },
+  usage?: { input: number; output: number; cached: number; cacheCreation: number },
+  // Which model/tier produced this row (assistant rows only). Passed
+  // explicitly — persistMessage is module-level, so the handler's
+  // request-scoped routing choice isn't in scope here.
+  attribution?: { model: string; tier: string },
 ): Promise<{ rewritten: ORMessage; rewroteImages: boolean; attachments: NocoAttachmentMeta[] }> {
   let textContent: string | null = null
   const uploadedAttachments: NocoAttachmentMeta[] = []
@@ -1121,26 +1220,42 @@ async function persistMessage(
     baseFields.OutputTokens = usage.output
     baseFields.CachedTokens = usage.cached
   }
+  // Token-audit-v2 — model attribution + cache-write count (assistant
+  // rows only, keyed on `attribution` presence rather than usage so a
+  // row whose usage chunk was lost still gets its model recorded).
+  if (attributionColumnsAvailable && attribution) {
+    baseFields.ModelUsed = attribution.model
+    baseFields.ModelTier = attribution.tier
+    baseFields.CacheCreationTokens = usage?.cacheCreation ?? null
+  }
   try {
     await createRecord(tableId, baseFields, auth)
   } catch (err) {
     const msgText = err instanceof Error ? err.message : String(err)
     // PostgREST returns "Could not find the 'X' column" when the
     // schema's missing a column we're trying to write. Detect that
-    // specific failure and retry without the token columns — flag
-    // them as unavailable so we don't try again this session.
+    // specific failure and retry without the optional columns — flag
+    // them as unavailable so we don't try again this session. BOTH
+    // optional column sets are dropped on this path: PostgREST names
+    // only the FIRST missing column, so a partial retry could fail
+    // again and lose the row (the audit's verifier caught this).
     if (
-      tokenColumnsAvailable &&
-      usage &&
-      /column.*does not exist|could not find the .* column|PGRST204/i.test(msgText)
+      (tokenColumnsAvailable && usage) || (attributionColumnsAvailable && attribution)
     ) {
+      if (!/column.*does not exist|could not find the .* column|PGRST204/i.test(msgText)) {
+        throw err
+      }
       console.warn(
-        '[chat] InputTokens/OutputTokens/CachedTokens columns missing on ChatHistory — retrying without; run scripts/migrations/2026-06-15-add-token-usage-columns.sql via Supabase SQL editor to enable persistence (#190).',
+        '[chat] optional ChatHistory columns missing — retrying without token/attribution fields; run scripts/migrations/2026-06-15-add-token-usage-columns.sql and scripts/migrations/2026-07-06-add-model-attribution-columns.sql via Supabase SQL editor.',
       )
       tokenColumnsAvailable = false
+      attributionColumnsAvailable = false
       delete baseFields.InputTokens
       delete baseFields.OutputTokens
       delete baseFields.CachedTokens
+      delete baseFields.ModelUsed
+      delete baseFields.ModelTier
+      delete baseFields.CacheCreationTokens
       await createRecord(tableId, baseFields, auth)
     } else {
       throw err
@@ -2095,6 +2210,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // drives the cost-tracker `function` dimension (agentic vs chat).
     let turnInputTokens = 0
     let turnOutputTokens = 0
+    // Token-audit-v2 — cache telemetry for the honest turn-cost log.
+    let turnCachedTokens = 0
+    let turnCacheCreationTokens = 0
     let anyToolCallFired = false
     // #206 — empty-round recovery state (see the round loop below).
     let emptyRoundRetries = 0
@@ -2115,15 +2233,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // persistErrors in the response, same as before.
     const persistInline = async (
       msg: ORMessage,
-      usage?: { input: number; output: number; cached: number },
+      usage?: { input: number; output: number; cached: number; cacheCreation: number },
     ) => {
       // #120 Phase D — closure picks up the request-scoped `auth` so
       // every appended assistant/tool row gets persisted under the
       // same identity context as the rest of this turn.
       // #190 — assistant rows pass roundUsage so token counts land
       // on the persisted row. Tool/user rows pass undefined.
+      // Token-audit-v2 — assistant rows also record which model/tier
+      // produced them (closure over this turn's routing choice; the
+      // model is fixed per turn). Keyed on role, not usage, so a row
+      // whose usage chunk was lost still gets attributed.
       try {
-        await persistMessage(msg, tableId, undefined, auth, usage)
+        await persistMessage(
+          msg,
+          tableId,
+          undefined,
+          auth,
+          usage,
+          msg.role === 'assistant' ? { model, tier: selectedTier } : undefined,
+        )
       } catch (err) {
         persistErrors.push(err instanceof Error ? err.message : String(err))
       }
@@ -2180,7 +2309,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const stream = await callOpenRouterStream(
           {
             model,
-            messages: conversation,
+            // Token-audit-v2 — per-request copy with a moving cache
+            // breakpoint on the tail (see withTailCacheMarker). The
+            // shared `conversation` array itself is never mutated.
+            messages: withTailCacheMarker(conversation),
             tools: TOOLS,
             temperature: 0.3,
             // #190 — opt into the trailing usage chunk so we can
@@ -2197,7 +2329,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         emit('assistant_start', { round })
         let assistantContent = ''
         let finishReason: string | null = null
-        let roundUsage: { input: number; output: number; cached: number } | null = null
+        let roundUsage: { input: number; output: number; cached: number; cacheCreation: number } | null = null
         const toolCallsByIdx = new Map<
           number,
           { id: string; type: 'function'; function: { name: string; arguments: string } }
@@ -2220,6 +2352,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                   u.prompt_tokens_details?.cached_tokens ??
                   u.cache_read_input_tokens ??
                   0,
+                // Token-audit-v2 — cache WRITES were being dropped here,
+                // making a cold cache-write round indistinguishable from
+                // a cache miss (both showed cached=0) in the audit data.
+                cacheCreation: u.cache_creation_input_tokens ?? 0,
               }
             }
             const c = chunk.choices?.[0]
@@ -2259,9 +2395,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               : 0
           turnInputTokens += roundUsage.input
           turnOutputTokens += roundUsage.output
-          const roundCost = estimateTurnCostUsd(model, roundUsage.input, roundUsage.output)
+          turnCachedTokens += roundUsage.cached
+          turnCacheCreationTokens += roundUsage.cacheCreation
+          const roundCost = estimateTurnCostUsd(
+            model,
+            roundUsage.input,
+            roundUsage.output,
+            roundUsage.cached,
+            roundUsage.cacheCreation,
+          )
           console.log(
-            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
+            `[chat] round ${round} usage: input=${roundUsage.input} output=${roundUsage.output} cached=${roundUsage.cached} cacheWrite=${roundUsage.cacheCreation} (${cacheHitPct}% cache hit) tier=${selectedTier} ~$${roundCost.toFixed(4)}`,
           )
         }
         const reconstructedToolCalls = Array.from(toolCallsByIdx.values()).filter(
@@ -2562,9 +2706,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // NOT shown to the user; the client logs it / shows it in the
     // dev HUD and attaches it to the auto-bug diagnostic on errors.
     const chatFunction = classifyFunction({ imageCount: imageParts, toolCallsFired: anyToolCallFired })
-    const turnCostUsd = estimateTurnCostUsd(model, turnInputTokens, turnOutputTokens)
+    const turnCostUsd = estimateTurnCostUsd(
+      model,
+      turnInputTokens,
+      turnOutputTokens,
+      turnCachedTokens,
+      turnCacheCreationTokens,
+    )
     console.log(
-      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens})`,
+      `[chat] turn cost ~$${turnCostUsd.toFixed(4)} (tier=${selectedTier} model=${model} fn=${chatFunction} input=${turnInputTokens} output=${turnOutputTokens} cached=${turnCachedTokens} cacheWrite=${turnCacheCreationTokens})`,
     )
 
     emit('final', {

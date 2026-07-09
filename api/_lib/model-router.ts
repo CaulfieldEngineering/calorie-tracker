@@ -155,11 +155,38 @@ export function priceForModel(model: string): { inputPerMTok: number; outputPerM
   return MODEL_PRICES[model] ?? { inputPerMTok: 0, outputPerMTok: 0 }
 }
 
-/** Per-turn cost estimate in USD from real OpenRouter usage + the model's rate. */
-export function estimateTurnCostUsd(model: string, inputTokens: number, outputTokens: number): number {
+/**
+ * Anthropic prompt-cache pricing multipliers (vs base input rate).
+ * Reads are 0.1x. Writes are 1.25x (5m TTL) or 2x (1h TTL); usage
+ * reporting doesn't say which TTL a write used, so we price writes at
+ * the 1h rate — the static tools+system prefix (the big write) is 1h.
+ * Slightly overstates turns whose only write was a 5m one.
+ */
+export const CACHE_READ_MULTIPLIER = 0.1
+export const CACHE_WRITE_MULTIPLIER = 2
+
+/**
+ * Per-turn cost estimate in USD from real OpenRouter usage + the
+ * model's rate. `inputTokens` is the TOTAL prompt count as reported by
+ * OpenRouter (cached reads and cache-creation writes INCLUDED — the
+ * live data confirms this: input≈30K with cached≈14K on warm rounds),
+ * so cached/cacheCreation are re-priced out of the base amount.
+ * Token-audit-v2: the flat version overstated warm-turn cost ~1.4x.
+ */
+export function estimateTurnCostUsd(
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens = 0,
+  cacheCreationTokens = 0,
+): number {
   const p = priceForModel(model)
-  return (
-    (Math.max(0, inputTokens) / 1e6) * p.inputPerMTok +
-    (Math.max(0, outputTokens) / 1e6) * p.outputPerMTok
-  )
+  const input = Math.max(0, inputTokens)
+  const cached = Math.min(Math.max(0, cachedTokens), input)
+  const cacheWrite = Math.min(Math.max(0, cacheCreationTokens), input - cached)
+  const fullRate = input - cached - cacheWrite
+  const inputCost =
+    ((fullRate + cached * CACHE_READ_MULTIPLIER + cacheWrite * CACHE_WRITE_MULTIPLIER) / 1e6) *
+    p.inputPerMTok
+  return inputCost + (Math.max(0, outputTokens) / 1e6) * p.outputPerMTok
 }
