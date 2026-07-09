@@ -1,34 +1,39 @@
 import { useCallback, useEffect, useState } from 'react'
 import { health } from './index'
 import {
-  ambientActiveKcal,
-  contributingActiveKcal,
+  buildWorkoutModel,
   demoWorkoutDay,
-  getIgnoredWorkoutIds,
   isWorkoutDemo,
+  loadWorkoutState,
+  setClusterPrimary,
+  setClusterUnmerged,
   setWorkoutIgnored,
   WORKOUTS_CHANGED_EVENT,
-  type Workout,
+  type Cluster,
   type WorkoutDay,
+  type WorkoutState,
 } from './workouts'
 import { isHealthConnected } from './connection'
 import { localDate } from '../time'
 import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
 
-export interface WorkoutRow extends Workout {
-  ignored: boolean
-}
-
 export interface WorkoutsData {
   loading: boolean
-  rows: WorkoutRow[]
+  /** Counted clusters/singletons (not user-ignored), start-time order. */
+  clusters: Cluster[]
+  /** User-ignored clusters (for the "Ignored (N)" collapse). */
+  userIgnored: Cluster[]
   ambient: number
-  /** Active kcal counting toward Out (ambient + non-ignored workouts). */
+  /** Active kcal counting toward Out (total − duplicates − user-ignored). */
   contributing: number
   /** Whether the Activity section should render at all (day-level, DAY view). */
   hasData: boolean
   ignore: (id: string) => void
   restore: (id: string) => void
+  /** Pick which source in a duplicate cluster is counted. */
+  setPrimary: (key: string, id: string) => void
+  /** "Treat as separate workouts" — break a duplicate cluster. */
+  unmerge: (key: string) => void
   refresh: () => void
 }
 
@@ -52,18 +57,20 @@ async function fetchToday(demo: boolean): Promise<WorkoutDay> {
 }
 
 /**
- * Today's workouts + ignore state for the Diary Activity section. Ignoring is
- * reactive: `setWorkoutIgnored` fires WORKOUTS_CHANGED, which both this hook and
- * the Energy Balance card's data hook listen to, so Out updates in real time.
+ * Today's workouts, duplicate-clustered, for the Diary Activity section. All
+ * mutations (ignore / pick primary / un-merge) fire WORKOUTS_CHANGED, which both
+ * this hook and the Energy Balance card's data hook listen to — so Out and the
+ * list stay in lockstep. The cluster model (`buildWorkoutModel`) is the single
+ * source of truth shared with `useEnergyData`.
  */
 export function useWorkouts(): WorkoutsData {
   const demo = isWorkoutDemo()
   const [loading, setLoading] = useState(true)
   const [day, setDay] = useState<WorkoutDay>({ workouts: [], totalActive: 0 })
-  const [ignored, setIgnoredState] = useState<Set<string>>(() => getIgnoredWorkoutIds())
+  const [state, setState] = useState<WorkoutState>(() => loadWorkoutState())
 
   const load = useCallback(async () => {
-    setIgnoredState(getIgnoredWorkoutIds())
+    setState(loadWorkoutState())
     const d = await fetchToday(demo)
     setDay(d)
     setLoading(false)
@@ -72,7 +79,7 @@ export function useWorkouts(): WorkoutsData {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
-    const onChange = () => setIgnoredState(getIgnoredWorkoutIds())
+    const onChange = () => setState(loadWorkoutState())
     const onEntries = () => void load()
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load()
@@ -87,17 +94,19 @@ export function useWorkouts(): WorkoutsData {
     }
   }, [load])
 
-  const rows: WorkoutRow[] = day.workouts.map((w) => ({ ...w, ignored: ignored.has(w.id) }))
-  const ambient = ambientActiveKcal(day)
+  const model = buildWorkoutModel(day, state)
 
   return {
     loading,
-    rows,
-    ambient,
-    contributing: contributingActiveKcal(day, ignored),
-    hasData: day.workouts.length > 0 || ambient > 0,
+    clusters: model.clusters.filter((c) => !c.userIgnored),
+    userIgnored: model.clusters.filter((c) => c.userIgnored),
+    ambient: model.ambient,
+    contributing: model.contributing,
+    hasData: day.workouts.length > 0 || model.ambient > 0,
     ignore: (id: string) => setWorkoutIgnored(id, true),
     restore: (id: string) => setWorkoutIgnored(id, false),
+    setPrimary: (key: string, id: string) => setClusterPrimary(key, id),
+    unmerge: (key: string) => setClusterUnmerged(key, true),
     refresh: () => void load(),
   }
 }

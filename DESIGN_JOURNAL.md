@@ -55,6 +55,33 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-08 21:15 EDT — Claude Dispatch — Workout duplicate detection + manual override (extends #18)
+- **What:** Cross-source duplicate handling on the Activity section. Detection:
+  compatible activity (alias map: "Running" ≈ "Outdoor Run" …) + ≥50% time-IoU +
+  DIFFERENT source → one cluster. Auto-primary by source priority (Apple Watch >
+  fitness apps [Strava/Garmin/Whoop/Peloton/…] > generic > manual); non-primary
+  members auto-ignored (`reason='duplicate'`) and subtracted from Out. UI: cluster
+  renders as ONE row with a "N sources" badge + "Counted: X · Also seen: Y";
+  tap → expand to **Count this** (switch primary) or **Treat as separate**
+  (un-merge). Swipe-ignore still works per cluster.
+- **Key modeling note:** HealthKit's raw ActiveEnergyBurned SUM double-counts a
+  run recorded by two apps, so `Out = total − ignored(dupes+user)` is correct
+  (removes the double-count). Demo models this: raw total 755, deduped 505.
+- **Files/area:** `src/lib/health/workouts.ts` (clustering + `buildWorkoutModel`
+  + override state), `useWorkouts.ts`, `ActivitySection.tsx`, `useEnergyData.ts`
+  (Out via `buildWorkoutModel().contributing`), migration `+cluster_id`,
+  `+ignored_reason`.
+- **Status:** branch `feat/diary-workout-itemization` → **DRAFT PR #18** (still
+  not merged — real data needs native build + sync). All paths verified via
+  `?workoutDemo=1` (planted AW+Strava run dup): dedup 505, Count-this→510,
+  un-merge→755, ignore→260, card Out in lockstep. tsc/lint clean, **347 tests**
+  (+10), prod build clean.
+- **Coordination:** override state is localStorage
+  (`health.workoutPrimary.v1` / `health.workoutUnmerged.v1`) alongside the
+  existing ignore set → all move to `HealthWorkouts` cols when the migration +
+  sync land. Profile Male/Female fix (PR #17) **confirmed on main** — safe to
+  close that PR.
+
 ### 2026-07-05 18:56 EDT — Claude Dispatch — Diary Activity section: workout itemization + swipe-to-ignore
 - **What:** New Diary DAY section (below the Energy Balance card, above meals)
   listing the discrete workouts contributing to Active energy + an "Ambient
