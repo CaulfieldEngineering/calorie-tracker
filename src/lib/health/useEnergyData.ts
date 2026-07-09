@@ -4,10 +4,10 @@ import type { DailyEnergy, EnergyGoal } from './energy-balance'
 import { isEnergyDemo, isHealthConnected, getHealthLastSync } from './connection'
 import { ageFromBirthDate, computeBmr, lbToKg } from './bmr-calculator'
 import {
-  contributingActiveKcal,
+  buildWorkoutModel,
   demoWorkoutDay,
-  getIgnoredWorkoutIds,
   isWorkoutDemo,
+  loadWorkoutState,
   WORKOUTS_CHANGED_EVENT,
   type WorkoutDay,
 } from './workouts'
@@ -17,14 +17,15 @@ import { entryLocalDate, localDate, localOffsetMinutes, shiftDateString } from '
 import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
 
 /**
- * Replace today's active with the "contributing" active — total minus the
- * workouts the user ignored in the Diary Activity section. No-op when the day
- * has no discrete workouts (native days without a wearable, or off-device).
+ * Replace today's active with the "contributing" active — total minus ignored
+ * workouts (auto-ignored duplicates + user-ignored), computed by the shared
+ * cluster model so the card's Out matches the Diary Activity section exactly.
+ * No-op when the day has no discrete workouts (no wearable, or off-device).
  */
 function applyWorkoutAdjustment(days: DailyEnergy[], workoutDay: WorkoutDay): DailyEnergy[] {
   if (workoutDay.workouts.length === 0) return days
   const today = localDate()
-  const contributing = contributingActiveKcal(workoutDay, getIgnoredWorkoutIds())
+  const contributing = buildWorkoutModel(workoutDay, loadWorkoutState()).contributing
   return days.map((d) => (d.day === today && d.basal != null ? { ...d, active: contributing } : d))
 }
 

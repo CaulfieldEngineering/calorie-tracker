@@ -33,7 +33,9 @@ BEGIN
     active_kcal           numeric,
     source_app            text,                 -- e.g. "Apple Watch", "Strava"
     local_date            date NOT NULL,        -- derived for day grouping
+    cluster_id            uuid,                 -- duplicate cluster (null = no duplicates)
     ignored               boolean NOT NULL DEFAULT false,
+    ignored_reason        text,                 -- null | 'duplicate' (auto) | 'user'
     ignored_at            timestamptz,
     created_at            timestamptz NOT NULL DEFAULT now(),
     updated_at            timestamptz NOT NULL DEFAULT now()
