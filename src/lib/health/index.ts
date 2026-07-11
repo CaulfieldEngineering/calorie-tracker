@@ -47,6 +47,17 @@ export interface EnergyResult {
   basal: EnergyDay[]
 }
 
+/** A discrete HKWorkout with its attributed active energy. */
+export interface WorkoutSample {
+  id: string
+  startAt: string // ISO
+  endAt: string // ISO
+  activityName: string
+  durationMin: number
+  activeKcal: number
+  sourceApp?: string
+}
+
 export interface HealthDiagnostics {
   /** Running inside the native iOS shell (vs browser/PWA). */
   native: boolean
@@ -68,6 +79,7 @@ interface HealthNative {
   writeNutrition(opts: { samples: NutritionSample[] }): Promise<{ written: number }>
   readWeight(opts: { start?: string; end?: string }): Promise<{ samples: WeightSample[] }>
   readEnergy(opts: { start?: string; end?: string }): Promise<EnergyResult>
+  readWorkouts(opts: { start?: string; end?: string }): Promise<{ workouts: WorkoutSample[] }>
 }
 
 /** Web fallback. Never reached in normal flow (calls are gated by isNative)
@@ -79,6 +91,7 @@ const webStub: HealthNative = {
   async writeNutrition() { return { written: 0 } },
   async readWeight() { return { samples: [] } },
   async readEnergy() { return { active: [], basal: [] } },
+  async readWorkouts() { return { workouts: [] } },
 }
 
 const Native = registerPlugin<HealthNative>('Health', { web: () => webStub })
@@ -139,6 +152,13 @@ export const health = {
   async readEnergy(since: Date, until?: Date): Promise<EnergyResult> {
     if (!isNative()) return { active: [], basal: [] }
     return Native.readEnergy({ start: since.toISOString(), end: until?.toISOString() })
+  },
+
+  /** Read discrete HKWorkout samples (with attributed active energy) in range. */
+  async readWorkouts(since: Date, until?: Date): Promise<WorkoutSample[]> {
+    if (!isNative()) return []
+    const res = await Native.readWorkouts({ start: since.toISOString(), end: until?.toISOString() })
+    return res.workouts
   },
 
   /**

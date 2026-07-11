@@ -3,10 +3,31 @@ import { health, type WeightSample } from './index'
 import type { DailyEnergy, EnergyGoal } from './energy-balance'
 import { isEnergyDemo, isHealthConnected, getHealthLastSync } from './connection'
 import { ageFromBirthDate, computeBmr, lbToKg } from './bmr-calculator'
+import {
+  buildWorkoutModel,
+  demoWorkoutDay,
+  isWorkoutDemo,
+  loadWorkoutState,
+  WORKOUTS_CHANGED_EVENT,
+  type WorkoutDay,
+} from './workouts'
 import { loadSettings, saveSettings } from '../settings'
 import { listEntries } from '../api'
 import { entryLocalDate, localDate, localOffsetMinutes, shiftDateString } from '../time'
 import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
+
+/**
+ * Replace today's active with the "contributing" active — total minus ignored
+ * workouts (auto-ignored duplicates + user-ignored), computed by the shared
+ * cluster model so the card's Out matches the Diary Activity section exactly.
+ * No-op when the day has no discrete workouts (no wearable, or off-device).
+ */
+function applyWorkoutAdjustment(days: DailyEnergy[], workoutDay: WorkoutDay): DailyEnergy[] {
+  if (workoutDay.workouts.length === 0) return days
+  const today = localDate()
+  const contributing = buildWorkoutModel(workoutDay, loadWorkoutState()).contributing
+  return days.map((d) => (d.day === today && d.basal != null ? { ...d, active: contributing } : d))
+}
 
 export interface EnergyData {
   loading: boolean
@@ -107,7 +128,7 @@ export function buildDailyEnergy(params: {
  * energy and are excluded from averages. Recomputes on meal log + foreground.
  */
 export function useEnergyData(windowDays: number): EnergyData {
-  const demo = isEnergyDemo()
+  const demo = isEnergyDemo() || isWorkoutDemo()
   const [loading, setLoading] = useState(true)
   const [days, setDays] = useState<DailyEnergy[]>([])
   const [weightSeries, setWeightSeries] = useState<WeightSample[]>([])
@@ -126,7 +147,7 @@ export function useEnergyData(windowDays: number): EnergyData {
       const d = demoDays(windowDays)
       setAvailable(true)
       setConnected(true)
-      setDays(d.days)
+      setDays(applyWorkoutAdjustment(d.days, demoWorkoutDay()))
       setWeightSeries(d.weightSeries)
       setLoading(false)
       return
@@ -205,7 +226,16 @@ export function useEnergyData(windowDays: number): EnergyData {
       healthReady: av && conn,
     })
 
-    setDays(built)
+    // Subtract ignored workouts (Diary Activity section) from today's active.
+    const workoutDay: WorkoutDay =
+      av && conn
+        ? {
+            workouts: await health.readWorkouts(startOfDayLocal(today)),
+            totalActive: activeByDay.get(today) ?? 0,
+          }
+        : { workouts: [], totalActive: 0 }
+
+    setDays(applyWorkoutAdjustment(built, workoutDay))
     setWeightSeries(weights)
     setLoading(false)
   }, [demo, windowDays])
@@ -220,9 +250,11 @@ export function useEnergyData(windowDays: number): EnergyData {
       if (document.visibilityState === 'visible') void load()
     }
     window.addEventListener(ENTRIES_CHANGED_EVENT, onEntries)
+    window.addEventListener(WORKOUTS_CHANGED_EVENT, onEntries)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.removeEventListener(ENTRIES_CHANGED_EVENT, onEntries)
+      window.removeEventListener(WORKOUTS_CHANGED_EVENT, onEntries)
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load])

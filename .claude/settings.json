@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(git -C \"C:\\\\Users\\\\jpcfo\\\\Documents\\\\_GitHub\\\\_CaulfieldEngineering\\\\Calorie-Tracker\" log --oneline -S \"MODEL_TIERS\" --all -- api/)",
+      "PowerShell(node \"C:\\\\Users\\\\jpcfo\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\c--Users-jpcfo-Documents--GitHub--CaulfieldEngineering-Calorie-Tracker\\\\f7f3c5ab-6f3f-44b1-b6ee-f8e7bc6b1c6b\\\\scratchpad\\\\measure-history.mjs\")",
+      "Skill(code-review)",
+      "Skill(code-review:*)"
+    ]
+  }
+}

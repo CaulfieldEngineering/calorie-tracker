@@ -23,6 +23,10 @@ interface Props {
   leftAction?: Partial<ActionDef>
   /** Action revealed by swipe-LEFT (button on the RIGHT). Default = Delete. */
   rightAction?: Partial<ActionDef>
+  /** Suppress the left (swipe-right) action entirely — no button, no
+   *  right-drag. For rows that only have a right-side action (e.g. workouts:
+   *  swipe-left to Ignore, nothing on the other side). */
+  hideLeftAction?: boolean
 }
 
 const ACTION_WIDTH = 96 // px of the revealed button area
@@ -53,6 +57,7 @@ export function SwipeableRow({
   onOpenChange,
   leftAction,
   rightAction,
+  hideLeftAction = false,
 }: Props) {
   const left: ActionDef = {
     label: leftAction?.label ?? 'Log',
@@ -138,7 +143,9 @@ export function SwipeableRow({
       const newDx = startDx.current + ddx
       // Soft cap with a small overshoot allowance so the user gets
       // tactile "you're past the open width" feedback before snap.
-      const capped = Math.max(-ACTION_WIDTH * 1.3, Math.min(ACTION_WIDTH * 1.3, newDx))
+      // hideLeftAction clamps right-drag to 0 (no left action to reveal).
+      const maxRight = hideLeftAction ? 0 : ACTION_WIDTH * 1.3
+      const capped = Math.max(-ACTION_WIDTH * 1.3, Math.min(maxRight, newDx))
       setDx(capped)
     }
   }
@@ -146,7 +153,7 @@ export function SwipeableRow({
   function onTouchEnd() {
     if (horizontalLocked.current) {
       let nextSide: SwipeOpenSide
-      if (dx > STICK_THRESHOLD) nextSide = 'left'
+      if (!hideLeftAction && dx > STICK_THRESHOLD) nextSide = 'left'
       else if (dx < -STICK_THRESHOLD) nextSide = 'right'
       else nextSide = null
       onOpenChange(nextSide)
@@ -214,22 +221,25 @@ export function SwipeableRow({
         <right.Icon size={16} strokeWidth={2} />
         <span>{right.label}</span>
       </button>
-      {/* Left-side action — revealed by swipe RIGHT (dx positive). */}
-      <button
-        type="button"
-        data-swipe-action="left"
-        aria-label={left.label}
-        onClick={(e) => {
-          e.stopPropagation()
-          left.onTap()
-        }}
-        className={`absolute inset-y-0 left-0 flex items-center justify-center gap-1.5 text-sm font-medium transition-colors ${left.className}`}
-        style={{ width: ACTION_WIDTH }}
-        tabIndex={isOpen === 'left' ? 0 : -1}
-      >
-        <left.Icon size={16} strokeWidth={2} />
-        <span>{left.label}</span>
-      </button>
+      {/* Left-side action — revealed by swipe RIGHT (dx positive). Suppressed
+          when hideLeftAction (rows with only a right-side action). */}
+      {!hideLeftAction && (
+        <button
+          type="button"
+          data-swipe-action="left"
+          aria-label={left.label}
+          onClick={(e) => {
+            e.stopPropagation()
+            left.onTap()
+          }}
+          className={`absolute inset-y-0 left-0 flex items-center justify-center gap-1.5 text-sm font-medium transition-colors ${left.className}`}
+          style={{ width: ACTION_WIDTH }}
+          tabIndex={isOpen === 'left' ? 0 : -1}
+        >
+          <left.Icon size={16} strokeWidth={2} />
+          <span>{left.label}</span>
+        </button>
+      )}
       {/* Row content. bg-slate-950 covers the buttons at rest. No
           transition during a finger drag (that would lag); transition
           kicks in for snap-open / snap-closed. */}
