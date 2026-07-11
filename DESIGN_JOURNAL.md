@@ -55,6 +55,42 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-11 19:22 EDT — Claude Dispatch — Health migrations applied to prod + auto-migrate workflow
+- **What:** Found the two health migrations (`2026-06-24-health-integration`,
+  `2026-07-05-health-workouts`) had **NEVER been applied to prod** — the
+  `WeightSamples` / `EnergyDaily` / `HealthWorkouts` / `HealthSyncLog` tables
+  and `FoodEntries.SyncedToHealthAt` did not exist. Applied both directly via
+  the pooler; verified all 4 tables + column + `owner_only` RLS present and
+  served by PostgREST (HTTP 200). Then built a **durable auto-migrate path** so
+  this never recurs: `scripts/migrations/apply-pending.mjs` (tracks applied
+  files in `public.schema_migrations`, runs only pending, idempotent) +
+  `.github/workflows/db-migrate.yml` (runs it on merge to main).
+- **Why (Joe: "haven't done a single task in Supabase — do I need to migrate?"):**
+  Root cause of "Apple Health persistence never worked": no migration
+  automation existed and no one ran the SQL. **Important honesty note:** this
+  fixes the *persistence layer* (Phase-4 sync destination), NOT the visible
+  "AH shows nothing" symptom — the current app reads HealthKit **live
+  on-device** and stores ignore-state in localStorage; nothing reads/writes
+  these tables yet. The visible symptom is still the **native Connect /
+  permissions** path (unconfirmed on Joe's phone).
+- **Files/area:** `scripts/migrations/apply-pending.mjs` (new),
+  `.github/workflows/db-migrate.yml` (new), `scripts/migrations/README.md`.
+  DB: prod schema now has the 4 health tables + baseline `schema_migrations`
+  (4 files recorded).
+- **Status:** applied to prod; runner + workflow on branch
+  `feat/diary-workout-itemization` (committing now).
+- **Coordination:**
+  - **New migration convention (both agents):** drop a `YYYY-MM-DD-<slug>.sql`,
+    write it **idempotent**, merge to main → it auto-applies. Don't hand-run
+    SQL in the dashboard anymore.
+  - **One-time GitHub setup Joe must do** (a *GitHub* task, not Supabase): add
+    repo secrets `SUPABASE_URL` + `SUPABASE_PROJECT_PASSWORD`. Until then the
+    workflow no-ops with a message; migrations still apply when an agent runs
+    `apply-pending.mjs` locally.
+  - `2026-06-25-storage-attachments-rls.sql` is **intentionally NOT
+    auto-applied** (manual-skip) — it flips on global storage RLS; apply
+    deliberately when JWT auth is enabled (else photos 403). Still latent.
+
 ### 2026-07-11 19:07 EDT — Claude Dispatch — Shipped workouts (PR #18 → main) + OTA diagnosis
 - **What:** Merged PR #18 (workout itemization + duplicate handling) to main
   (`150f5f9`). Web deploy verified live. The merge touched `HealthPlugin.swift`
