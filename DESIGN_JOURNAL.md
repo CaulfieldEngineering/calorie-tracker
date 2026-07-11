@@ -55,6 +55,38 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-11 19:07 EDT — Claude Dispatch — Shipped workouts (PR #18 → main) + OTA diagnosis
+- **What:** Merged PR #18 (workout itemization + duplicate handling) to main
+  (`150f5f9`). Web deploy verified live. The merge touched `HealthPlugin.swift`
+  (ios/**), which **triggered a new native OTA build** — `1.0.21` (build 21) is
+  now at `/ios/` (the first native build since 06-25 / build 20), including the
+  `readWorkouts` plugin.
+- **Why (Joe: "not seeing workouts / no app update in a while"):**
+  1. The workout code was an **unmerged draft** — not deployed. (Now fixed.)
+  2. **Web updates are silent** — vite-plugin-pwa `registerType:'autoUpdate'`
+     swaps the SW in the background but the running page keeps the old bundle
+     until a **cold start / reload**. If Joe backgrounds (not force-quits) the
+     app he stays on a stale bundle → new features don't load. Fix: Settings →
+     "Reload to update", or force-quit + reopen.
+  3. **Native shell** only rebuilds on `ios/**` pushes to main; none merged
+     between 06-25 and now → no native update "in a while." Now build 21.
+  4. **There is NO automatic native-update prompt** — no in-app fetch of
+     `/ios/version.json`; the only path is the manual "Check for iOS updates"
+     link in Settings → `/ios/`. (Follow-up candidate: an auto "new build
+     available" check.)
+  5. The "What's new" popup (`WhatsNewAutoLauncher`) fires only on a SHA change
+     (needs cold-start) AND only if the changelog (fixed DevNotes, sev≥medium,
+     ≤60d) has new entries — health work didn't create qualifying DevNotes, so no
+     popup even after reload, though features still load.
+- **Files/area:** none (merge + ops). Diagnosis from `vite.config.ts` (PWA),
+  `WhatsNewAutoLauncher.tsx`, `ios-build.yml`, `public/ios/version.json`.
+- **Status:** **PR #18 MERGED**; web live; native build 21 at `/ios/`.
+- **Coordination / still gating real workout data for Joe:** apply
+  `2026-06-24-...` + `2026-07-05-health-workouts.sql` in Supabase, and confirm the
+  HealthKit plugin is **detected** (Settings → Apple Health diagnostics; else
+  reinstall build 21 from `/ios/`). The native Connect diagnosis (PR #12) is still
+  the gate for ALL real HealthKit data.
+
 ### 2026-07-08 21:15 EDT — Claude Dispatch — Workout duplicate detection + manual override (extends #18)
 - **What:** Cross-source duplicate handling on the Activity section. Detection:
   compatible activity (alias map: "Running" ≈ "Outdoor Run" …) + ≥50% time-IoU +
