@@ -1,3 +1,27 @@
+# Schema migrations
+
+**To ship a schema change:** drop a `YYYY-MM-DD-<slug>.sql` file in this
+directory, write it **idempotently** (`IF NOT EXISTS`, `DROP … IF EXISTS`,
+`DO $$` guards), and merge to `main`. The `db-migrate` GitHub Action runs
+`apply-pending.mjs` against prod automatically — no dashboard, no manual step.
+
+- `apply-pending.mjs` — the runner. Tracks applied files in
+  `public.schema_migrations` and runs only the ones prod hasn't seen. Safe to
+  re-run (no-op). Locally: `node scripts/migrations/apply-pending.mjs`
+  (reads `.env.local`); add `--dry-run` to preview. In CI it reads the
+  `SUPABASE_URL` + `SUPABASE_PROJECT_PASSWORD` repo secrets.
+- Only `YYYY-MM-DD-*.sql` files are auto-applied. The `phase-b/c/d-*.sql`
+  helpers carry placeholder tokens and were applied once via their `.mjs`
+  runners — the date filter excludes them.
+- `2026-06-25-storage-attachments-rls.sql` is **manual-skipped** on purpose
+  (it flips on global storage RLS; apply deliberately when JWT auth is turned
+  on, or photos 403). See the `MANUAL` map in `apply-pending.mjs`.
+
+> History: the 2026-06-24 + 2026-07-05 health migrations sat un-applied in
+> prod for weeks because nothing ran them. This runner + workflow is the fix.
+
+---
+
 # Archived one-shot scripts
 
 Historical data-migration + diagnostic scripts. They ran at a
