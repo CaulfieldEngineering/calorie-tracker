@@ -15,6 +15,7 @@ import { SkeletonList } from '../components/Skeleton'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { DiaryExportButton } from '../components/DiaryExportButton'
 import { EnergyBalanceCard } from '../components/EnergyBalanceCard'
+import { ActivitySection } from '../components/ActivitySection'
 import {
   entryLocalDate,
   entryLocalHour,
@@ -723,6 +724,9 @@ function DayView({
               <EnergyBalanceCard range="day" />
             </div>
           )}
+          {/* Activity — discrete workouts contributing to Active energy, with
+              swipe-to-ignore. Day-level; self-hides when the day has none. */}
+          {isCurrent && <ActivitySection />}
           {MEAL_ORDER.map((meal) => {
             const items = grouped.get(meal) ?? []
             const sub = items.length === 0 ? ZERO_TOTALS : sumEntries(items)
