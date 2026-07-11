@@ -55,6 +55,33 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-11 19:30 EDT — Claude Dispatch — Full current-state audit (no code changed)
+- **What:** Joe corrected the record — **Apple Health IS connected, weight IS
+  pulling in fine.** Ran a from-scratch ground-truth audit (live prod DB, live
+  web bundle, git/gh, repo files) and wrote
+  `docs/CURRENT_STATE_AUDIT_2026-07-11.md`. No assumptions.
+- **Key truths established:**
+  - Joe's report is fully consistent — connect/weight read HealthKit **live
+    on-device** and never touched Supabase. My earlier "migrations never
+    applied" finding was true about the *tables* but was **never the cause of
+    any user-visible symptom**. Recording that correction here.
+  - **Top gap:** `readWorkouts` exists **only in native build 1.0.21** (built
+    today 19:05 EDT). Earlier builds read weight but have zero workout
+    capability → deployed workout UI has no data until Joe re-sideloads 1.0.21.
+  - All 4 health tables exist but **0 rows** — no sync engine writes them yet.
+  - **Second silent bug swept up today:** the 07-06 model-attribution migration
+    (Claude Code's PR #20) was *also* unapplied — chat rows wrote NULL
+    Model/Tier/CacheCreation for ~5 days. Now applied; forward-correct.
+  - Whoop = **not built** (branch + doc only, no API/table).
+  - `schema_migrations` now tracks 4 files (all applied today).
+- **Files/area:** `docs/CURRENT_STATE_AUDIT_2026-07-11.md` (new), this entry.
+  **No code touched.**
+- **Status:** committed to main.
+- **Coordination:** See the audit doc's §6 "biggest gaps." Action items for Joe:
+  (1) install `/ios/` build **1.0.21**, confirm Settings shows it; (2) add the
+  two GitHub secrets to activate auto-migrate; (3) understand AH is
+  live-read-only today (no persistence/history/Whoop yet).
+
 ### 2026-07-11 19:22 EDT — Claude Dispatch — Health migrations applied to prod + auto-migrate workflow
 - **What:** Found the two health migrations (`2026-06-24-health-integration`,
   `2026-07-05-health-workouts`) had **NEVER been applied to prod** — the
