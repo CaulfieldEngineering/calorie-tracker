@@ -154,11 +154,22 @@ export const health = {
     return Native.readEnergy({ start: since.toISOString(), end: until?.toISOString() })
   },
 
-  /** Read discrete HKWorkout samples (with attributed active energy) in range. */
+  /**
+   * Read discrete HKWorkout samples (with attributed active energy) in range.
+   * Defensive by design: workouts are a supplementary Out adjustment, so a
+   * failure must degrade to "no workouts", never crash a caller. Critically,
+   * native shells built before this method existed (< build 1.0.21) reject with
+   * "not implemented" — which, if propagated, blanked the whole Energy Balance
+   * card. Swallow to [] so the calorie card always renders.
+   */
   async readWorkouts(since: Date, until?: Date): Promise<WorkoutSample[]> {
     if (!isNative()) return []
-    const res = await Native.readWorkouts({ start: since.toISOString(), end: until?.toISOString() })
-    return res.workouts
+    try {
+      const res = await Native.readWorkouts({ start: since.toISOString(), end: until?.toISOString() })
+      return res.workouts
+    } catch {
+      return []
+    }
   },
 
   /**
