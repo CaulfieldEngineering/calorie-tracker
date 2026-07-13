@@ -55,6 +55,31 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-13 08:21 EDT — Claude Dispatch — Scope-version auto-heal (fixes the stranded-workout-read class)
+- **What:** Systemic fix for "adding a HealthKit scope never re-prompts existing
+  users" (the root cause of Joe's Watch run staying ambient). Added
+  `SCOPE_VERSION = 2` (`index.ts`, next to READ/WRITE_METRICS), a per-user
+  `health.authScopeVersion` (`connection.ts`), and a pure, injected
+  `runScopeMigration`. On `HealthPanel` mount, a connected on-device user whose
+  acked version trails re-runs `requestAuthorization` **once** then persists the
+  version. HealthKit only surfaces *undetermined* types → already-granted users
+  see no sheet; only the missing scope prompts. Added a manual **"Refresh Apple
+  Health permissions"** row (connected only) as a self-serve hatch, and
+  `docs/HEALTH_SCOPE_VERSIONING.md` (the "bump SCOPE_VERSION, done" playbook).
+- **Why:** existing users authorized pre-`workoutType`; the only re-request path
+  (Connect button) is hidden once connected, so they never got asked. This
+  auto-heals everyone on next cold start — **web-layer only, ships via Vercel,
+  NO native rebuild** (the bridge method already exists in build 21).
+- **Files/area:** `src/lib/health/index.ts`, `src/lib/health/connection.ts`,
+  `src/components/HealthPanel.tsx`, new `src/lib/health/scope-migration.test.ts`
+  (+8 tests), new `docs/HEALTH_SCOPE_VERSIONING.md`.
+- **Status:** branch `feat/health-scope-version-autoheal` → PR → merging.
+  tsc clean, 70 health tests green, lint clean.
+- **Coordination:** **To add any future HealthKit scope: add to
+  READ/WRITE_METRICS + bump `SCOPE_VERSION`. That's the whole migration.** Joe's
+  Disconnect→Connect remedy is still valid until his app cold-starts on this
+  deploy, after which the auto-heal handles it.
+
 ### 2026-07-12 22:26 EDT — Claude Dispatch — Label: "Sync now" → "Sync" (Apple Health panel)
 - **What:** Renamed the Apple Health panel button label `Sync now` → `Sync`
   (`HealthPanel.tsx:241`) per Joe (visual). Updated the one doc reference to that

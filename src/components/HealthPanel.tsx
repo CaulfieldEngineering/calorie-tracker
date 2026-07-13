@@ -3,6 +3,7 @@ import { Activity, RefreshCw } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
 import {
   health,
+  SCOPE_VERSION,
   type HealthAuthStatus,
   type HealthDiagnostics,
   type NutritionSample,
@@ -14,6 +15,9 @@ import {
   setHealthConnected,
   getHealthLastSync,
   setHealthLastSync,
+  getAckedScopeVersion,
+  setAckedScopeVersion,
+  runScopeMigration,
 } from '../lib/health/connection'
 import { listEntries } from '../lib/api'
 import { reportError } from '../lib/errorReporter'
@@ -42,6 +46,7 @@ export function HealthPanel() {
   const [diag, setDiag] = useState<HealthDiagnostics | null>(null)
   const [buildInfo, setBuildInfo] = useState<string | null>(null)
   const [diagTick, setDiagTick] = useState(0)
+  const [refreshingPerms, setRefreshingPerms] = useState(false)
 
   useEffect(() => {
     if (!native) return
@@ -60,7 +65,22 @@ export function HealthPanel() {
         const ws = await health.getWriteStatus()
         if (cancelled) return
         setWriteStatus(ws)
-        setConnected(isHealthConnected() || Object.values(ws).some((s) => s === 'granted'))
+        const isConn = isHealthConnected() || Object.values(ws).some((s) => s === 'granted')
+        setConnected(isConn)
+        // Auto-heal: if this already-connected user authorized before a scope
+        // was added (e.g. workoutType), re-request once so iOS prompts for the
+        // new type. No-op for anyone already on the current scope version.
+        if (isConn) {
+          await runScopeMigration({
+            stored: getAckedScopeVersion(),
+            current: SCOPE_VERSION,
+            native: true,
+            available: true,
+            connected: true,
+            requestAuthorization: () => health.requestAuthorization(),
+            persist: setAckedScopeVersion,
+          })
+        }
       }
     })()
     return () => {
@@ -76,6 +96,9 @@ export function HealthPanel() {
       if (granted) {
         setHealthConnected(true)
         setConnected(true)
+        // A fresh connect requests the current scope set — record it so the
+        // auto-heal migration doesn't redundantly re-prompt on next mount.
+        setAckedScopeVersion(SCOPE_VERSION)
         setWriteStatus(await health.getWriteStatus())
       } else {
         setError('Apple Health authorization was not granted.')
@@ -123,6 +146,25 @@ export function HealthPanel() {
       setSyncing(false)
     }
   }, [])
+
+  // Self-serve safety hatch: force a re-request regardless of the stored scope
+  // version, for when the auto-heal didn't run (or a scope grant was missed).
+  // iOS only shows a sheet for types still undetermined.
+  async function refreshPermissions() {
+    setRefreshingPerms(true)
+    setError(null)
+    setSyncResult(null)
+    try {
+      await health.requestAuthorization()
+      setAckedScopeVersion(SCOPE_VERSION)
+      setWriteStatus(await health.getWriteStatus())
+      setSyncResult('Apple Health permissions refreshed.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRefreshingPerms(false)
+    }
+  }
 
   function disconnect() {
     if (!confirm('Disconnect Apple Health? The app stops reading and writing your health data on this device.')) {
@@ -267,6 +309,25 @@ export function HealthPanel() {
               </ul>
             </details>
           )}
+
+          <div className="border-t border-slate-800/40 pt-3">
+            <button
+              type="button"
+              onClick={() => void refreshPermissions()}
+              disabled={refreshingPerms}
+              className="flex w-full items-center justify-between text-left text-[11px] text-slate-500 transition-colors hover:text-slate-300 disabled:opacity-50"
+            >
+              <span>
+                Missing workouts or a new metric?{' '}
+                <span className="text-slate-400">Refresh Apple Health permissions</span>
+              </span>
+              <RefreshCw
+                size={12}
+                strokeWidth={1.75}
+                className={refreshingPerms ? 'animate-spin' : ''}
+              />
+            </button>
+          </div>
         </div>
       )}
 
