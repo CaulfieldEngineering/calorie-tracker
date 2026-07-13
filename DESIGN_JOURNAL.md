@@ -55,6 +55,15 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-12 22:26 EDT — Claude Dispatch — Label: "Sync now" → "Sync" (Apple Health panel)
+- **What:** Renamed the Apple Health panel button label `Sync now` → `Sync`
+  (`HealthPanel.tsx:241`) per Joe (visual). Updated the one doc reference to that
+  button (`APPLE_HEALTH_INTEGRATION.md`). Label text only — icon, handler,
+  `syncNow` function name, position untouched. No tests referenced the literal.
+- **Status:** branch `polish/apple-health-sync-label` → PR → merging.
+- **Coordination:** none; isolated cosmetic change. Scope-version auth fix still
+  **not** shipped (awaiting Joe's greenlight).
+
 ### 2026-07-12 22:22 EDT — Claude Dispatch — ROOT CAUSE: workout read never re-requested (stale "connected" flag), NOT a build problem
 - **What:** Joe on 1.0.21 sees only 3 read scopes in iOS Health (Active,
   Resting/Basal, Weight) — **Workouts absent** — so the run stays ambient.

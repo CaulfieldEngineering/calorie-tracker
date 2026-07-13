@@ -153,7 +153,7 @@ working unchanged). See `scripts/migrations/2026-06-24-health-integration.sql`.
 ### Pull (weight + energy → app), one-way
 
 - **Trigger:** foreground on app open (debounced — skip if pulled in the last
-  5 min) and on the manual "Sync now" button; later, the background task.
+  5 min) and on the manual "Sync" button; later, the background task.
 - **Weight:** read `bodyMass` since the last pull, upsert into `WeightSamples`
   by `HKUUID`.
 - **Energy:** read active + basal day-buckets for the affected range, upsert
