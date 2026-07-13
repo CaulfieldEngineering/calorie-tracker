@@ -55,6 +55,35 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-12 21:51 EDT — Claude Dispatch — HOTFIX: readWorkouts blanked the Energy Balance card (PR #24) — interrupted the audit
+- **What:** Joe: "Calories in or out are not showing in today's diary." The whole
+  Energy Balance card rendered blank (In/Out/Deficit all "—") on his phone.
+  **Interrupted the current-state audit to ship this**; audit doc was already
+  on main (`docs/CURRENT_STATE_AUDIT_2026-07-11.md`).
+- **Root cause:** regression from **PR #18's WEB deploy hitting Joe's OLDER
+  native shell**. `health.readWorkouts` propagated native errors, and shells
+  **< build 1.0.21** don't implement the method (shipped in build 21) → bridge
+  rejects "not implemented". In `useEnergyData.load()` the `readWorkouts` call
+  was the **one health call not in try/catch** → it threw before
+  `setDays()`/`setWeightSeries()`/`setLoading(false)` → `days` stayed `[]` →
+  card blank. **Web was unaffected** (readWorkouts isn't called when Health is
+  unavailable), so it passed web testing but broke on-device. This is a live
+  instance of the audit's **gap #1** (web-shipped code calling native
+  capability an older shell lacks). TZ-today hypothesis **ruled out** — prod
+  correctly resolved today=2026-07-12 and showed Joe's real 1840 kcal In.
+- **Fix (`src/lib/health/index.ts`):** `health.readWorkouts` now degrades to
+  `[]` on any native error (matches the `isAvailable`/`getWriteStatus`
+  defensive pattern). Restores the card on next web load — **no reinstall
+  needed**; also hardens the Diary Activity section (same call).
+- **Status:** **PR #24 MERGED** (`2671e57`); web deployed (bundle
+  `index-CmZSK1Zq.js`). Verified on prod: card renders **In 1840 · Out 1779 ·
+  Deficit −61** with a profile present, zero console errors. tsc clean, 62
+  health tests green.
+- **Coordination:** any NEW native plugin method called from web code must be
+  wrapped so an older shell that lacks it degrades gracefully — never let it
+  reject into a render path. Same rule as the web-stub policy, but for
+  version-skewed *native* shells.
+
 ### 2026-07-11 19:30 EDT — Claude Dispatch — Full current-state audit (no code changed)
 - **What:** Joe corrected the record — **Apple Health IS connected, weight IS
   pulling in fine.** Ran a from-scratch ground-truth audit (live prod DB, live
