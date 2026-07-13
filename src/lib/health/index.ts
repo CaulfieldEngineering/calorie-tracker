@@ -72,6 +72,23 @@ export interface HealthDiagnostics {
 export const WRITE_METRICS: WriteMetric[] = ['dietaryEnergy', 'protein', 'carbs', 'fat']
 export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnergy']
 
+/**
+ * Authorization scope version. **Bump this whenever READ_METRICS or
+ * WRITE_METRICS changes** (i.e. we start requesting a new HealthKit type).
+ *
+ * Each user stores the version they last authorized (`health.authScopeVersion`).
+ * When it trails SCOPE_VERSION, the HealthPanel re-runs `requestAuthorization`
+ * once so iOS prompts for the NEW scope — otherwise already-connected users are
+ * stranded on their old grant set (this is exactly why Joe's Apple Watch run
+ * never itemized: `workoutType` read was added but never re-requested).
+ * HealthKit only surfaces *undetermined* types, so already-granted users see
+ * nothing. See docs/HEALTH_SCOPE_VERSIONING.md.
+ *
+ *   v1 — weight + activeEnergy + basalEnergy read; nutrition write (original)
+ *   v2 — added workoutType read (Diary Activity itemization)
+ */
+export const SCOPE_VERSION = 2
+
 interface HealthNative {
   isAvailable(): Promise<{ available: boolean }>
   requestAuthorization(opts: { read: string[]; write: string[] }): Promise<{ granted: boolean }>
