@@ -55,6 +55,48 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-12 22:09 EDT — Claude Dispatch — FINDING: no in-app native-update mechanism exists (design gap, not a bug)
+- **What:** Joe expected in-app updates ("we have CI/CD that updates from
+  within the app"); asked why he wasn't prompted for native 1.0.21.
+  Investigated (read-only). **Definitive: there is NO in-app native-shell
+  update check.** Nothing fetches `/ios/version.json` to compare against the
+  running build. The only affordances are **static `<a href="/ios/">`** links:
+  Settings → "Check for iOS updates" (`Settings.tsx:478`) and HealthPanel's
+  "Install/Reinstall the iOS app" (`HealthPanel.tsx:148,206`). No banner, no
+  push, no notification, no version compare.
+- **Nuance that explains Joe's mental model:** the **WEB** layer DOES
+  auto-update (vite-plugin-pwa `autoUpdate`, applied on cold-start) — that's how
+  ~all features ship. Only the **native shell** (plugins) needs a manual Safari
+  sideload from `/ios/`. Joe reasonably generalized "updates just arrive" to the
+  shell too. `App.getInfo()` is already used (HealthPanel diagnostics) so the
+  app KNOWS its build — it just never compares it to the published one.
+- **CI/CD reality:** `ios-build.yml` only **publishes the artifact**
+  (app.ipa/manifest.plist/version.json → `public/ios/` → Vercel). No app
+  notification channel. Its header comment states the intended flow verbatim:
+  "iPhone Safari visits /ios/ and taps Install." So "OTA" here = over-the-air
+  *sideload* (no cable), NOT auto-update. **Manual was the documented intent;
+  the Settings label "Check for iOS updates" over-promises.**
+- **iOS constraint:** an ad-hoc app CANNOT silently self-install an IPA. The
+  most seamless achievable is an in-app "Update available → Install" that opens
+  the `itms-services://…manifest.plist` URL → iOS's system install dialog. Full
+  silent auto-update is only via the App Store; TestFlight (not configured)
+  would give a "TestFlight notifies you" flow, still not in-our-app.
+- **Severity:** medium. Native updates are infrequent (only on `ios/**`
+  changes), but the lack of any signal has now caused real confusion twice
+  (unaware of build 21 → blank card + missing run both traced to shell
+  staleness).
+- **Recommendation (NOT built — read-only task):** add a small in-app native
+  update check — fetch `/ios/version.json`, compare to `App.getInfo().build`,
+  and when newer show an in-app row/banner "Update available (1.0.21) → Install"
+  that opens the `itms-services` manifest URL. Removes the "open Safari, find
+  /ios/" friction; one tap → system install. Awaiting Joe's go-ahead.
+- **Files/area:** none touched. Evidence: `Settings.tsx`, `HealthPanel.tsx`,
+  `ios-build.yml`, `public/ios/index.html`, `vite.config.ts` (PWA).
+- **Status:** finding logged; no code change.
+- **Coordination:** if either agent builds this, it's UI + a tiny version-check
+  hook — coordinate so we don't both do it. Pairs with the earlier "no update
+  discoverability" gap in `docs/CURRENT_STATE_AUDIT_2026-07-11.md` §6.
+
 ### 2026-07-12 21:51 EDT — Claude Dispatch — HOTFIX: readWorkouts blanked the Energy Balance card (PR #24) — interrupted the audit
 - **What:** Joe: "Calories in or out are not showing in today's diary." The whole
   Energy Balance card rendered blank (In/Out/Deficit all "—") on his phone.
