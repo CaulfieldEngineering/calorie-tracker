@@ -55,6 +55,50 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-12 22:22 EDT — Claude Dispatch — ROOT CAUSE: workout read never re-requested (stale "connected" flag), NOT a build problem
+- **What:** Joe on 1.0.21 sees only 3 read scopes in iOS Health (Active,
+  Resting/Basal, Weight) — **Workouts absent** — so the run stays ambient.
+  Traced it to ground: **the build is fine; the app never re-asks iOS for the
+  new scope.**
+- **Evidence (definitive):**
+  - `git show 150f5f9:HealthPlugin.swift` (the exact commit CI built as 1.0.21)
+    **contains** `readTypes.insert(HKObjectType.workoutType())` at line 94.
+    Added in `f21a909` (PR #18), which **is an ancestor of 150f5f9**. Build 21
+    == main HEAD for these lines. So the shipped IPA *does* request workoutType.
+  - `requestAuthorization` (the ONLY thing that adds workoutType to iOS's scope
+    list) is called from **exactly one place**: `HealthPanel.connect()` → the
+    "Connect Apple Health" button. There is **no** auto/first-run/relaunch
+    re-request.
+  - That button only renders when `!connected`, and
+    `connected = isHealthConnected() || anyWriteGranted`.
+    `isHealthConnected()` = `localStorage['health.connected.v1']==='1'`, set on
+    his EARLIER connect and **preserved across the in-place app update** (same
+    WKWebView origin). So on 1.0.21 the app shows "Sync/Disconnect", never the
+    Connect button → `requestAuthorization` (with workoutType) is **never
+    called** → iOS never lists Workouts.
+  - Fingerprint proof: the 3 scopes Joe sees == `READ_METRICS`
+    (`weight/activeEnergy/basalEnergy`; basalEnergy→`.basalEnergyBurned`="Resting
+    Energy"). That's the signature of a **pre-workoutType** auth call that was
+    never refreshed.
+- **Class of bug:** adding a new HealthKit read scope does NOT re-prompt
+  already-authorized users — they're stranded, because the only re-request path
+  is hidden once connected. Will recur on every future scope addition.
+- **Joe's remedy NOW (no new build):** Settings → Apple Health → **Disconnect**
+  (clears the flag) → **Connect Apple Health** → enable **Workouts** in the iOS
+  sheet → reopen/refresh. Requires he's actually on build 21 (confirm via
+  Diagnostics "App build 1.0.21").
+- **Permanent fix (proposed, NOT implemented — awaiting Joe):** a scope-version
+  gate — store `health.authScopeVersion`; on mount, if stored < current, call
+  `requestAuthorization()` once (harmless: iOS only prompts for undetermined
+  types) and bump it; plus a manual "Refresh Apple Health permissions" row in
+  the connected state. **Ships via Vercel (web layer) — NO native rebuild**
+  (the native method already exists in build 21).
+- **Files/area:** none changed. Evidence in `HealthPlugin.swift`,
+  `HealthPanel.tsx`, `connection.ts`, `index.ts`, `ios-build.yml`, version.json.
+- **Status:** diagnosed; fix proposed, not shipped.
+- **Coordination:** if building the fix, it's web-only (`HealthPanel.tsx` +
+  `connection.ts` scope-version helper) — coordinate to avoid overlap.
+
 ### 2026-07-12 22:09 EDT — Claude Dispatch — FINDING: no in-app native-update mechanism exists (design gap, not a bug)
 - **What:** Joe expected in-app updates ("we have CI/CD that updates from
   within the app"); asked why he wasn't prompted for native 1.0.21.
