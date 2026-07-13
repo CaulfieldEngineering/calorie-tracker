@@ -55,6 +55,23 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-13 08:27 EDT — Claude Dispatch — Workout polish: ignore = grey-in-place + 12hr times
+- **What (Joe):** (1) Ignoring a workout now **greys the row in place** (opacity
+  + muted text + strikethrough kcal + an "Ignored" chip) instead of hiding it to
+  a collapsed section — swipe-left again reveals a green **Restore**. Removed the
+  "Ignored (N)" collapse entirely. Same for cluster rows. (2) Workout times now
+  render **12hr** (`7:23 AM`) via `hour:'numeric', hour12:true`.
+- **State model unchanged:** still the `userIgnored` set + `ignored_reason`
+  (`buildWorkoutModel`) — only the render changed. `useWorkouts` now returns ALL
+  clusters (ignored flagged) in start order rather than splitting them.
+- **Meals untouched:** Diary meal rows use their own `formatTime` (not shared)
+  and already render 12hr in-locale — left alone per no-scope-creep.
+- **Files/area:** `src/components/ActivitySection.tsx` (render rewrite),
+  `src/lib/health/useWorkouts.ts` (return all clusters). tsc/lint clean, 70
+  health tests green.
+- **Status:** branch `polish/workout-ignore-grey-and-12hr` → PR → merging.
+- **Coordination:** none; isolated to the Diary Activity section render.
+
 ### 2026-07-13 08:21 EDT — Claude Dispatch — Scope-version auto-heal (fixes the stranded-workout-read class)
 - **What:** Systemic fix for "adding a HealthKit scope never re-prompts existing
   users" (the root cause of Joe's Watch run staying ambient). Added
