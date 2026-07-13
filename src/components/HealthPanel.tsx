@@ -238,7 +238,7 @@ export function HealthPanel() {
                 className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 hover:border-slate-700 hover:text-slate-100 disabled:opacity-50"
               >
                 <RefreshCw size={13} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
-                {syncing ? 'Syncing' : 'Sync now'}
+                {syncing ? 'Syncing' : 'Sync'}
               </button>
               <button
                 type="button"
