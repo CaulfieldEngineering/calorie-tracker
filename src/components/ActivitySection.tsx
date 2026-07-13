@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Activity, Check, ChevronDown, EyeOff, Info, RotateCcw } from 'lucide-react'
+import { Activity, Check, EyeOff, Info, RotateCcw } from 'lucide-react'
 import { SwipeableRow } from './SwipeableRow'
 import { useWorkouts } from '../lib/health/useWorkouts'
 import type { Cluster, Workout } from '../lib/health/workouts'
@@ -9,8 +9,9 @@ import type { Cluster, Workout } from '../lib/health/workouts'
  * duplicate handling. Cross-source duplicates (e.g. the same run from Apple
  * Watch + Strava) auto-collapse into one row that counts the highest-fidelity
  * source; a "N sources" badge expands to switch the counted source or split the
- * cluster. Swipe-left ignores a row (subtracts from the card's Out in real
- * time). Self-hides when the day has nothing. DAY only.
+ * cluster. Swipe-left ignores a row — it stays in place, greyed out with an
+ * "Ignored" chip (not counted toward Out), and swipe-left again reveals Restore.
+ * Self-hides when the day has nothing. DAY only.
  *
  * Real data needs the native HealthKit build + sync; ?workoutDemo=1 seeds a day
  * with a planted duplicate so the UX is reviewable on web.
@@ -18,7 +19,7 @@ import type { Cluster, Workout } from '../lib/health/workouts'
 function formatTime(iso: string): string {
   const d = new Date(iso)
   if (isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })
 }
 
 const src = (w: Workout) => w.sourceApp ?? 'Unknown'
@@ -27,7 +28,6 @@ export function ActivitySection() {
   const data = useWorkouts()
   const [openId, setOpenId] = useState<string | null>(null)
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
-  const [showIgnored, setShowIgnored] = useState(false)
   const [showAmbientInfo, setShowAmbientInfo] = useState(false)
   const [snack, setSnack] = useState<{ id: string; name: string } | null>(null)
 
@@ -45,6 +45,11 @@ export function ActivitySection() {
     setSnack({ id: c.primary.id, name: c.primary.activityName })
   }
 
+  function restoreCluster(c: Cluster) {
+    setOpenId(null)
+    data.restore(c.primary.id)
+  }
+
   return (
     <section className="mb-3 rounded-lg border border-slate-800/60 bg-slate-900/40 p-4">
       <div className="flex items-center justify-between">
@@ -60,26 +65,45 @@ export function ActivitySection() {
         {data.clusters.map((c) => {
           const multi = c.duplicates.length > 0
           const expanded = expandedKey === c.key
+          const ignored = c.userIgnored
           return (
             <SwipeableRow
               key={c.key}
               isOpen={openId === c.primary.id ? 'right' : null}
               onOpenChange={(side) => setOpenId(side ? c.primary.id : null)}
               hideLeftAction
-              rightAction={{
-                label: 'Ignore',
-                Icon: EyeOff,
-                className: 'bg-rose-700 hover:bg-rose-600 text-rose-50',
-                onTap: () => ignoreCluster(c),
-              }}
+              rightAction={
+                ignored
+                  ? {
+                      label: 'Restore',
+                      Icon: RotateCcw,
+                      className: 'bg-emerald-700 hover:bg-emerald-600 text-emerald-50',
+                      onTap: () => restoreCluster(c),
+                    }
+                  : {
+                      label: 'Ignore',
+                      Icon: EyeOff,
+                      className: 'bg-rose-700 hover:bg-rose-600 text-rose-50',
+                      onTap: () => ignoreCluster(c),
+                    }
+              }
             >
-              <div className="px-3 py-2">
+              <div className={`px-3 py-2 ${ignored ? 'opacity-60' : ''}`}>
                 <div className="flex items-center gap-3 text-sm">
-                  <span className="w-10 shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                  <span className="w-16 shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
                     {formatTime(c.primary.startAt)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-slate-200">{c.primary.activityName}</span>
-                  {multi && (
+                  <span
+                    className={`min-w-0 flex-1 truncate ${ignored ? 'text-slate-400' : 'text-slate-200'}`}
+                  >
+                    {c.primary.activityName}
+                  </span>
+                  {ignored && (
+                    <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] uppercase tracking-wide text-slate-500">
+                      Ignored
+                    </span>
+                  )}
+                  {multi && !ignored && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -94,18 +118,22 @@ export function ActivitySection() {
                   <span className="shrink-0 text-[11px] tabular-nums text-slate-500">
                     {Math.round(c.primary.durationMin)} min
                   </span>
-                  <span className="w-16 shrink-0 text-right font-mono text-xs tabular-nums text-slate-300">
+                  <span
+                    className={`w-16 shrink-0 text-right font-mono text-xs tabular-nums ${
+                      ignored ? 'text-slate-600 line-through' : 'text-slate-300'
+                    }`}
+                  >
                     {Math.round(c.primary.activeKcal)} kcal
                   </span>
                 </div>
 
-                {multi && !expanded && (
-                  <div className="mt-0.5 pl-[52px] text-[10px] text-slate-600">
+                {multi && !ignored && !expanded && (
+                  <div className="mt-0.5 pl-[68px] text-[10px] text-slate-600">
                     Counted: {src(c.primary)} · Also seen: {c.duplicates.map(src).join(', ')}
                   </div>
                 )}
 
-                {multi && expanded && (
+                {multi && !ignored && expanded && (
                   <div className="mt-2 space-y-1 rounded-md bg-slate-950/50 p-2">
                     {c.members.map((m) => {
                       const isPrimary = m.id === c.primary.id
@@ -162,7 +190,7 @@ export function ActivitySection() {
         {data.ambient > 0 && (
           <li className="bg-slate-950">
             <div className="flex items-center gap-3 px-3 py-2 text-sm">
-              <span className="w-10 shrink-0" />
+              <span className="w-16 shrink-0" />
               <span className="flex min-w-0 flex-1 items-center gap-1 text-slate-300">
                 Ambient activity
                 <button
@@ -186,50 +214,6 @@ export function ActivitySection() {
           </li>
         )}
       </ul>
-
-      {data.userIgnored.length > 0 && (
-        <div className="mt-2">
-          <button
-            type="button"
-            onClick={() => setShowIgnored((v) => !v)}
-            className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300"
-          >
-            <ChevronDown
-              size={12}
-              strokeWidth={1.75}
-              className={`transition-transform ${showIgnored ? 'rotate-180' : ''}`}
-            />
-            Ignored ({data.userIgnored.length})
-          </button>
-          {showIgnored && (
-            <ul className="mt-1 divide-y divide-slate-800/30">
-              {data.userIgnored.map((c) => (
-                <li key={c.key} className="flex items-center gap-3 px-3 py-2 text-sm">
-                  <span className="w-10 shrink-0 font-mono text-[11px] tabular-nums text-slate-600">
-                    {formatTime(c.primary.startAt)}
-                  </span>
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-slate-500">
-                    <span className="truncate">{c.primary.activityName}</span>
-                    <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[8px] uppercase tracking-wide text-slate-500">
-                      Ignored
-                    </span>
-                  </span>
-                  <span className="shrink-0 font-mono text-xs tabular-nums text-slate-600 line-through">
-                    {Math.round(c.primary.activeKcal)} kcal
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => data.restore(c.primary.id)}
-                    className="flex shrink-0 items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300"
-                  >
-                    <RotateCcw size={11} strokeWidth={1.75} /> Restore
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
 
       {snack && (
         <div className="fixed inset-x-0 bottom-24 z-50 flex justify-center px-4">

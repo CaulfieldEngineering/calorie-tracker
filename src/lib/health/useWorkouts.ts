@@ -19,10 +19,12 @@ import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
 
 export interface WorkoutsData {
   loading: boolean
-  /** Counted clusters/singletons (not user-ignored), start-time order. */
+  /**
+   * ALL clusters/singletons in start-time order, including user-ignored ones
+   * (flagged `userIgnored`). Ignored rows render greyed in place rather than
+   * collapsing away, so the list stays complete for one-tap restore.
+   */
   clusters: Cluster[]
-  /** User-ignored clusters (for the "Ignored (N)" collapse). */
-  userIgnored: Cluster[]
   ambient: number
   /** Active kcal counting toward Out (total − duplicates − user-ignored). */
   contributing: number
@@ -98,8 +100,7 @@ export function useWorkouts(): WorkoutsData {
 
   return {
     loading,
-    clusters: model.clusters.filter((c) => !c.userIgnored),
-    userIgnored: model.clusters.filter((c) => c.userIgnored),
+    clusters: model.clusters,
     ambient: model.ambient,
     contributing: model.contributing,
     hasData: day.workouts.length > 0 || model.ambient > 0,
