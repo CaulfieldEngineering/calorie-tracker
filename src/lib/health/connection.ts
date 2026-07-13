@@ -26,6 +26,7 @@ export function isHealthNativePlatform(): boolean {
 
 export const HEALTH_CONNECTED_KEY = 'health.connected.v1'
 export const HEALTH_LAST_SYNC_KEY = 'health.lastSyncAt.v1'
+export const HEALTH_SCOPE_VERSION_KEY = 'health.authScopeVersion'
 const HEALTH_DEMO_KEY = 'health.energyDemo.v1'
 
 export function isHealthConnected(): boolean {
@@ -60,6 +61,58 @@ export function setHealthLastSync(ms: number): void {
   } catch {
     // best-effort
   }
+}
+
+/**
+ * The auth scope version this user last authorized (see SCOPE_VERSION in
+ * index.ts). Defaults to 0 for anyone who authorized before versioning existed
+ * — so their first post-deploy mount always trails the current version and
+ * triggers the one-time re-request. Never throws.
+ */
+export function getAckedScopeVersion(): number {
+  try {
+    const raw = localStorage.getItem(HEALTH_SCOPE_VERSION_KEY)
+    const n = raw == null ? 0 : Number(raw)
+    return Number.isFinite(n) ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+export function setAckedScopeVersion(v: number): void {
+  try {
+    localStorage.setItem(HEALTH_SCOPE_VERSION_KEY, String(v))
+  } catch {
+    // best-effort
+  }
+}
+
+/**
+ * One-time scope migration for already-connected users. Pure + dependency-
+ * injected so it's unit-testable and free of React/Capacitor coupling: the
+ * HealthPanel wires in the real `requestAuthorization` + `persist`.
+ *
+ * Re-requests authorization exactly once when the user is connected on-device
+ * but their acknowledged scope version trails `current` — then persists
+ * `current` so it never fires again. Because HealthKit's requestAuthorization
+ * only presents *undetermined* types, a user who already granted everything
+ * sees no sheet; only a user missing a newly-added scope gets one prompt.
+ * Returns whether the re-request ran.
+ */
+export async function runScopeMigration(deps: {
+  stored: number
+  current: number
+  native: boolean
+  available: boolean
+  connected: boolean
+  requestAuthorization: () => Promise<{ granted: boolean }>
+  persist: (v: number) => void
+}): Promise<boolean> {
+  const { stored, current, native, available, connected } = deps
+  if (!native || !available || !connected || stored >= current) return false
+  await deps.requestAuthorization()
+  deps.persist(current)
+  return true
 }
 
 /**
