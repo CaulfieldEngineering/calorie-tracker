@@ -89,8 +89,11 @@ export function ActivitySection() {
               }
             >
               <div className={`px-3 py-2 ${ignored ? 'opacity-60' : ''}`}>
-                <div className="flex items-center gap-3 text-sm">
-                  <span className="w-16 shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                {/* Line 1 — the essentials, so the name never fights for space:
+                    time · name (takes the row) · kcal. Duration + source detail
+                    move to the meta line below. */}
+                <div className="flex items-baseline gap-2.5 text-sm">
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
                     {formatTime(c.primary.startAt)}
                   </span>
                   <span
@@ -103,6 +106,19 @@ export function ActivitySection() {
                       Ignored
                     </span>
                   )}
+                  <span
+                    className={`shrink-0 text-right font-mono text-xs tabular-nums ${
+                      ignored ? 'text-slate-600 line-through' : 'text-slate-300'
+                    }`}
+                  >
+                    {Math.round(c.primary.activeKcal)} kcal
+                  </span>
+                </div>
+
+                {/* Line 2 — meta: duration, the sources pill (expand toggle),
+                    and the dedup summary. Wraps on narrow screens. */}
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600">
+                  <span className="tabular-nums">{Math.round(c.primary.durationMin)} min</span>
                   {multi && !ignored && (
                     <button
                       type="button"
@@ -115,23 +131,12 @@ export function ActivitySection() {
                       {c.members.length} sources
                     </button>
                   )}
-                  <span className="shrink-0 text-[11px] tabular-nums text-slate-500">
-                    {Math.round(c.primary.durationMin)} min
-                  </span>
-                  <span
-                    className={`w-16 shrink-0 text-right font-mono text-xs tabular-nums ${
-                      ignored ? 'text-slate-600 line-through' : 'text-slate-300'
-                    }`}
-                  >
-                    {Math.round(c.primary.activeKcal)} kcal
-                  </span>
+                  {multi && !ignored && !expanded && (
+                    <span>
+                      Counted: {src(c.primary)} · Also seen: {c.duplicates.map(src).join(', ')}
+                    </span>
+                  )}
                 </div>
-
-                {multi && !ignored && !expanded && (
-                  <div className="mt-0.5 pl-[68px] text-[10px] text-slate-600">
-                    Counted: {src(c.primary)} · Also seen: {c.duplicates.map(src).join(', ')}
-                  </div>
-                )}
 
                 {multi && !ignored && expanded && (
                   <div className="mt-2 space-y-1 rounded-md bg-slate-950/50 p-2">

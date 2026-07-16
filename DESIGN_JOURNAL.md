@@ -55,6 +55,33 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-15 21:28 EDT — Claude Dispatch — Activity row layout: name no longer truncates
+- **What (Joe: "workout name is cut off"):** The workout name was squeezed to
+  "Ru…" by the sources pill + duration + kcal all sharing line 1. Restructured
+  the row: **line 1 = time · name (owns the row) · kcal**; **line 2 (meta) =
+  duration · sources pill · dedup summary**, wrapping on narrow screens. Time +
+  kcal are now `shrink-0` (content-width, no fixed `w-16`), so the name's
+  `flex-1` gets the whole middle.
+- **Scope:** only the row layout — Energy card, section header, meals, gestures,
+  and the ignore/12hr behavior all untouched.
+- **Files/area:** `src/components/ActivitySection.tsx` only. tsc/lint clean.
+- **Status:** branch `polish/activity-row-layout` → PR → merging.
+
+- **⚠ TRIAGE (NOT fixed — awaiting Joe's greenlight):** same screenshot shows a
+  likely compound bug where the "active energy is present" branch isn't firing
+  even though Apple Health is connected with a real run:
+  1. Activity header shows **0 kcal** while a counted 301-kcal run is listed —
+     section total not summing.
+  2. Energy card **Out shows "1991 basal" with no "+ N active"** despite the
+     301-kcal run.
+  3. Card shows the **disconnected caption** ("Connect Apple Health…") though
+     Health IS connected.
+  Hypothesis: `totalActive` (day active energy) is coming back 0/empty on device
+  while discrete workouts read fine — so `contributing` (total − ignored) floors
+  at 0 and `hasActive` is false. Worth a compound investigation
+  (`useEnergyData` active pull + `buildWorkoutModel.contributing` vs the
+  workout kcal) once Joe greenlights. Recorded so it isn't lost.
+
 ### 2026-07-13 08:27 EDT — Claude Dispatch — Workout polish: ignore = grey-in-place + 12hr times
 - **What (Joe):** (1) Ignoring a workout now **greys the row in place** (opacity
   + muted text + strikethrough kcal + an "Ignored" chip) instead of hiding it to
