@@ -92,7 +92,7 @@ export function ActivitySection() {
                 {/* Line 1 — the essentials, so the name never fights for space:
                     time · name (takes the row) · kcal. Duration + source detail
                     move to the meta line below. */}
-                <div className="flex items-baseline gap-2.5 text-sm">
+                <div className="flex items-baseline gap-2 text-sm">
                   <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
                     {formatTime(c.primary.startAt)}
                   </span>
