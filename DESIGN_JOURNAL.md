@@ -65,7 +65,10 @@ _Clear your row when the work ships or you stop. One row per active thread._
 - **Scope:** only the row layout — Energy card, section header, meals, gestures,
   and the ignore/12hr behavior all untouched.
 - **Files/area:** `src/components/ActivitySection.tsx` only. tsc/lint clean.
-- **Status:** branch `polish/activity-row-layout` → PR → merging.
+- **Status:** PR #28 merged. Follow-up (PR #29): prod DOM check at 375px showed
+  the longest test name ("Traditional Strength Training") still clipped by 2px,
+  so line-1 gap `gap-2.5`→`gap-2` reclaimed 4px to the flex-1 name — now fits.
+  "Running" (Joe's actual case) was already full.
 
 - **⚠ TRIAGE (NOT fixed — awaiting Joe's greenlight):** same screenshot shows a
   likely compound bug where the "active energy is present" branch isn't firing
