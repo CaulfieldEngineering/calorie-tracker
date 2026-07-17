@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { classifyThrown, normalizeDateTime, validateSaveAgainstRecent } from './tools'
+import {
+  classifyThrown,
+  normalizeDateTime,
+  repairSwallowedEntryArgs,
+  saveEntryFieldErrors,
+  validateSaveAgainstRecent,
+} from './tools'
 
 /**
  * Coverage for the #88 → #97 save/update guardrail validator.
@@ -369,5 +375,128 @@ describe('classifyThrown — #102 structured error contract', () => {
   it('non-Error thrown values still get classified', () => {
     const r = classifyThrown('429: too many')
     expect(r.error_type).toBe('throttled')
+  })
+})
+
+/**
+ * Meal-JSON regression (2026-07-17): the model emits the description's
+ * closing quote as an escaped `\"`, swallowing meal/calories/macros/citations
+ * into the description string. The arguments JSON.parse cleanly to just
+ * { title, description }, so a null-macro row was silently written.
+ *
+ * These fixtures are the EXACT shape of the parsed (post-JSON.parse) objects
+ * seen in prod ChatHistory #1231 (Publix) and #1235 (Tattooed Chef): a title,
+ * plus a description whose tail is the un-escaped, swallowed field set.
+ */
+describe('repairSwallowedEntryArgs — meal-JSON escaped-quote salvage', () => {
+  it('salvages the Publix case: description tail → real fields', () => {
+    const parsed = {
+      title: 'Publix Meal for One Beefsteak Burger',
+      description:
+        '**Publix Meal for One beefsteak burger** — complete meal with burger, sides, and toppings.", ' +
+        '"meal": "Lunch", "calories": 660, "protein_g": 30, "carbs_g": 24, "fat_g": 49, ' +
+        '"ai_confidence": "high", "datetime": "2026-07-17 12:30:00", ' +
+        '"citations": [{"tier": 3, "title": "Publix Delivery"}]',
+    }
+    const r = repairSwallowedEntryArgs(parsed)
+    expect(r.meal).toBe('Lunch')
+    expect(r.calories).toBe(660)
+    expect(r.protein_g).toBe(30)
+    expect(r.carbs_g).toBe(24)
+    expect(r.fat_g).toBe(49)
+    expect(r.ai_confidence).toBe('high')
+    // The real description is recovered without the swallowed JSON tail.
+    expect(r.description).toBe(
+      '**Publix Meal for One beefsteak burger** — complete meal with burger, sides, and toppings.',
+    )
+    expect(Array.isArray(r.citations)).toBe(true)
+    expect(saveEntryFieldErrors(r)).toEqual([])
+  })
+
+  it('salvages when calories is the first swallowed field (field reorder)', () => {
+    const parsed = {
+      title: 'Snack',
+      description: 'A handful of almonds.", "calories": 170, "meal": "Snack", "protein_g": 6, "carbs_g": 6, "fat_g": 15',
+    }
+    const r = repairSwallowedEntryArgs(parsed)
+    expect(r.calories).toBe(170)
+    expect(r.meal).toBe('Snack')
+    expect(saveEntryFieldErrors(r)).toEqual([])
+  })
+
+  it('is a no-op on a well-formed entry (fields already present)', () => {
+    const parsed = {
+      title: 'Banana',
+      description: 'One medium banana.',
+      meal: 'Snack',
+      calories: 105,
+      protein_g: 1,
+      carbs_g: 27,
+      fat_g: 0,
+    }
+    expect(repairSwallowedEntryArgs(parsed)).toBe(parsed) // same reference, untouched
+  })
+
+  it('does not touch a normal description with no swallowed-field signature', () => {
+    const parsed = { title: 'Water', description: 'A glass of water, no calories.' }
+    const r = repairSwallowedEntryArgs(parsed)
+    expect(r).toBe(parsed)
+    // still invalid — validator will reject (correct: this is genuinely
+    // missing macros, not a salvageable corruption).
+    expect(saveEntryFieldErrors(r).length).toBeGreaterThan(0)
+  })
+
+  it('leaves the entry unchanged when the tail cannot be reparsed (truncated mid-string)', () => {
+    const parsed = {
+      title: 'Cut Off',
+      description: 'Something.", "meal": "Lun', // tail is an unterminated string
+    }
+    const r = repairSwallowedEntryArgs(parsed)
+    // `{"meal": "Lun}` → JSON.parse throws → returns input untouched.
+    expect(r).toBe(parsed)
+    expect(saveEntryFieldErrors(r).length).toBeGreaterThan(0)
+  })
+
+  it('partially salvages then still rejects when only some fields survive', () => {
+    // A tail with meal+calories but missing the macros is valid JSON, so it
+    // salvages what it can — and the validator still rejects it (no silent
+    // half-written row). This is the correct belt-and-suspenders behavior.
+    const parsed = {
+      title: 'Half',
+      description: 'Half meal.", "meal": "Lunch", "calories": 400',
+    }
+    const r = repairSwallowedEntryArgs(parsed)
+    expect(r.meal).toBe('Lunch')
+    expect(r.calories).toBe(400)
+    expect(saveEntryFieldErrors(r).sort()).toEqual(['carbs_g', 'fat_g', 'protein_g'].sort())
+  })
+})
+
+describe('saveEntryFieldErrors — required-field validation', () => {
+  const good = { meal: 'Lunch', calories: 500, protein_g: 20, carbs_g: 40, fat_g: 15 }
+
+  it('accepts a complete entry', () => {
+    expect(saveEntryFieldErrors(good)).toEqual([])
+  })
+
+  it('accepts a skipped-meal entry (all-zero macros are valid)', () => {
+    expect(
+      saveEntryFieldErrors({ meal: 'Breakfast', calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }),
+    ).toEqual([])
+  })
+
+  it('flags the null-macro corruption (only title/description survived)', () => {
+    expect(saveEntryFieldErrors({ title: 'X', description: 'Y' }).sort()).toEqual(
+      ['calories', 'carbs_g', 'fat_g', 'meal', 'protein_g'].sort(),
+    )
+  })
+
+  it('rejects an invalid meal enum', () => {
+    expect(saveEntryFieldErrors({ ...good, meal: 'Brunch' })).toContain('meal')
+  })
+
+  it('rejects non-numeric / NaN macros', () => {
+    expect(saveEntryFieldErrors({ ...good, calories: '660' })).toContain('calories')
+    expect(saveEntryFieldErrors({ ...good, fat_g: NaN })).toContain('fat_g')
   })
 })

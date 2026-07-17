@@ -555,6 +555,79 @@ function normalizeArgs(
   return out
 }
 
+// ─── MEAL-JSON REGRESSION GUARD (2026-07-17) ────────────────────────────
+//
+// Symptom (Joe): meals log as "0 kcal, snack" — actually Meal/Calories/all
+// macros persisted as NULL, only Title + a garbled Description survived.
+//
+// ROOT CAUSE (confirmed against prod ChatHistory #1231/#1235): the model
+// (observed on Haiku 4.5) sometimes emits the CLOSING quote of the
+// `description` value as an escaped `\"` instead of a plain `"`. That escape
+// swallows the ENTIRE remainder of the arguments object — `meal`,
+// `calories`, every macro, `citations` — into the description string. The
+// arguments still `JSON.parse` cleanly (structurally valid JSON), so no
+// error is thrown, but the parsed object has ONLY { title, description }.
+// normalizeArgs then writes just Title + Description → a null-macro row.
+//
+// The fix is two layers, both here (executeTool is the single write choke
+// point). NB Joe's guardrail: NEVER silently default to 0 kcal + snack —
+// either salvage the real values or reject so the model retries.
+
+const MEAL_SET: ReadonlySet<string> = new Set(MEAL_VALUES)
+
+/**
+ * Layer 1 — salvage. The swallowed fields are still present verbatim inside
+ * `description`, e.g.
+ *   `**Real desc.**", "meal": "Lunch", "calories": 660, ... , "citations": [ … ]`
+ * (the quotes un-escaped by the successful JSON.parse of the arguments), so
+ * we reconstruct the intended object deterministically: split the
+ * description at the first `", "<field>":` boundary, treat the prefix as the
+ * real description, and re-parse the swallowed tail as the missing fields.
+ *
+ * Returns a repaired COPY only when the signature is detected AND the tail
+ * re-parses; otherwise returns the input unchanged (a pure no-op for
+ * well-formed calls). Never throws — a partial/garbled reconstruction still
+ * has to pass saveEntryFieldErrors before it is persisted.
+ */
+export function repairSwallowedEntryArgs<T extends Record<string, unknown>>(entry: T): T {
+  // Only engage when required fields are absent — a well-formed call, and any
+  // update that legitimately omits macros, is left untouched.
+  if (entry.meal !== undefined && entry.calories !== undefined) return entry
+  const desc = typeof entry.description === 'string' ? entry.description : ''
+  if (!desc) return entry
+  const m = desc.match(
+    /^([\s\S]*?)",\s*"(?:meal|calories|protein_g|carbs_g|fat_g|ai_confidence|datetime|citations)"\s*:/,
+  )
+  if (!m) return entry
+  const realDesc = m[1]
+  const tail = desc.slice(realDesc.length + 3) // skip the `", ` field boundary
+  try {
+    const tailObj = JSON.parse(`{${tail}}`) as Record<string, unknown>
+    return { ...entry, description: realDesc, ...tailObj } as T
+  } catch {
+    // Tail wasn't cleanly reconstructable (e.g. itself truncated) — leave the
+    // entry as-is; the field validator will reject it and the model retries.
+    return entry
+  }
+}
+
+/**
+ * Layer 2 — validation. Returns the list of missing/invalid REQUIRED fields
+ * for a save_food_entry entry (empty = valid). A structurally-valid but
+ * semantically-incomplete tool call (see above) must be rejected, never
+ * persisted as a null-macro row. `calories`/macros of 0 are valid — that is
+ * intentional skipped-meal logging (BASE_SYSTEM).
+ */
+export function saveEntryFieldErrors(entry: Record<string, unknown>): string[] {
+  const errs: string[] = []
+  if (typeof entry.meal !== 'string' || !MEAL_SET.has(entry.meal)) errs.push('meal')
+  for (const f of ['calories', 'protein_g', 'carbs_g', 'fat_g'] as const) {
+    const v = entry[f]
+    if (typeof v !== 'number' || !Number.isFinite(v)) errs.push(f)
+  }
+  return errs
+}
+
 export interface ToolContext {
   /** ISO datetime representing the user's current local time. */
   clientNow?: string
@@ -978,14 +1051,26 @@ export async function executeTool(
 
   try {
     if (name === 'save_food_entry') {
+      // Meal-JSON regression guard (2026-07-17): salvage the escaped-
+      // description-quote corruption, then reject if required fields are
+      // still missing rather than writing a null-macro row.
+      const entry = repairSwallowedEntryArgs(args)
+      const errs = saveEntryFieldErrors(entry)
+      if (errs.length) {
+        return failure(
+          'invalid_args',
+          `save_food_entry rejected: malformed tool arguments — required field(s) missing/invalid after parse: ${errs.join(', ')}. Likely the escaped-description-quote bug (description's closing quote written as \\" instead of ", swallowing the trailing fields) that could not be auto-repaired.`,
+          "One moment — re-logging that with full nutrition. Re-issue the save_food_entry call now with meal, calories, protein_g, carbs_g and fat_g as separate top-level fields and a properly-closed description string. Do NOT ask the user to resend.",
+        )
+      }
       // Always provide a DateTime — the AI is asked to pass one but doesn't
       // always; without it the entry is invisible to date-filtered Diary views.
-      const fields = normalizeArgs(args, ctx.clientNow, /* defaultDateTime */ true)
+      const fields = normalizeArgs(entry, ctx.clientNow, /* defaultDateTime */ true)
       // Carry forward any food photo the user just shared. Mirrors the
       // log_devnote pattern: the chat persistence layer already uploaded
       // the image to NocoDB storage, so we reuse the metadata directly
       // rather than re-uploading.
-      if (args.attach_recent_images === true && ctx.recentUserAttachments?.length) {
+      if (entry.attach_recent_images === true && ctx.recentUserAttachments?.length) {
         fields.Photos = ctx.recentUserAttachments
       }
       const created = (await createRecord(tableId, fields, ctx.auth)) as { Id: number }
@@ -1020,7 +1105,19 @@ export async function executeTool(
       const failedIndices: number[] = []
       const PACING_MS = 350
       for (let i = 0; i < rawEntries.length; i++) {
-        const e = rawEntries[i] as Record<string, unknown>
+        // Meal-JSON regression guard (2026-07-17): salvage + validate each
+        // entry; a still-invalid one is failed (never written null-macro)
+        // rather than silently persisted.
+        const e = repairSwallowedEntryArgs(rawEntries[i] as Record<string, unknown>)
+        const errs = saveEntryFieldErrors(e)
+        if (errs.length) {
+          failedIndices.push(i + 1)
+          console.warn(
+            `save_food_entries: entry ${i + 1}/${rawEntries.length} rejected — malformed tool JSON, missing/invalid ${errs.join(', ')}`,
+          )
+          if (i < rawEntries.length - 1) await new Promise((r) => setTimeout(r, PACING_MS))
+          continue
+        }
         try {
           const fields = normalizeArgs(e, ctx.clientNow, /* defaultDateTime */ true)
           if (carried) fields.Photos = carried
@@ -1077,8 +1174,14 @@ export async function executeTool(
       // Pass clientNow so naive timestamps the AI supplies on update get
       // the correct offset. defaultDateTime is false — we never want to
       // silently reset an existing row's timestamp when the AI doesn't
-      // include `datetime` in its update args.
-      const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
+      // include `datetime` in its update args. repairSwallowedEntryArgs
+      // recovers macros the model swallowed into `description` (2026-07-17
+      // regression) so an edit like "make it 2 scoops" doesn't silently drop
+      // the new numbers; it is a no-op on well-formed updates.
+      const fields = normalizeArgs(
+        repairSwallowedEntryArgs(rest as Record<string, unknown>),
+        ctx.clientNow,
+      )
       await updateRecord(tableId, id, fields, ctx.auth)
       const afterList = await listRecords<Record<string, unknown>>(tableId, {
         where: `(Id,eq,${id})`,
@@ -1119,7 +1222,10 @@ export async function executeTool(
           const before = beforeList.list[0]
           const { entry_id: _eid, ...rest } = e
           void _eid
-          const fields = normalizeArgs(rest as Record<string, unknown>, ctx.clientNow)
+          const fields = normalizeArgs(
+            repairSwallowedEntryArgs(rest as Record<string, unknown>),
+            ctx.clientNow,
+          )
           await updateRecord(tableId, id, fields, ctx.auth)
           const afterList = await listRecords<Record<string, unknown>>(tableId, {
             where: `(Id,eq,${id})`,
