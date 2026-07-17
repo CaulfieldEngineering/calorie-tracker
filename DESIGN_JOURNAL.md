@@ -55,6 +55,45 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-07-17 14:59 EDT — Claude Dispatch [Opus] — HOTFIX: meals logging as "0 kcal / snack" — escaped-quote tool-call JSON
+- **What (Joe: "AI is not parsing json… meals pushed to snacks and registering
+  as zero cal"):** Meals were persisting with **Meal/Calories/all macros =
+  NULL** (only Title + a garbled Description survived); the UI renders null-Meal
+  in the Snack bucket and null-Calories as 0.
+- **ROOT CAUSE (confirmed against prod ChatHistory #1231/#1235, FoodEntries
+  #233/#235/#236):** the model (Tier-1 **Haiku 4.5** — NOT Gemini; Joe's
+  Gemini-protocol hunch didn't apply) intermittently emits the **closing quote
+  of the `description` value as an escaped `\"`** instead of a plain `"`. That
+  escape swallows the entire rest of the arguments object — `meal`, `calories`,
+  every macro, `citations` — INTO the description string. `JSON.parse` still
+  succeeds (structurally valid JSON), so no error fires, but the parsed object
+  has only `{ title, description }`. `normalizeArgs` then wrote a null-macro
+  row. The Huel shake "worked" only because a later "two scoops" **update**
+  happened to reparse cleanly and backfilled its calories.
+- **Fix (all in `executeTool`, the single write choke point):**
+  1. `repairSwallowedEntryArgs()` — deterministic **salvage**: the swallowed
+     fields sit verbatim in `description` after the un-escape, so it splits at
+     the first `", "<field>":` boundary and re-parses the tail. Verified it
+     reconstructs the exact macros the model computed on all 3 real prod cases
+     (Publix 660/30/24/49, Tattooed Chef 560/18/68/20, Huel 330/29/18/12).
+  2. `saveEntryFieldErrors()` — **strict required-field validation**. If salvage
+     still can't produce a valid meal + numeric macros, the save is **rejected**
+     with a model-directed retry instruction — **never** a silent 0-kcal/snack
+     row (Joe's explicit guardrail). Applied to save_food_entry (reject) +
+     save_food_entries (per-entry fail); salvage also wired into
+     update_food_entry/entries (no-op unless the signature is present).
+- **Files/area:** `api/_lib/tools.ts` (helpers + 4 branch edits),
+  `api/_lib/tools.test.ts` (+11 tests). **Standalone api tsc: zero NEW errors**
+  (the 24 `ToolContext.auth` errors are the known pre-existing latent set).
+  `tsc -b` clean, **366 tests green**.
+- **Status:** branch `hotfix/meal-json-parsing-regression` → PR → merge → deploy
+  → prod smoke test.
+- **Coordination:** touches ONLY `api/_lib/tools.ts` — no overlap with the
+  Apple Health / diary surfaces. Joe's 3 zeroed rows (#233, #235, #236) are
+  **NOT yet touched** — awaiting his go-ahead to repair/re-log them. The 3
+  Apple-Health display bugs in the 07-15 TRIAGE note are a separate track (not
+  mine).
+
 ### 2026-07-15 21:28 EDT — Claude Dispatch — Activity row layout: name no longer truncates
 - **What (Joe: "workout name is cut off"):** The workout name was squeezed to
   "Ru…" by the sources pill + duration + kcal all sharing line 1. Restructured
