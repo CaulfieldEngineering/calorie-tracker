@@ -49,7 +49,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-08-01 17:18 EDT | Chat date/day comprehension — week-gap bug ("you already had HUEL today" after 8 days silent) | `api/chat.ts` (day markers, compaction, temporal context, BASE_SYSTEM), `api/_lib/tools.ts` (`formatEntryLine`, `list_entries`), `api/_lib/time.ts` | working tree on `main`, **uncommitted** | Verified (386 tests, `tsc -b`, build, zero NEW api errors) but NOT committed — awaiting Joe's go-ahead to branch/PR. Touches BASE_SYSTEM **and** the `list_entries` tool description → one-time prompt-cache invalidation on BOTH cacheable blocks. `annotateNewDayMarkers` now stamps EVERY user message (not just the day's first) and takes an optional `meta` out-param; `maybeCompact` takes a `staleFloor`. Don't touch history assembly in `api/chat.ts` until this lands. See Log 2026-08-01 19:49. |
+| Claude Code | 2026-08-01 17:18 EDT | Chat date/day comprehension — week-gap bug ("you already had HUEL today" after 8 days silent) | `api/chat.ts` (day markers, compaction, temporal context, BASE_SYSTEM), `api/_lib/tools.ts` (`formatEntryLine`, `list_entries`), `api/_lib/time.ts` | `fix/chat-date-day-separation` (pushed) | Verified (386 tests, `tsc -b`, build, zero NEW api errors). Branch pushed; PR pending. Touches BASE_SYSTEM **and** the `list_entries` tool description → one-time prompt-cache invalidation on BOTH cacheable blocks. `annotateNewDayMarkers` now stamps EVERY user message (not just the day's first) and takes an optional `meta` out-param; `maybeCompact` takes a `staleFloor`. Don't touch history assembly in `api/chat.ts` until this lands. See Log 2026-08-01 19:49. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
@@ -116,8 +116,8 @@ _Clear your row when the work ships or you stop. One row per active thread._
 - **Files/area:** `api/chat.ts`, `api/_lib/tools.ts`, `api/_lib/time.ts`
   (new `entryLocalTime`, server-only — the client uses `toLocaleTimeString`),
   tests in `api/chat.test.ts` + `api/_lib/tools.test.ts`.
-- **Status:** **working tree on `main`, NOT committed** — awaiting Joe's
-  go-ahead to branch → PR. `tsc -b` clean, `npm run build` clean,
+- **Status:** on branch **`fix/chat-date-day-separation`** (commit `b311e3a`,
+  pushed). `tsc -b` clean, `npm run build` clean,
   **386 tests green** (366 + 20 new). Standalone api tsc: **36 errors vs 37 on
   main** — zero new, one pre-existing fixed (the `continuation` field). Lint:
   2 errors, both pre-existing in `src/pages/Chat.tsx` (untouched).
