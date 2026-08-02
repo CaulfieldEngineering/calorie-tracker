@@ -50,7 +50,13 @@ const TOOLS =
         },
       ]
     : RAW_TOOLS
-import { entryLocalDate, localDayToUtcRange, parseClientNow } from './_lib/time.js'
+import {
+  entryLocalDate,
+  entryLocalTime,
+  localDayToUtcRange,
+  parseClientNow,
+  shiftDateString,
+} from './_lib/time.js'
 
 /**
  * Token-audit-v2 — incremental conversation caching. The static prefix
@@ -137,6 +143,13 @@ const MAX_TOTAL_MESSAGES = 40
 // messages ≈ the last several dropped turns ≈ 8-15K tokens — the part
 // with actual continuity value.
 const SUMMARY_INPUT_MAX_MESSAGES = 40
+// Day-understanding fix — AGE cap on verbatim history, complementing the
+// purely positional MAX_USER_TURNS. 2 = today + yesterday, so "same as
+// yesterday" / "add to yesterday's dinner" still resolve straight from the
+// transcript, while a thread resumed after a multi-day gap starts effectively
+// clean: older turns survive only as DATE-STAMPED prose in the compaction
+// summary, and the diary itself is one list_entries call away.
+const VERBATIM_HISTORY_DAYS = 2
 
 const BASE_SYSTEM = `### TOOL-CALL DISCRETION (devnotes #104 / #105) — ABSOLUTE TOP PRIORITY, OVERRIDES EVERYTHING BELOW ###
 
@@ -224,6 +237,8 @@ Explicit examples — INTERNALIZE THESE:
 If the photo is unclear or the user's intent is ambiguous, ASK ONE short clarifying question. A false-positive log is far worse than asking.
 
 Items already in the "Today's entries" block below are ALREADY LOGGED in the database. Do NOT save them again. If a new item looks similar (same title / similar macros / close time), ASK whether it's a second serving or a duplicate — do not just save a new row.
+
+Duplicate detection is scoped to the "Today's entries" block ONLY — never to the conversation transcript. Food mentioned earlier in the chat but absent from that block was eaten on an EARLIER DAY (check the day markers). Log the new one normally; do not say "you already had that today".
 
 ### END OF MOST IMPORTANT RULE ###
 
@@ -482,11 +497,16 @@ When the user asks "what did I eat today?" / "how am I doing?" / "summarize my d
 
 ### DAY MARKERS — how to read time in this conversation ###
 
-This is one continuous conversation that silently crosses local midnight — the user does not announce a new day; they just wake up and keep messaging.
+This is one continuous conversation that silently crosses local midnight, and often multi-day gaps — the user does not announce a new day, and does not say "it's been a week". They just wake up and keep messaging the same thread.
 
-- User messages in the history may BEGIN with a bracketed marker line like "[New day: Wednesday 2026-07-01]". The app injects these; the user did NOT type them. A marker means: this message and everything after it (until the next marker) happened on that local date.
-- Anything BEFORE the current day's marker (or before the "DAY BOUNDARY" notice in this prompt) is from a previous day. Food discussed there was eaten and logged on THAT date — never count it toward today, and never re-log it for today.
-- Never write bracketed day markers yourself, never echo them back, and never mention them to the user — they're plumbing, not conversation.
+- EVERY user message BEGINS with a bracketed local timestamp the app injects — the user did NOT type it:
+  • "[New day: Wednesday 2026-07-01, 08:14 local]" — this message OPENS a new local day.
+  • "[Wednesday 2026-07-01, 12:40 local]" — a later message on that same day.
+- The LAST user message in the conversation is the one you are answering, and its stamp is TODAY. Read it before you say anything about what the user has or hasn't eaten today.
+- Two consecutive user messages can be a week apart. Compare their stamps — never assume the previous message was recent, and never assume it was the same day.
+- Food discussed under an EARLIER date was eaten and logged on THAT date. Never count it toward today, never re-log it for today, and never cite it as "you already had X today".
+- The gap between the last two user messages can be large. If the previous stamp is an earlier date, the day started fresh: [Today's entries] below is the ONLY record of what has been eaten today. If it says "(none yet)", the user has eaten nothing today, no matter what the conversation above shows.
+- Never write bracketed day markers yourself, never echo them back, and never mention them to the user — they're plumbing, not conversation. Speak in natural terms ("yesterday", "last Friday", "on the 24th").
 
 ### END DAY MARKERS ###
 
@@ -593,7 +613,7 @@ async function fetchTodayContext(clientNowIso: string | undefined, auth: SupaAut
     }
     return [
       "Today's entries — these are ALREADY LOGGED. Do NOT save_food_entry / save_food_entries any of them again unless the user explicitly says so. Use this list to (a) resolve fuzzy refs like 'lunch', 'the X', (b) detect duplicates before logging similar items, (c) spot anomalies for proactive cleanup (see CLEANUP rule in the prompt).",
-      ...today.map((e) => `  - ${formatEntryLine(e)}`),
+      ...today.map((e) => `  - ${formatEntryLine(e, offsetMinutes)}`),
     ].join('\n')
   } catch (err) {
     return `Today's entries: (lookup failed: ${err instanceof Error ? err.message : String(err)})`
@@ -656,7 +676,7 @@ function buildSystemPrompt(
   }
   if (summary) {
     dynamicParts.push(
-      `[Summary of earlier conversation, compacted to save space]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user.]`,
+      `[Summary of EARLIER conversation — compacted to save space. This covers PAST turns, some possibly from previous days; every food in it is dated. It is history, NOT a record of today. Never treat anything here as eaten today unless it also appears in [Today's entries] below.]\n${summary}\n[End summary — full chat is still visible in the UI; if you need exact details, ask the user or call list_entries with a date range.]`,
     )
   }
   dynamicParts.push(`Current local time for the user: ${nowText}`)
@@ -696,20 +716,26 @@ function buildSystemPrompt(
 function buildTemporalContext(
   historyRows: Record<string, unknown>[],
   clientNowIso: string | undefined,
+  currentTurnPersisted = true,
 ): string | null {
   const parts: string[] = []
   const parsedNow = parseClientNow(clientNowIso)
   if (parsedNow) {
-    parts.push(`Today is ${weekdayName(parsedNow.localDate)}, ${parsedNow.localDate} (user local).`)
+    parts.push(
+      `Today is ${weekdayName(parsedNow.localDate)}, ${parsedNow.localDate} (user local), and the current local time is ${parsedNow.localTime}.`,
+    )
   }
   const now = clientNowIso ? Date.parse(clientNowIso) : Date.now()
   if (!Number.isFinite(now)) return parts.length ? parts.join(' ') : null
 
   let lastUserMs: number | null = null
   let lastUserCreatedRaw: string | null = null
-  // Walk backwards; the LAST row is the just-persisted user message —
-  // skip it and find the one before.
-  let skippedOurOwn = false
+  // Walk backwards; the LAST user row is normally the just-persisted current
+  // message — skip it and find the one before. A `continuation` auto-fire
+  // (#134) is deliberately NOT persisted, so in that case there is nothing of
+  // ours to skip and skipping anyway would silently compare against the wrong
+  // (one-too-old) message.
+  let skippedOurOwn = !currentTurnPersisted
   for (let i = historyRows.length - 1; i >= 0; i--) {
     const row = historyRows[i]
     if (row.Role !== 'user') continue
@@ -740,7 +766,9 @@ function buildTemporalContext(
     parts.push(
       `DAY BOUNDARY: the previous user message was sent ${human} ago, on ${weekdayName(prevDay)} ${prevDay} — a PREVIOUS local day. ` +
         `Everything earlier in this conversation happened on or before that date. Foods, totals, and "day so far" lists mentioned earlier belong to those previous days, NOT today. ` +
-        `Today starts fresh; [Today's entries] below is the only source of truth for what the user has eaten today.`,
+        `Today starts fresh; [Today's entries] below is the only source of truth for what the user has eaten today. ` +
+        `In particular: do NOT tell the user they "already had" something today unless that item appears in [Today's entries]. ` +
+        `If they mention a meal you saw discussed earlier in this conversation, that was a DIFFERENT day — log the new one normally and do not flag it as a duplicate.`,
     )
   } else if (gapMs >= 60 * 60 * 1000) {
     // Same day, meaningful gap — the original #76 hint.
@@ -772,15 +800,29 @@ function formatElapsed(ms: number): string {
  */
 function extractUserMessageContext(msg: ORMessage): { text: string; hasImages: boolean } {
   if (msg.role !== 'user') return { text: '', hasImages: false }
-  if (typeof msg.content === 'string') return { text: msg.content, hasImages: false }
+  if (typeof msg.content === 'string') return { text: stripDayMarkers(msg.content), hasImages: false }
   if (Array.isArray(msg.content)) {
     const textParts = msg.content
       .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && typeof p.text === 'string')
-      .map((p) => p.text)
+      .map((p) => stripDayMarkers(p.text))
+      .filter((t) => t.length > 0)
     const hasImages = msg.content.some((p) => p.type === 'image_url')
     return { text: textParts.join(' '), hasImages }
   }
   return { text: '', hasImages: false }
+}
+
+/**
+ * Remove the injected "[New day: Friday 2026-07-24, 08:14 local]" / "[Friday
+ * 2026-07-24, 12:40 local]" marker from a user message's text. The markers are
+ * app plumbing, not the user's words — the #88/#97 save/update guardrail
+ * token-matches proposed entry titles against what the user ACTUALLY said, and
+ * the casual-message detector measures message length, so both must see the
+ * original text.
+ */
+const DAY_MARKER_RE = /^\[(?:New day: )?\w+ \d{4}-\d{2}-\d{2}(?:, \d{2}:\d{2} local)?\]\n?/
+export function stripDayMarkers(text: string): string {
+  return text.replace(DAY_MARKER_RE, '').trim()
 }
 
 // pendingQuestion was removed in devnote #88 — it was a compaction
@@ -849,8 +891,9 @@ function findSplitByUserTurnCount(messages: ORMessage[], maxUserTurns: number): 
 }
 
 /**
- * Truncate the conversation history to (a) the last N user turns AND
- * (b) at most MAX_TOTAL_MESSAGES messages — whichever is more
+ * Truncate the conversation history to (a) the last N user turns,
+ * (b) at most MAX_TOTAL_MESSAGES messages, AND (c) `staleFloor` — the
+ * caller-supplied age cutoff (see staleHistorySplit) — whichever is most
  * aggressive. Optionally summarises the dropped older portion so the
  * model retains a thread of continuity.
  *
@@ -865,21 +908,35 @@ function findSplitByUserTurnCount(messages: ORMessage[], maxUserTurns: number): 
  */
 async function maybeCompact(
   messages: ORMessage[],
+  staleFloor = 0,
 ): Promise<{ summary: string | null; recent: ORMessage[] }> {
-  // Cheap escape: small conversation, nothing to do.
-  if (messages.length <= 8) {
+  // Cheap escape: small conversation, nothing to do. Skipped when there's a
+  // stale floor to enforce — a SHORT week-old thread is exactly the case the
+  // age cap exists for, and it would otherwise sail past every other cap.
+  if (messages.length <= 8 && staleFloor <= 0) {
     return { summary: null, recent: messages }
   }
 
-  // Pick the more aggressive of the two caps.
+  // Pick the most aggressive of the three caps.
   const userTurnSplit = findSplitByUserTurnCount(messages, MAX_USER_TURNS)
   const totalCapSplit =
     messages.length > MAX_TOTAL_MESSAGES
       ? findSafeSplit(messages, messages.length - MAX_TOTAL_MESSAGES)
       : 0
-  const split = Math.max(userTurnSplit, totalCapSplit)
+  const ageSplit = staleFloor > 0 ? findSafeSplit(messages, staleFloor) : 0
+  // Clamp so the CURRENT turn always survives. findSafeSplit nudges forward
+  // past assistant(tool_calls)/tool pairs, and when the floor sits near the
+  // tail (a fully-stale thread whose last DB rows are a half-finished tool
+  // round) that nudge can walk off the end — which would hand the model an
+  // EMPTY conversation. messages always ends with the current user turn, so
+  // length-1 is a safe ceiling: the retained slice is that one message, with
+  // nothing to orphan.
+  const split = Math.min(
+    Math.max(userTurnSplit, totalCapSplit, ageSplit),
+    messages.length - 1,
+  )
 
-  if (split <= 1) {
+  if (split <= 0 || (split <= 1 && ageSplit <= 0)) {
     return { summary: null, recent: messages }
   }
 
@@ -904,7 +961,7 @@ async function maybeCompact(
         {
           role: 'system',
           content:
-            'You are summarizing the older portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant has continuity context without the full history. Focus on: what foods were logged or modified, the user\'s preferences or habits, and any open threads. Attribute foods and events to their calendar dates — bracketed "[New day: …]" markers in the transcript mark where each local day starts; state dates explicitly (e.g. "On 2026-07-01 the user logged …") so days never blur together. 5-8 sentences max. Plain text. No preamble.',
+            'You are summarizing the OLDER, NO-LONGER-CURRENT portion of a conversation between a user and a calorie-tracking assistant. Produce a tight factual summary so the assistant has continuity context without the full history. Focus on: what foods were logged or modified, the user\'s preferences or habits, and any open threads. EVERY user message in the transcript is prefixed with a bracketed local timestamp (e.g. "[Wednesday 2026-07-01, 12:40 local]"); attribute every food and event to its explicit calendar date ("On 2026-07-01 the user logged …") and NEVER write "today"/"yesterday"/"this morning" — the summary is read on a later day, so relative words would be wrong. 5-8 sentences max. Plain text. No preamble.',
         },
         ...boundedOlder,
         { role: 'user', content: 'Summarize the conversation above.' },
@@ -1038,18 +1095,53 @@ export function weekdayName(yyyyMmDd: string): string {
 }
 
 /**
- * Map ChatHistory rows → model messages, prefixing a day marker to the FIRST
- * user message of each new local calendar day:
+ * Build the bracketed timestamp marker prefixed to a user message.
  *
- *   [New day: Wednesday 2026-07-01]
+ *   first message of a local day → "[New day: Wednesday 2026-07-01, 08:14 local]"
+ *   later that same day         → "[Wednesday 2026-07-01, 12:40 local]"
  *
- * Why: rowToMessage drops CreatedAt, so the model otherwise sees one flat
- * undated stream — the single persistent conversation silently crosses
- * midnight and the model treats yesterday's food as part of "now" (the user
- * never types "good morning"; a new day just starts). The markers give it
- * hard day boundaries to reason over; BASE_SYSTEM explains them.
+ * `localTime` is optional — an unparseable clock degrades to the date alone.
+ */
+export function dayMarkerText(day: string, localTime: string, isNewDay: boolean): string {
+  const stamp = localTime ? `${weekdayName(day)} ${day}, ${localTime} local` : `${weekdayName(day)} ${day}`
+  return isNewDay ? `[New day: ${stamp}]` : `[${stamp}]`
+}
+
+/** Prefix a marker onto a message's content, whatever shape it is. Mutates. */
+function prefixDayMarker(m: ORMessage, marker: string): void {
+  if (typeof m.content === 'string') {
+    m.content = `${marker}\n${m.content}`
+  } else if (Array.isArray(m.content)) {
+    m.content = [{ type: 'text', text: marker }, ...m.content]
+  } else {
+    m.content = marker
+  }
+}
+
+/** The user-local day + wall clock a history message was written on. */
+export interface MessageDayMeta {
+  day: string
+  localTime: string
+}
+
+/**
+ * Map ChatHistory rows → model messages, stamping EVERY user message with its
+ * local date (and marking the ones that open a new local day).
  *
- * Design constraints:
+ * Why stamp all of them, not just the first of each day (the original #16
+ * design)? "No marker ⇒ same day as the marker above" is an invariant that
+ * three separate downstream transforms silently break:
+ *   1. the trailing-user pop + raw re-append of `body.message` — today's
+ *      message was the ONE message guaranteed to reach the model unstamped,
+ *      landing directly under a possibly week-old marker,
+ *   2. compaction slicing off the head of the window, taking the anchoring
+ *      marker with it and leaving a dateless transcript,
+ *   3. any future reshaping of the history array.
+ * A self-describing stamp on every user turn removes the invariant entirely:
+ * an undated user message can no longer exist, so it can no longer be
+ * misattributed. Cost is ~10 tokens × ≤6 retained user turns.
+ *
+ * Design constraints (unchanged):
  *  - Markers are PREFIXED into existing user messages, never inserted as new
  *    messages — compaction turn-counting, trailing-user stripping, and tool
  *    pairing all stay untouched.
@@ -1058,34 +1150,97 @@ export function weekdayName(yyyyMmDd: string): string {
  *  - Rows with a missing/unparseable CreatedAt never get (or reset) a marker.
  *  - Only user rows carry markers: a turn spilling past midnight (assistant/
  *    tool rows) doesn't mark; the user's next message that day does.
+ *
+ * `meta`, when supplied, is filled with the local day + clock of every emitted
+ * message (keyed by object identity, which survives the compaction slice) so
+ * callers can date-scope the retained window without re-deriving anything.
  */
 export function annotateNewDayMarkers(
   historyRows: Record<string, unknown>[],
   offsetMinutes: number,
+  meta?: Map<ORMessage, MessageDayMeta>,
 ): ORMessage[] {
   const out: ORMessage[] = []
   let lastMarkedDay: string | null = null
   for (const row of historyRows) {
     const m = rowToMessage(row, /* keepImages */ false)
     if (!m) continue
-    if (m.role === 'user') {
-      const created = typeof row.CreatedAt === 'string' ? row.CreatedAt : null
-      const day = created ? entryLocalDate(created, offsetMinutes) : ''
-      if (day && day !== lastMarkedDay) {
-        const marker = `[New day: ${weekdayName(day)} ${day}]`
-        if (typeof m.content === 'string') {
-          m.content = `${marker}\n${m.content}`
-        } else if (Array.isArray(m.content)) {
-          m.content = [{ type: 'text', text: marker }, ...m.content]
-        } else {
-          m.content = marker
-        }
-        lastMarkedDay = day
-      }
+    const created = typeof row.CreatedAt === 'string' ? row.CreatedAt : null
+    const day = created ? entryLocalDate(created, offsetMinutes) : ''
+    const localTime = created && day ? entryLocalTime(created, offsetMinutes) : ''
+    if (meta && day) meta.set(m, { day, localTime })
+    if (m.role === 'user' && day) {
+      prefixDayMarker(m, dayMarkerText(day, localTime, day !== lastMarkedDay))
+      lastMarkedDay = day
     }
     out.push(m)
   }
   return out
+}
+
+/**
+ * Stamp the CURRENT turn's user message with today's marker.
+ *
+ * The handler cannot reuse the annotated history row for this: `body.message`
+ * is re-appended raw after trailing-user rows are popped (so the persisted,
+ * already-annotated copy is thrown away), and on a `continuation` auto-fire
+ * the message was never persisted at all. Left unstamped it was the single
+ * dateless message in the transcript, sitting immediately under the previous
+ * session's marker — which is precisely how a week-old breakfast came back as
+ * "you already had HUEL today".
+ *
+ * Returns a COPY; `body.message` itself must stay marker-free (it flows into
+ * the persist path and the client payload).
+ */
+export function markCurrentTurn(
+  message: ORMessage,
+  history: ORMessage[],
+  meta: Map<ORMessage, MessageDayMeta>,
+  today: string,
+  localTime: string,
+): ORMessage {
+  if (!today) return message
+  let prevUserDay: string | null = null
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i]
+    if (m.role !== 'user') continue
+    prevUserDay = meta.get(m)?.day ?? null
+    break
+  }
+  const copy: ORMessage = { ...message }
+  prefixDayMarker(copy, dayMarkerText(today, localTime, prevUserDay !== today))
+  return copy
+}
+
+/**
+ * Index of the first message the model should still see VERBATIM, given a
+ * local-day cutoff — everything before it is stale and belongs in the dated
+ * compaction summary instead.
+ *
+ * Why an age cap at all: MAX_USER_TURNS is purely positional, so six turns
+ * from last week read to the model exactly like six turns from an hour ago —
+ * a week-old "I had HUEL for breakfast / Logged: Huel 330 kcal" exchange sits
+ * in the immediately-preceding conversational slot and gets treated as live.
+ * Markers say otherwise, but the strongest fix is to not ship stale turns as
+ * live context in the first place. They survive as dated prose in the summary,
+ * and the diary itself is always one list_entries call away.
+ *
+ * Conservative: stops advancing at the first message that is recent OR whose
+ * day is unknown, so an undatable row can never cause a silent mass drop.
+ */
+export function staleHistorySplit(
+  messages: ORMessage[],
+  meta: Map<ORMessage, MessageDayMeta>,
+  cutoffDay: string,
+): number {
+  if (!cutoffDay) return 0
+  let split = 0
+  while (split < messages.length) {
+    const day = meta.get(messages[split])?.day
+    if (!day || day >= cutoffDay) break
+    split++
+  }
+  return split
 }
 
 /**
@@ -1759,6 +1914,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
        * `message.content` parts.
        */
       userMessageAttachments?: NocoAttachmentMeta[]
+      /**
+       * True when this is the client's automatic "Continue." after a
+       * partialContinuation (#128/#134) rather than something the user typed.
+       * Read in two places (skip the ChatHistory persist; tell
+       * buildTemporalContext there's no just-persisted row to skip over), and
+       * was missing from this type in both — a latent api/ error, which this
+       * file is not covered by `tsc -b`.
+       */
+      continuation?: boolean
     }
     if (!body?.message?.role) {
       res.status(400).json({ error: 'message required' })
@@ -1953,13 +2117,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // their textual log; rewinding to re-vision a prior photo would
     // mean re-sending ~1750 tokens per image per call, $0.005 each.
     //
-    // Day-separation: annotateNewDayMarkers prefixes "[New day: …]" to the
-    // first user message of each local day so the model can tell yesterday's
-    // food from today's (the conversation crosses midnight silently).
-    const fromDb = annotateNewDayMarkers(
-      historyRows,
-      inferTodayBounds(body.clientNow).offsetMinutes,
-    )
+    // Day-separation: annotateNewDayMarkers stamps EVERY user message with its
+    // local date + wall clock so the model can tell yesterday's food from
+    // today's (the conversation crosses midnight — and multi-day gaps —
+    // silently). `dayMeta` carries the per-message local day forward so the
+    // stale-history cutoff below can date-scope the retained window.
+    const { offsetMinutes: clientOffsetMinutes } = inferTodayBounds(body.clientNow)
+    const dayMeta = new Map<ORMessage, MessageDayMeta>()
+    const fromDb = annotateNewDayMarkers(historyRows, clientOffsetMinutes, dayMeta)
 
     const baseHistory = [...fromDb]
     let strippedTrailingUsers = 0
@@ -1970,7 +2135,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       baseHistory.pop()
       strippedTrailingUsers++
     }
-    const fullMessages: ORMessage[] = [...baseHistory, body.message]
+    // The current turn is re-appended RAW (the annotated, just-persisted copy
+    // was popped above), so stamp a fresh copy here — otherwise the one
+    // message the model is actually answering is the only undated one in the
+    // transcript, and it reads as belonging to whatever day the marker above
+    // it named. body.message itself stays marker-free for the persist path
+    // and the client echo.
+    const parsedClientNow = parseClientNow(body.clientNow)
+    const currentTurnMessage = parsedClientNow
+      ? markCurrentTurn(
+          body.message,
+          baseHistory,
+          dayMeta,
+          parsedClientNow.localDate,
+          parsedClientNow.localTime,
+        )
+      : body.message
+    const fullMessages: ORMessage[] = [...baseHistory, currentTurnMessage]
 
     // #109 Phase 1.1 — SKIP context fetches entirely for casual
     // messages. The previous #105 only gated the prompt strings
@@ -2018,12 +2199,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ])
     }
     const { nowText } = inferTodayBounds(body.clientNow)
+    // Stale-history cutoff. Verbatim context is capped by AGE as well as by
+    // turn count: keep today + the previous VERBATIM_HISTORY_DAYS-1 local days
+    // (so "same as yesterday" still resolves from the transcript) and let
+    // anything older live on as dated prose in the compaction summary. Without
+    // this, a thread untouched for a week hands the model six week-old turns in
+    // the immediately-preceding slot and they read as live.
+    const staleFloor = parsedClientNow
+      ? staleHistorySplit(
+          fullMessages,
+          dayMeta,
+          shiftDateString(parsedClientNow.localDate, -(VERBATIM_HISTORY_DAYS - 1)),
+        )
+      : 0
+    if (staleFloor > 0) {
+      console.log(
+        `[chat] stale-history cutoff: dropping ${staleFloor} message(s) older than ${VERBATIM_HISTORY_DAYS} local day(s) from verbatim context`,
+      )
+    }
     // maybeCompact may call OpenRouter (not NocoDB) for the summary
     // — wrap it too so a model hiccup doesn't sink the turn.
     let summary: string | null = null
     let recent: ORMessage[] = fullMessages
     try {
-      const compacted = await maybeCompact(fullMessages)
+      const compacted = await maybeCompact(fullMessages, staleFloor)
       summary = compacted.summary
       recent = compacted.recent
     } catch (err) {
@@ -2037,7 +2236,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // explicit DAY BOUNDARY notice when the previous user message was on an
     // earlier local day. Uses raw NocoDB rows for CreatedAt since the
     // rowToMessage projection drops it.
-    const staleSinceText = buildTemporalContext(historyRows, body.clientNow)
+    const staleSinceText = buildTemporalContext(
+      historyRows,
+      body.clientNow,
+      /* currentTurnPersisted */ body.continuation !== true,
+    )
     // Server-side circuit breaker state (#102). When open, the
     // system prompt warns the AI that NocoDB writes will fail so it
     // doesn't even attempt them — saves 1-2 tool rounds of futile

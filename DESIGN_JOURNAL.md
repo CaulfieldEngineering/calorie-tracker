@@ -49,11 +49,91 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code | 2026-08-01 17:18 EDT | Chat date/day comprehension — week-gap bug ("you already had HUEL today" after 8 days silent) | `api/chat.ts` (day markers, compaction, temporal context, BASE_SYSTEM), `api/_lib/tools.ts` (`formatEntryLine`, `list_entries`), `api/_lib/time.ts` | working tree on `main`, **uncommitted** | Verified (386 tests, `tsc -b`, build, zero NEW api errors) but NOT committed — awaiting Joe's go-ahead to branch/PR. Touches BASE_SYSTEM **and** the `list_entries` tool description → one-time prompt-cache invalidation on BOTH cacheable blocks. `annotateNewDayMarkers` now stamps EVERY user message (not just the day's first) and takes an optional `meta` out-param; `maybeCompact` takes a `staleFloor`. Don't touch history assembly in `api/chat.ts` until this lands. See Log 2026-08-01 19:49. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-08-01 19:49 EDT — Claude Code [Opus] — Day comprehension: stamp every user turn, age-cap verbatim history, local clocks in entry context
+- **What (Joe: "went a week without messaging, said 'for breakfast I had an egg
+  sandwich', and it answered 'but today you already had HUEL for breakfast'" —
+  the HUEL was from his last active day, 8 days earlier).** Four independent
+  defects, all in the "which day is this?" path; the #16 day-marker system was
+  present but every one of its guarantees leaked.
+- **ROOT CAUSES:**
+  1. **The current turn was the ONE message with no date on it.**
+     `annotateNewDayMarkers` stamps history, then the handler pops trailing
+     user rows and re-appends `body.message` **raw** — discarding the stamped
+     copy. Since the documented rule is "no marker ⇒ same day as the marker
+     above", the transcript positively *asserted* today's message happened on
+     2026-07-24, adjacent to the HUEL. Worse than no signal.
+  2. **Compaction could strip every marker.** Markers sat only on each day's
+     FIRST user message; `maybeCompact` keeps the last 6 user turns, so a
+     window starting mid-day was entirely dateless — the exact pre-#16 state.
+  3. **History was capped by turn count, never by age.** Six turns from 8 days
+     ago occupy the same conversational slot as six from an hour ago.
+  4. **`formatEntryLine` printed UTC clocks** (`toISOString().slice(11,16)`)
+     into a block captioned "Today's entries" — an 08:00 EDT breakfast rendered
+     "12:00", a 20:00 dinner "00:00" (the NEXT day's clock). Meal-of-day
+     reasoning, duplicate detection, and especially the CLEANUP rule (flags
+     entries stamped after the current local time as AI-invented) all ran on
+     wrong numbers — every evening entry looked like a phantom.
+- **Fix:**
+  1. `annotateNewDayMarkers` stamps **every** user message —
+     `[New day: Wednesday 2026-07-01, 08:14 local]` for a day opener,
+     `[Wednesday 2026-07-01, 12:40 local]` otherwise. The load-bearing
+     invariant is deleted rather than re-patched: an undated user message
+     can't exist, so it can't be misattributed. ~10 tokens × ≤6 retained turns.
+     Optional `meta` out-param carries each message's local day forward
+     (keyed by object identity, which survives the compaction slice).
+  2. New `markCurrentTurn()` stamps a **copy** of the appended turn
+     (`body.message` stays marker-free for the persist path + client echo).
+  3. New `staleHistorySplit()` + `maybeCompact(messages, staleFloor)` —
+     verbatim context is now age-capped at `VERBATIM_HISTORY_DAYS = 2` (today
+     + yesterday, so "same as yesterday" still resolves). Older turns survive
+     only as DATE-STAMPED prose in the summary. Split is clamped to
+     `length - 1` so a fully-stale thread can never yield an empty
+     conversation.
+  4. `formatEntryLine(e, offsetMinutes)` renders the user's local clock;
+     `list_entries` now returns `local_date` + `local_time` per row and its
+     description says to group by `local_date`, not the raw UTC `DateTime`.
+  5. Prompt: DAY MARKERS section rewritten (multi-day gaps, "the last user
+     message is TODAY", "two consecutive messages can be a week apart");
+     DAY BOUNDARY notice now bans "you already had X today" unless X is in
+     [Today's entries]; duplicate detection explicitly scoped to
+     [Today's entries], never the transcript; summary block relabelled as
+     history; summarizer forbidden from writing "today"/"yesterday".
+  6. `buildTemporalContext(rows, iso, currentTurnPersisted)` — a `continuation`
+     auto-fire (#134) isn't persisted, so the old unconditional skip-one
+     compared against the wrong (one-too-old) message.
+  7. `stripDayMarkers()` keeps markers out of the #88/#97 save guardrail's
+     view of "what the user actually said" and out of the #105 length check.
+  8. Bonus: added the missing `continuation?: boolean` to the request-body
+     type — a pre-existing latent api/ error (that field was already read at
+     two call sites, untyped).
+- **Files/area:** `api/chat.ts`, `api/_lib/tools.ts`, `api/_lib/time.ts`
+  (new `entryLocalTime`, server-only — the client uses `toLocaleTimeString`),
+  tests in `api/chat.test.ts` + `api/_lib/tools.test.ts`.
+- **Status:** **working tree on `main`, NOT committed** — awaiting Joe's
+  go-ahead to branch → PR. `tsc -b` clean, `npm run build` clean,
+  **386 tests green** (366 + 20 new). Standalone api tsc: **36 errors vs 37 on
+  main** — zero new, one pre-existing fixed (the `continuation` field). Lint:
+  2 errors, both pre-existing in `src/pages/Chat.tsx` (untouched).
+- **Coordination — for Dispatch:** BASE_SYSTEM **and** the `list_entries` tool
+  description both changed → one-time prompt-cache invalidation on BOTH
+  cacheable blocks (system prefix + tools array), not just the system one.
+  `annotateNewDayMarkers` gained a 3rd param and now stamps every user row —
+  if you touch history assembly, keep markers user-row-only, prefix-style, and
+  deterministic (fixed English weekday table, no `toLocaleDateString`).
+  `maybeCompact` gained a 2nd param. `formatEntryLine` gained an
+  `offsetMinutes` param defaulting to 0 (UTC) — **always pass the real
+  offset**; the default exists only so an un-migrated caller compiles.
+  `list_entries` results now carry extra `local_date`/`local_time` fields
+  (additive; existing consumers ignore them).
+  Node.js LTS was installed on Joe's machine (winget) to run the toolchain —
+  `node_modules/` is now populated.
 
 ### 2026-07-17 14:59 EDT — Claude Dispatch [Opus] — HOTFIX: meals logging as "0 kcal / snack" — escaped-quote tool-call JSON
 - **What (Joe: "AI is not parsing json… meals pushed to snacks and registering
