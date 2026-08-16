@@ -28,6 +28,20 @@ export interface NutritionSample {
   protein?: number
   carbs?: number
   fat?: number
+  /**
+   * Content fingerprint of the entry (see nutrition-sync `entryContentHash`).
+   * Stored in HealthKit metadata so a later reconcile can tell "already
+   * written and unchanged" from "edited since we wrote it" without re-reading
+   * every macro value back out.
+   */
+  hash?: string
+}
+
+/** Outcome of one `reconcileNutrition` call, in entries (not HK objects). */
+export interface ReconcileResult {
+  written: number
+  deleted: number
+  unchanged: number
 }
 
 export interface WeightSample {
@@ -86,14 +100,23 @@ export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnerg
  *
  *   v1 — weight + activeEnergy + basalEnergy read; nutrition write (original)
  *   v2 — added workoutType read (Diary Activity itemization)
+ *   v3 — added READ on the four dietary types. The sync engine has to see the
+ *        nutrition samples it previously wrote in order to reconcile a day
+ *        (skip unchanged meals, remove deleted ones); write permission alone
+ *        does not let a query return them.
  */
-export const SCOPE_VERSION = 2
+export const SCOPE_VERSION = 3
 
 interface HealthNative {
   isAvailable(): Promise<{ available: boolean }>
   requestAuthorization(opts: { read: string[]; write: string[] }): Promise<{ granted: boolean }>
   getAuthStatus(opts: { write: string[] }): Promise<{ write: Record<string, HealthAuthStatus> }>
   writeNutrition(opts: { samples: NutritionSample[] }): Promise<{ written: number }>
+  reconcileNutrition(opts: {
+    start: string
+    end: string
+    samples: NutritionSample[]
+  }): Promise<ReconcileResult>
   readWeight(opts: { start?: string; end?: string }): Promise<{ samples: WeightSample[] }>
   readEnergy(opts: { start?: string; end?: string }): Promise<EnergyResult>
   readWorkouts(opts: { start?: string; end?: string }): Promise<{ workouts: WorkoutSample[] }>
@@ -106,6 +129,7 @@ const webStub: HealthNative = {
   async requestAuthorization() { return { granted: false } },
   async getAuthStatus() { return { write: {} } },
   async writeNutrition() { return { written: 0 } },
+  async reconcileNutrition() { return { written: 0, deleted: 0, unchanged: 0 } },
   async readWeight() { return { samples: [] } },
   async readEnergy() { return { active: [], basal: [] } },
   async readWorkouts() { return { workouts: [] } },
@@ -124,6 +148,26 @@ function defaultWriteStatus(): Record<WriteMetric, HealthAuthStatus> {
   >
 }
 
+/**
+ * True when a rejection means "this native shell predates the method", rather
+ * than "the operation failed".
+ *
+ * This matters because the two runtimes update independently: the web bundle
+ * ships instantly via Vercel, while the native shell only changes when Joe
+ * reinstalls the IPA. So a brand-new JS bundle routinely runs against an older
+ * shell, and Capacitor answers a call to a method that shell doesn't have by
+ * rejecting with "not implemented". Callers use this to degrade deliberately
+ * instead of reporting a spurious sync failure.
+ */
+export function isUnimplementedError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e ?? '')
+  // Two distinct phrasings matter here: the web/unimplemented path says "not
+  // implemented", while the iOS bridge rejects a call to a method the
+  // installed build doesn't list with "<plugin> does not have a method ...".
+  // Missing the second one would report a stale shell as a genuine failure.
+  return /not implemented|unimplemented|does not have a method|method not found/i.test(msg)
+}
+
 export const health = {
   /** True only inside the iOS shell on a device where HealthKit exists. */
   async isAvailable(): Promise<boolean> {
@@ -135,10 +179,19 @@ export const health = {
     }
   },
 
-  /** Request the fixed read + write metric sets. Shows the system sheet. */
+  /**
+   * Request the fixed read + write metric sets. Shows the system sheet.
+   *
+   * The write metrics are requested for reading too: reconciling a day means
+   * asking HealthKit what nutrition is already there before deciding what to
+   * add or remove, and a type the app can only write is not visible to a query.
+   */
   async requestAuthorization(): Promise<{ granted: boolean }> {
     if (!isNative()) return { granted: false }
-    return Native.requestAuthorization({ read: READ_METRICS, write: WRITE_METRICS })
+    return Native.requestAuthorization({
+      read: [...READ_METRICS, ...WRITE_METRICS],
+      write: WRITE_METRICS,
+    })
   },
 
   /** Per-metric write-permission status (iOS only exposes write status). */
@@ -156,6 +209,29 @@ export const health = {
   async writeNutrition(samples: NutritionSample[]): Promise<{ written: number }> {
     if (!isNative() || samples.length === 0) return { written: 0 }
     return Native.writeNutrition({ samples })
+  },
+
+  /**
+   * Make `[start, end]` in Apple Health exactly match `samples` — writing new
+   * meals, rewriting edited ones, and removing meals deleted in the app. This
+   * is the one call the sync engine uses; unlike writeNutrition it is
+   * idempotent, so running it twice changes nothing the second time.
+   *
+   * Errors propagate (including the "not implemented" rejection from a native
+   * shell older than this method — see `isUnimplementedError`), because the
+   * sync engine needs to distinguish a stale shell from a real failure.
+   */
+  async reconcileNutrition(
+    start: Date,
+    end: Date,
+    samples: NutritionSample[],
+  ): Promise<ReconcileResult> {
+    if (!isNative()) return { written: 0, deleted: 0, unchanged: 0 }
+    return Native.reconcileNutrition({
+      start: start.toISOString(),
+      end: end.toISOString(),
+      samples,
+    })
   },
 
   /** Read body-mass samples since `since` (inclusive) up to `until` (now). */

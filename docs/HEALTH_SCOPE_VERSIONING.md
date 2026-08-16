@@ -45,11 +45,18 @@ first post-deploy mount always trails and heals.
 
 1. Add the metric to `READ_METRICS` or `WRITE_METRICS` in
    `src/lib/health/index.ts` (and map it in `HealthPlugin.swift` /
-   `requestAuthorization` if it's a new type there).
+   `requestAuthorization` if it's a new type there). If the app needs to
+   **query** the type — not just write it — make sure it is in the *read*
+   array too: write permission alone does not make samples visible to a
+   query, which is why v3 added read on the four dietary types.
 2. **Bump `SCOPE_VERSION`** by one, and add a `// vN — <what changed>` line to
    its doc comment.
 3. That's it. On their next cold start, every connected user is re-prompted
    once for the new scope; nobody re-approves what they already granted.
+
+Version history lives in the `SCOPE_VERSION` doc comment: v1 weight + energy
+read and nutrition write, v2 added workout read, v3 added dietary **read** so
+the nutrition sync can reconcile what it previously wrote.
 
 > This is a **web-layer** change — it ships through the normal Vercel deploy.
 > The native `requestAuthorization` bridge already exists, so **no new native

@@ -6,7 +6,6 @@ import {
   SCOPE_VERSION,
   type HealthAuthStatus,
   type HealthDiagnostics,
-  type NutritionSample,
   type WriteMetric,
 } from '../lib/health'
 import {
@@ -19,9 +18,24 @@ import {
   setAckedScopeVersion,
   runScopeMigration,
 } from '../lib/health/connection'
-import { listEntries } from '../lib/api'
+import {
+  BACKFILL_WINDOW_DAYS,
+  backfillHistory,
+  getLastSyncSummary,
+  HEALTH_SYNC_EVENT,
+  isShellTooOld,
+  MANUAL_WINDOW_DAYS,
+  resetSyncEngineState,
+  syncNow as runSyncNow,
+  type SyncSummary,
+} from '../lib/health/sync-engine'
+import {
+  getDirtyDays,
+  isAutoSyncEnabled,
+  resetDayLedger,
+  setAutoSyncEnabled,
+} from '../lib/health/nutrition-sync'
 import { reportError } from '../lib/errorReporter'
-import { localDate, parseEntryDateTime } from '../lib/time'
 
 /**
  * Apple Health — plumbing + diagnostics (Phase 3 / connect-bug triage).
@@ -42,6 +56,9 @@ export function HealthPanel() {
   const [connecting, setConnecting] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState<string | null>(null)
+  const [autoSync, setAutoSync] = useState(() => isAutoSyncEnabled())
+  const [summary, setSummary] = useState<SyncSummary | null>(() => getLastSyncSummary())
+  const [pendingDays, setPendingDays] = useState<number>(() => getDirtyDays().length)
   const [error, setError] = useState<string | null>(null)
   const [diag, setDiag] = useState<HealthDiagnostics | null>(null)
   const [buildInfo, setBuildInfo] = useState<string | null>(null)
@@ -117,35 +134,61 @@ export function HealthPanel() {
     }
   }
 
-  const syncNow = useCallback(async () => {
-    setSyncing(true)
-    setError(null)
-    setSyncResult(null)
-    try {
-      const entries = await listEntries({ from: localDate(), to: localDate() })
-      const samples: NutritionSample[] = entries
-        .filter((e) => (e.Calories ?? 0) > 0 || (e.Protein_g ?? 0) > 0)
-        .map((e) => ({
-          id: String(e.Id ?? ''),
-          date: parseEntryDateTime(e.DateTime).toISOString(),
-          calories: e.Calories ?? undefined,
-          protein: e.Protein_g ?? undefined,
-          carbs: e.Carbs_g ?? undefined,
-          fat: e.Fat_g ?? undefined,
-        }))
-      const { written } = await health.writeNutrition(samples)
-      const now = Date.now()
-      setHealthLastSync(now)
-      setLastSync(now)
-      setSyncResult(
-        written > 0 ? `Pushed ${written} meal${written === 1 ? '' : 's'} to Apple Health.` : 'Up to date.',
-      )
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setSyncing(false)
+  // Live status: the engine also runs on its own (entry changes, app resume),
+  // so the panel listens rather than owning the result.
+  useEffect(() => {
+    function onSync(e: Event) {
+      const s = (e as CustomEvent).detail as SyncSummary
+      setSummary(s)
+      setPendingDays(getDirtyDays().length)
+      if (s?.ok && !s.skipped) {
+        setHealthLastSync(s.at)
+        setLastSync(s.at)
+      }
     }
+    window.addEventListener(HEALTH_SYNC_EVENT, onSync)
+    return () => window.removeEventListener(HEALTH_SYNC_EVENT, onSync)
   }, [])
+
+  const runSync = useCallback(
+    async (mode: 'window' | 'backfill') => {
+      setSyncing(true)
+      setError(null)
+      setSyncResult(null)
+      try {
+        const s = mode === 'backfill' ? await backfillHistory() : await runSyncNow()
+        setSummary(s)
+        setPendingDays(getDirtyDays().length)
+        if (s.skipped === 'shell-too-old') {
+          setError('This app build is too old to sync meals. Reinstall the iOS app to enable it.')
+        } else if (s.skipped === 'write-denied') {
+          setError(
+            'Apple Health is blocking writes. Open Health → Sharing → Apps → Calorie Tracker and allow nutrition.',
+          )
+        } else if (!s.ok) {
+          setError(s.error ?? 'Sync failed.')
+        } else {
+          const now = Date.now()
+          setHealthLastSync(now)
+          setLastSync(now)
+          setSyncResult(describeSync(s, mode))
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setSyncing(false)
+      }
+    },
+    [],
+  )
+
+  function toggleAutoSync() {
+    const next = !autoSync
+    setAutoSync(next)
+    setAutoSyncEnabled(next)
+    // Turning it back on shouldn't wait for the next meal — catch up now.
+    if (next) void runSync('window')
+  }
 
   // Self-serve safety hatch: force a re-request regardless of the stored scope
   // version, for when the auto-heal didn't run (or a scope grant was missed).
@@ -173,6 +216,13 @@ export function HealthPanel() {
     setHealthConnected(false)
     setConnected(false)
     setSyncResult(null)
+    setSummary(null)
+    // Forget what we believe HealthKit holds. It's only ever a cache of native
+    // state, and the user may delete the app's data in the Health app while
+    // disconnected — so a later reconnect must re-check every day rather than
+    // trust a stale ledger and skip them all as "unchanged".
+    resetDayLedger()
+    resetSyncEngineState()
   }
 
   // ── Web / PWA — HealthKit doesn't exist in the browser. ──────────────────
@@ -268,14 +318,63 @@ export function HealthPanel() {
         </div>
       ) : (
         <div className="mt-3 space-y-3">
+          {/* The shell ships separately from the web app, so a current web
+              build can be talking to an iOS build that has no reconcile
+              method. Say so plainly rather than silently not syncing. */}
+          {isShellTooOld() && (
+            <div className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+              Meal sync needs a newer iOS app build than the one installed.
+              Reading (weight, calories burned) still works.
+              <a
+                href="/ios/"
+                className="mt-2 inline-block rounded-md bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-950 hover:bg-white"
+              >
+                Reinstall the iOS app
+              </a>
+            </div>
+          )}
+
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs text-slate-300">Sync meals automatically</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                {autoSync
+                  ? 'Meals are written to Apple Health as you log, edit, or delete them.'
+                  : 'Paused — meals only reach Apple Health when you tap Sync.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoSync}
+              aria-label="Sync meals automatically"
+              onClick={toggleAutoSync}
+              className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${
+                autoSync ? 'bg-emerald-600' : 'bg-slate-700'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+                  autoSync ? 'left-[1.125rem]' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
           <div className="flex items-center justify-between gap-3">
             <span className="text-[11px] text-slate-500">
               {lastSync ? `Last sync: ${formatWhen(lastSync)}` : 'Not synced yet'}
+              {pendingDays > 0 && (
+                <span className="text-amber-400">
+                  {' '}
+                  · {pendingDays} day{pendingDays === 1 ? '' : 's'} queued
+                </span>
+              )}
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void syncNow()}
+                onClick={() => void runSync('window')}
                 disabled={syncing}
                 className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 hover:border-slate-700 hover:text-slate-100 disabled:opacity-50"
               >
@@ -294,6 +393,13 @@ export function HealthPanel() {
 
           {syncResult && <p className="text-xs text-emerald-400">{syncResult}</p>}
 
+          {summary && !summary.skipped && summary.failedDays.length > 0 && (
+            <p className="text-xs text-amber-400">
+              {summary.failedDays.length} day{summary.failedDays.length === 1 ? '' : 's'} couldn&apos;t
+              sync — they stay queued and will retry.
+            </p>
+          )}
+
           {writeStatus && (
             <details className="text-[11px] text-slate-500">
               <summary className="cursor-pointer select-none text-slate-400 hover:text-slate-200">
@@ -310,7 +416,7 @@ export function HealthPanel() {
             </details>
           )}
 
-          <div className="border-t border-slate-800/40 pt-3">
+          <div className="space-y-2 border-t border-slate-800/40 pt-3">
             <button
               type="button"
               onClick={() => void refreshPermissions()}
@@ -326,6 +432,21 @@ export function HealthPanel() {
                 strokeWidth={1.75}
                 className={refreshingPerms ? 'animate-spin' : ''}
               />
+            </button>
+            {/* Routine syncing only looks at recent days. This is the repair
+                tool: re-check a year against Apple Health, which also clears
+                out duplicates left by the old append-only sync. */}
+            <button
+              type="button"
+              onClick={() => void runSync('backfill')}
+              disabled={syncing}
+              className="flex w-full items-center justify-between text-left text-[11px] text-slate-500 transition-colors hover:text-slate-300 disabled:opacity-50"
+            >
+              <span>
+                Meals missing or duplicated in Apple Health?{' '}
+                <span className="text-slate-400">Rebuild the last year</span>
+              </span>
+              <RefreshCw size={12} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
             </button>
           </div>
         </div>
@@ -348,6 +469,22 @@ function DiagRow({ k, v, tone }: { k: string; v: string; tone?: 'ok' | 'bad' }) 
       <dd className={`text-right ${color}`}>{v}</dd>
     </div>
   )
+}
+
+/**
+ * Human summary of a sync run. Reports what changed rather than what was
+ * considered — "checked 30 days" is noise; "added 2 meals, removed 1" is the
+ * thing the user can verify in the Health app.
+ */
+function describeSync(s: SyncSummary, mode: 'window' | 'backfill'): string {
+  const scope = mode === 'backfill' ? BACKFILL_WINDOW_DAYS : MANUAL_WINDOW_DAYS
+  const parts: string[] = []
+  if (s.written > 0) parts.push(`added ${s.written} meal${s.written === 1 ? '' : 's'}`)
+  if (s.deleted > 0) parts.push(`removed ${s.deleted}`)
+  if (parts.length === 0) {
+    return `Apple Health already matches your diary (last ${scope} days).`
+  }
+  return `Apple Health updated — ${parts.join(', ')}.`
 }
 
 function statusTone(status: HealthAuthStatus): string {

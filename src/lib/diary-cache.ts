@@ -1,4 +1,5 @@
 import type { FoodEntry, ToolResult } from './types'
+import { entryLocalDate, localOffsetMinutes } from './time'
 
 /**
  * Shared localStorage cache for FoodEntry rows (devnote #101 → #106).
@@ -43,8 +44,38 @@ export function readEntryCache(): CachedEntries | null {
  * widget bridge, #144) can recompute today's totals. All entry data —
  * Diary fetches, chat tool-result seeds, manual deletions — funnels
  * through writeEntryCache, making this the one reliable change signal.
+ *
+ * `detail.days` lists the local dates whose entries actually *changed*
+ * (Apple Health sync listens for these to know which days to reconcile).
+ * It is absent on a plain refresh — a Diary fetch rewrites the cache
+ * without anything having changed, and treating that as a mutation would
+ * make every page view push to HealthKit.
  */
 export const ENTRIES_CHANGED_EVENT = 'ct:entries-changed'
+
+/** Announce changed days without touching the cache. */
+function notifyEntriesChanged(days: string[]): void {
+  if (days.length === 0) return
+  try {
+    window.dispatchEvent(
+      new CustomEvent(ENTRIES_CHANGED_EVENT, { detail: { days: Array.from(new Set(days)) } }),
+    )
+  } catch {
+    // SSR/test environments without window — best-effort.
+  }
+}
+
+/** Local days covered by a set of rows — the unit downstream syncs on. */
+function daysOf(rows: FoodEntry[]): string[] {
+  const offset = localOffsetMinutes()
+  const days = new Set<string>()
+  for (const r of rows) {
+    if (typeof r?.DateTime !== 'string') continue
+    const day = entryLocalDate(r.DateTime, offset)
+    if (day) days.add(day)
+  }
+  return Array.from(days)
+}
 
 /**
  * Strip the expiring signedUrl/url off each cached photo, keeping `path`
@@ -80,7 +111,12 @@ function stripPhotoUrls(rows: FoodEntry[]): FoodEntry[] {
   })
 }
 
-export function writeEntryCache(rows: FoodEntry[], from: string, to: string): void {
+export function writeEntryCache(
+  rows: FoodEntry[],
+  from: string,
+  to: string,
+  changedDays?: string[],
+): void {
   try {
     const payload: CachedEntries = {
       rows: stripPhotoUrls(rows),
@@ -93,7 +129,8 @@ export function writeEntryCache(rows: FoodEntry[], from: string, to: string): vo
     // ignore — quota / private mode; cache is best-effort
   }
   try {
-    window.dispatchEvent(new CustomEvent(ENTRIES_CHANGED_EVENT))
+    const detail = changedDays?.length ? { days: Array.from(new Set(changedDays)) } : undefined
+    window.dispatchEvent(new CustomEvent(ENTRIES_CHANGED_EVENT, { detail }))
   } catch {
     // SSR/test environments without window — best-effort.
   }
@@ -115,14 +152,21 @@ export function writeEntryCache(rows: FoodEntry[], from: string, to: string): vo
  */
 export function mergeIntoCache(
   options:
-    | { kind: 'upsert'; rows: FoodEntry[] }
-    | { kind: 'remove'; ids: number[] }
+    | { kind: 'upsert'; rows: FoodEntry[]; alsoChanged?: FoodEntry[]; quiet?: boolean }
+    | { kind: 'remove'; ids: number[]; alsoChanged?: FoodEntry[] }
     | { kind: 'replace'; rows: FoodEntry[]; from: string; to: string },
 ): void {
   if (options.kind === 'replace') {
     writeEntryCache(options.rows, options.from, options.to)
     return
   }
+  // Rows the caller knows were touched but which the cache may not hold —
+  // e.g. the pre-delete snapshot of an entry on a day that was never cached.
+  // Without these, deleting an uncached entry would report no changed days.
+  const extraDays = daysOf(options.alsoChanged ?? [])
+  // `quiet` marks a cache refresh that reflects no actual change (list_entries
+  // returning rows we already had). Downstream syncs must not treat it as one.
+  const quiet = options.kind === 'upsert' && options.quiet === true
   const cur = readEntryCache()
   if (!cur) {
     // No existing cache — only "upsert" makes sense; "remove" on
@@ -134,21 +178,41 @@ export function mergeIntoCache(
         .sort()
       const from = dates[0] ?? ''
       const to = dates[dates.length - 1] ?? from
-      writeEntryCache(options.rows, from, to)
+      writeEntryCache(
+        options.rows,
+        from,
+        to,
+        quiet ? extraDays : [...daysOf(options.rows), ...extraDays],
+      )
+      return
     }
+    // Nothing cached to mutate — but a caller deleting an entry before the
+    // cache was ever populated still told us which day changed, and the Apple
+    // Health sync has to hear about it or the meal stays in HealthKit forever.
+    notifyEntriesChanged(extraDays)
     return
   }
   let next = cur.rows
+  let changedDays: string[] = []
   if (options.kind === 'upsert') {
     const byId = new Map<number, FoodEntry>()
     for (const r of next) if (typeof r.Id === 'number') byId.set(r.Id, r)
+    // An edit that re-times a meal moves it between days, so the day it
+    // *left* changed too — collect the pre-edit rows before overwriting.
+    const previous = options.rows
+      .map((r) => (typeof r.Id === 'number' ? byId.get(r.Id) : undefined))
+      .filter((r): r is FoodEntry => !!r)
     for (const r of options.rows) if (typeof r.Id === 'number') byId.set(r.Id, r)
     next = Array.from(byId.values())
+    changedDays = quiet ? [] : daysOf([...options.rows, ...previous])
   } else if (options.kind === 'remove') {
     const ids = new Set(options.ids)
+    // Read the doomed rows' dates before they leave the cache — afterwards
+    // there is no record of which days lost an entry.
+    changedDays = daysOf(next.filter((r) => typeof r.Id === 'number' && ids.has(r.Id)))
     next = next.filter((r) => typeof r.Id !== 'number' || !ids.has(r.Id))
   }
-  writeEntryCache(next, cur.from, cur.to)
+  writeEntryCache(next, cur.from, cur.to, [...changedDays, ...extraDays])
 }
 
 /**
@@ -162,32 +226,40 @@ export function seedCacheFromToolResult(toolName: string, result: ToolResult): v
   try {
     switch (toolName) {
       case 'save_food_entry':
-      case 'log_saved_meal': {
-        if (result.entry) mergeIntoCache({ kind: 'upsert', rows: [result.entry] })
-        break
-      }
+      case 'log_saved_meal':
       case 'update_food_entry': {
-        if (result.entry) mergeIntoCache({ kind: 'upsert', rows: [result.entry] })
+        // `before` matters for an update that re-times the meal: the day it
+        // moved off changed too, and only the snapshot knows which day that was.
+        if (result.entry) {
+          mergeIntoCache({
+            kind: 'upsert',
+            rows: [result.entry],
+            alsoChanged: result.before ? [result.before] : undefined,
+          })
+        }
         break
       }
       case 'save_food_entries':
       case 'update_food_entries': {
         if (Array.isArray(result.entries) && result.entries.length > 0) {
-          mergeIntoCache({ kind: 'upsert', rows: result.entries })
+          mergeIntoCache({
+            kind: 'upsert',
+            rows: result.entries,
+            alsoChanged: result.before_entries ?? undefined,
+          })
         }
         break
       }
       case 'delete_food_entry': {
         if (result.before && typeof result.before.Id === 'number') {
-          mergeIntoCache({ kind: 'remove', ids: [result.before.Id] })
+          mergeIntoCache({ kind: 'remove', ids: [result.before.Id], alsoChanged: [result.before] })
         }
         break
       }
       case 'delete_food_entries': {
-        const ids = (result.before_many ?? [])
-          .map((r) => r.Id)
-          .filter((id): id is number => typeof id === 'number')
-        if (ids.length > 0) mergeIntoCache({ kind: 'remove', ids })
+        const removed = (result.before_many ?? []).filter((r) => typeof r.Id === 'number')
+        const ids = removed.map((r) => r.Id as number)
+        if (ids.length > 0) mergeIntoCache({ kind: 'remove', ids, alsoChanged: removed })
         break
       }
       case 'list_entries': {
@@ -197,7 +269,9 @@ export function seedCacheFromToolResult(toolName: string, result: ToolResult): v
         // doesn't wipe the today cache.
         const rows = result.entries ?? []
         if (rows.length > 0) {
-          mergeIntoCache({ kind: 'upsert', rows })
+          // A read, not a write — `quiet` keeps it from looking like a change
+          // to the Apple Health sync.
+          mergeIntoCache({ kind: 'upsert', rows, quiet: true })
         }
         break
       }

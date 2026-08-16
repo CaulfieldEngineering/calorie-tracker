@@ -1,8 +1,8 @@
 # Apple Health integration — design
 
-Status: **in progress** (branch `feat/apple-health-integration`). Supersedes the
-HealthKit section of `docs/roadmap-ios-native.md`, which planned a community
-plugin; this doc reflects the decisions actually taken.
+Status: **shipped**; nutrition push overhauled 2026-08-16 (see "Push" below).
+Supersedes the HealthKit section of `docs/roadmap-ios-native.md`, which planned
+a community plugin; this doc reflects the decisions actually taken.
 
 Scope confirmed with Joe (2026-06-24):
 
@@ -73,7 +73,8 @@ plugin, because:
 |---|---|
 | `isAvailable()` | `HKHealthStore.isHealthDataAvailable()` |
 | `requestAuthorization(read[], write[])` | `requestAuthorization(toShare:read:)` for the mapped types |
-| `writeNutrition(samples[])` | Save `HKQuantitySample`s for dietaryEnergyConsumed / dietaryProtein / dietaryCarbohydrates / dietaryFatTotal, grouped via `HKCorrelation` (food), tagged with the CT entry id in metadata for idempotency |
+| `writeNutrition(samples[])` | Blind append: save `HKQuantitySample`s for dietaryEnergyConsumed / dietaryProtein / dietaryCarbohydrates / dietaryFatTotal, grouped via `HKCorrelation` (food). Not used by the sync engine — it cannot express an edit or a delete |
+| `reconcileNutrition(start, end, samples[])` | **The sync primitive.** Makes a date range match `samples` exactly: keeps samples whose `ct_entry_id` + `ct_hash` still match, deletes the rest (edited, deleted, duplicated, legacy), writes what's new. Scoped to `HKSource.default()` so it can only ever touch data this app authored |
 | `readWeight(startISO, endISO)` | Query `bodyMass` samples |
 | `readEnergy(startISO, endISO)` | Query `activeEnergyBurned` + `basalEnergyBurned`, day-bucketed via `HKStatisticsCollectionQuery` |
 | `getAuthStatus()` | Per-type `authorizationStatus(for:)` so the UI can show granted/denied/not-asked for write types (iOS only reliably reports write status) |
@@ -120,10 +121,14 @@ NOT NULL with a transitional DEFAULT of Joe's UUID, FK to `auth.users`, and an
 `owner_only` RLS policy (service_role bypasses RLS; the API adapter keeps
 working unchanged). See `scripts/migrations/2026-06-24-health-integration.sql`.
 
-- **`FoodEntries."SyncedToHealthAt"`** (new column, `timestamptz`, nullable).
-  Null = not yet written to HealthKit. The foreground sync writes unsynced rows
-  and stamps this. Single-user / single-phone, so a global marker is correct;
-  revisit if multi-device.
+- **`FoodEntries."SyncedToHealthAt"`** — created by the migration but **not
+  used**, and deliberately so. A server-side "already synced" flag is the wrong
+  source of truth for what a *particular device's* HealthKit store contains: it
+  desyncs the moment the user deletes data in the Health app, reinstalls, or
+  switches phones, and it cannot represent "written, then edited". The sync
+  engine instead asks HealthKit itself what it holds (`reconcileNutrition`),
+  which is self-healing by construction. The column is left in place as a
+  no-op rather than dropped, since nothing reads it.
 - **`WeightSamples`** — `Id`, `user_id`, `Date` (sample time), `Weight_kg`,
   `Source`, `HKUUID` (HealthKit sample UUID, unique per user for idempotent
   upsert), `CreatedAt`. Drives the weight trend.
@@ -138,17 +143,43 @@ working unchanged). See `scripts/migrations/2026-06-24-health-integration.sql`.
 
 ### Push (nutrition → Apple Health), one-way
 
-- **Trigger:** (a) immediately after a food entry is saved on iOS
-  (hook the existing tool-result path in `src/pages/Chat.tsx`), and (b) on a
-  foreground sweep that writes any `FoodEntries` with `SyncedToHealthAt IS NULL`
-  since the last sync (covers entries logged on the web).
-- **Idempotency:** each HealthKit sample carries the CT entry id in metadata; a
-  re-run skips entries already stamped `SyncedToHealthAt`, and HealthKit's own
-  dedupe on (source, type, time, value) is a second line of defense.
-- **Conflict resolution:** one-way. We never read nutrition back, so edits made
-  inside Apple Health are ignored. If a CT entry is edited, the v1 behavior is
-  to leave the original HealthKit sample (acceptable for v1; a later version can
-  delete-and-rewrite by stored sample id).
+Implemented as **day-at-a-time reconciliation**, not an append. The app tells
+HealthKit "here is everything I believe about this day — match it", which is
+the only formulation that survives edits and deletions. See
+`src/lib/health/nutrition-sync.ts` (pure core) and `sync-engine.ts` (the
+engine).
+
+- **Triggers**
+  - *Entry changed* — `ct:entries-changed` (the diary cache's existing
+    change signal) now carries `detail.days`, the local dates actually
+    affected. Every mutation path funnels through that cache: AI chat tools,
+    saved-meal logging, and Diary deletes. Debounced ~1.5s to coalesce the
+    batch writes the AI often makes.
+  - *App launch and resume* — sweeps the last 7 days, debounced to 5 minutes.
+    This is what catches entries logged **on the web**, which never touch the
+    phone's cache.
+  - *Manual* — "Sync" in Settings covers 30 days; "Rebuild the last year"
+    re-checks 365 days against HealthKit, ignoring the local ledger.
+- **Grain:** one local day, converted to a UTC instant range via
+  `localDayToUtcRange` so late-evening meals land on the right day.
+- **Idempotency:** every written sample carries `ct_entry_id` (which CT row)
+  and `ct_hash` (a fingerprint of the macros + timestamp). A reconcile keeps
+  anything whose id is still wanted *and* whose hash still matches, so
+  re-running changes nothing and unchanged meals keep their HealthKit UUIDs.
+  Because the keep-set admits each id only once, duplicates left behind by the
+  old append-only sync are cleaned up on the first reconcile of that day.
+- **Skip ledger:** `health.nutrition.dayLedger.v1` maps day → hash of the
+  entry set last pushed, so an unchanged day costs one string comparison and no
+  HealthKit traffic. It is a *cache of native state, never the source of
+  truth* — it is dropped on disconnect and bypassed by the rebuild action.
+- **Failure handling:** days that fail stay on a persisted dirty queue
+  (`health.nutrition.dirtyDays.v1`) and are retried on the next change,
+  resume, or manual sync. A failed *diary fetch* aborts without reconciling —
+  reconciling a day against an empty set would delete that day's meals.
+- **Conflict resolution:** one-way. Nutrition is never read back into the app,
+  so meals added directly in Apple Health are left alone; anything the app
+  itself wrote is owned by the app and will be brought back in line with the
+  diary. Edits and deletions now propagate (v1 explicitly did not do this).
 
 ### Pull (weight + energy → app), one-way
 
@@ -202,6 +233,7 @@ certificate, profile, or portal visit. TestFlight is not used for v1.
 - Fiber, sugar, sodium, water, and other nutrients.
 - Reading nutrition back from Apple Health (push stays one-way).
 - Pushing manually-entered CT weight into Apple Health.
-- Re-writing/deleting HealthKit samples when a CT entry is edited or deleted.
+- ~~Re-writing/deleting HealthKit samples when a CT entry is edited or
+  deleted.~~ **Now in scope** — this is what `reconcileNutrition` does.
 - Steps, heart rate, workouts, body-fat, exercise minutes (readable later if
   wanted; not in this sprint).

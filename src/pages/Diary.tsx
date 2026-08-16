@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import type { FoodEntry, MealType, NocoAttachmentMeta } from '../lib/types'
 import { deriveEntryTitle } from '../lib/types'
 import { deleteEntry, listEntries, recordManualDeletionEvent } from '../lib/api'
-import { readEntryCache, writeEntryCache } from '../lib/diary-cache'
+import { mergeIntoCache, readEntryCache, writeEntryCache } from '../lib/diary-cache'
 import { aggregateByLocalDay, type DayRollup } from '../lib/diary-aggregate'
 import { reportError } from '../lib/errorReporter'
 import { loadSettings } from '../lib/settings'
@@ -399,6 +399,12 @@ export function DiaryPage() {
       await deleteEntry(entry.Id)
       queueDeletion(entry)
       setEntries((cur) => cur.filter((e) => e.Id !== entry.Id))
+      // Drop it from the shared cache too. This previously updated only local
+      // React state, so the cache — and everything downstream of it, the
+      // home-screen widget and now the Apple Health sync — kept counting the
+      // deleted meal until the next successful fetch. Passing the row itself
+      // lets the change signal name the day that lost an entry.
+      mergeIntoCache({ kind: 'remove', ids: [entry.Id], alsoChanged: [entry] })
       // If the detail modal is open on this entry, close it.
       setDetailEntry((cur) => (cur && cur.Id === entry.Id ? null : cur))
       // Persist a synthetic chat event so the same EventCard the AI

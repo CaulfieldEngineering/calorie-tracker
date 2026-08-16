@@ -49,11 +49,77 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code [Opus] | 2026-08-16 06:37 UTC | Apple Health **nutrition push** overhaul — day reconciliation + auto-sync | `src/lib/health/nutrition-sync.ts` (new), `sync-engine.ts` (new), `health/index.ts`, `HealthPlugin.swift`, `diary-cache.ts`, `HealthPanel`, `Diary` | `claude/apple-health-sync-overhaul` | Touches the health surfaces Dispatch's row claims — that row is ~7 weeks stale and Joe asked for this directly. I did **not** touch the read/energy side (`useEnergyData`, `energy-balance`, `EnergyBalanceCard`, workouts) — push only. **`SCOPE_VERSION` is now 3** (dietary read added). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-08-16 06:37 UTC — Claude Code [Opus] — Apple Health nutrition push: append-only → day reconciliation
+- **What (Joe: "has it been pushing all data into Apple Health appropriately"):**
+  No, it had not. Audit found the push side was a manual button and little
+  else. Replaced it with an automatic, self-healing day-reconciliation sync.
+- **The four real bugs:**
+  1. **Nothing pushed automatically.** `writeNutrition` had exactly one caller
+     — the Settings Sync button. The design doc's "push on entry save" trigger
+     was never built, so meals only reached Health if Joe tapped Sync.
+  2. **Only today's entries were ever eligible** (`from: localDate(), to:
+     localDate()`), with no backfill — anything logged on a previous day, or on
+     the web, was missed permanently.
+  3. **Every sync duplicated.** `FoodEntries."SyncedToHealthAt"` exists in the
+     migration but **no code ever read or wrote it**, and the native side had
+     no dedupe (`ct_entry_id` was inert metadata; there was no
+     `HKMetadataKeySyncIdentifier`). Each tap re-pushed the whole day. The doc's
+     claim that "HealthKit's own dedupe on (source, type, time, value)" was a
+     second line of defense is **false** — HealthKit stores identical samples
+     happily. Edits and deletes never propagated at all.
+  4. **Carb-only / fat-only entries silently dropped** — the filter tested
+     `Calories > 0 || Protein_g > 0` only.
+- **Design:** the sync primitive is now `reconcileNutrition(start, end,
+  samples)` in `HealthPlugin.swift` — "make this range match this set". Samples
+  carry `ct_entry_id` + `ct_hash` (macro/time fingerprint); a reconcile keeps
+  matching ones, deletes the rest, writes what's new, all scoped to
+  `HKSource.default()` so it can never touch another app's data. This is
+  idempotent, propagates edits/deletes, and **cleans up the existing duplicates**
+  on first run over a day.
+- **Triggers:** `ct:entries-changed` now carries `detail.days` (the days that
+  actually changed, incl. **both** sides of a re-timed meal), so every mutation
+  path — AI chat tools, saved meals, Diary delete — drives a sync. Plus a
+  7-day sweep on launch/resume (catches web-logged entries) and manual
+  30-day / 365-day actions in Settings.
+- **Deliberate decision — no DB round trip:** I did **not** wire up
+  `SyncedToHealthAt`. A server flag can't describe what a given device's
+  HealthKit holds (breaks on reinstall, on Health-app deletions, on "written
+  then edited"). Asking HealthKit directly is self-healing. The column stays as
+  an unused no-op. **If you were planning to use it, don't — see the doc.**
+- **Two fixes outside the health module, both load-bearing:**
+  - `Diary.handleDelete` only updated React state, never the shared cache — so
+    the widget (#144) *and* any cache consumer kept counting deleted meals until
+    the next fetch. Now calls `mergeIntoCache`.
+  - `mergeIntoCache` grew `alsoChanged` (authoritative before-snapshots) and
+    `quiet` (list_entries is a read, not a change).
+- **Files/area:** `src/lib/health/nutrition-sync.ts` + `sync-engine.ts` (new),
+  `health/index.ts`, `ios/App/App/HealthPlugin.swift`, `Info.plist`,
+  `src/lib/diary-cache.ts`, `HealthPanel.tsx`, `NativeBridges.tsx`,
+  `Diary.tsx`, `docs/APPLE_HEALTH_INTEGRATION.md`,
+  `docs/HEALTH_SCOPE_VERSIONING.md`.
+- **Status:** on branch `claude/apple-health-sync-overhaul`. 413 tests green
+  (42 new), `tsc -b` + vite build clean, lint unchanged (2 pre-existing errors
+  in `Chat.tsx` / `EntryDetailModal.tsx`, untouched). **Swift is unverified —
+  no macOS toolchain here; it needs the CI iOS build.**
+- **Coordination:**
+  - **`SCOPE_VERSION` 2 → 3.** Reconciling requires *reading back* our own
+    dietary samples, and write permission alone doesn't make them queryable.
+    Existing users get one re-prompt on next cold start. `NSHealthShareUsage
+    Description` updated to match.
+  - **Needs a native rebuild + OTA reinstall to work at all** — the reconcile
+    method is new Swift. Until Joe reinstalls, the engine detects the old shell
+    (`isUnimplementedError`) and **refuses to write**, showing "Reinstall the
+    iOS app" instead. That's deliberate: falling back to the old append path
+    would keep duplicating his health record.
+  - I stayed out of the read/energy side entirely — `useEnergyData`,
+    `energy-balance.ts`, `EnergyBalanceCard`, workouts are untouched.
 
 ### 2026-07-17 14:59 EDT — Claude Dispatch [Opus] — HOTFIX: meals logging as "0 kcal / snack" — escaped-quote tool-call JSON
 - **What (Joe: "AI is not parsing json… meals pushed to snacks and registering

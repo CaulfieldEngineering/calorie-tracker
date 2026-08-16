@@ -28,6 +28,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "requestAuthorization", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getAuthStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeNutrition", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reconcileNutrition", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readWeight", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readEnergy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readWorkouts", returnType: CAPPluginReturnPromise),
@@ -187,9 +188,65 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - Write nutrition
 
-    /// samples: [{ id, date, calories?, protein?, carbs?, fat? }]
-    /// Each sample becomes a food correlation grouping the present macros,
-    /// tagged with the CT entry id in metadata for traceability.
+    /// Metadata key carrying the Calorie Tracker entry id. This is the join key
+    /// between a CT `FoodEntries` row and the HealthKit objects we wrote for it.
+    private static let kEntryId = "ct_entry_id"
+    /// Metadata key carrying a content fingerprint of the entry (see
+    /// src/lib/health/nutrition-sync.ts `entryContentHash`). Same id + same hash
+    /// means the sample already in HealthKit is up to date and can be left
+    /// alone; a differing (or absent) hash means it is stale and gets rewritten.
+    private static let kHash = "ct_hash"
+
+    /// The four dietary types we write. Used both for saving and for the
+    /// orphan sweep during reconcile.
+    private func nutritionQuantityTypes() -> [HKQuantityType] {
+        let ids: [HKQuantityTypeIdentifier] = [
+            .dietaryEnergyConsumed, .dietaryProtein, .dietaryCarbohydrates, .dietaryFatTotal,
+        ]
+        return ids.compactMap { HKQuantityType.quantityType(forIdentifier: $0) }
+    }
+
+    /// Turn one JS sample dict into the HealthKit objects representing it:
+    /// a food correlation grouping the present macros (preferred — that is what
+    /// makes it show up as a single "food" in the Health app), or the loose
+    /// quantity samples if the correlation type is somehow unavailable.
+    /// Every object carries the entry id + content hash in metadata.
+    /// Returns [] when the entry has no positive macro worth writing.
+    private func makeObjects(_ s: [String: Any]) -> [HKObject] {
+        let id = s["id"] as? String ?? ""
+        let date = parseDate(s["date"] as? String) ?? Date()
+        var metadata = [String: Any]()
+        if !id.isEmpty { metadata[Self.kEntryId] = id }
+        if let h = s["hash"] as? String, !h.isEmpty { metadata[Self.kHash] = h }
+
+        var grouped = Set<HKSample>()
+        let macroMap: [(String, HKUnit, HKQuantityTypeIdentifier)] = [
+            ("calories", .kilocalorie(), .dietaryEnergyConsumed),
+            ("protein",  .gram(),        .dietaryProtein),
+            ("carbs",    .gram(),        .dietaryCarbohydrates),
+            ("fat",      .gram(),        .dietaryFatTotal),
+        ]
+        for (field, unit, typeId) in macroMap {
+            guard let raw = s[field] as? NSNumber,
+                  let type = HKQuantityType.quantityType(forIdentifier: typeId) else { continue }
+            let value = raw.doubleValue
+            if value <= 0 { continue }
+            let qty = HKQuantity(unit: unit, doubleValue: value)
+            grouped.insert(HKQuantitySample(type: type, quantity: qty, start: date, end: date, metadata: metadata))
+        }
+        if grouped.isEmpty { return [] }
+        if let foodType = HKObjectType.correlationType(forIdentifier: .food) {
+            return [HKCorrelation(type: foodType, start: date, end: date, objects: grouped, metadata: metadata)]
+        }
+        return Array(grouped)
+    }
+
+    /// samples: [{ id, date, calories?, protein?, carbs?, fat?, hash? }]
+    ///
+    /// Blind append — kept for callers that genuinely want "add these, don't
+    /// look at what's there". The sync engine uses `reconcileNutrition`
+    /// instead, which is idempotent; this one will happily write a duplicate
+    /// if called twice with the same samples.
     @objc func writeNutrition(_ call: CAPPluginCall) {
         guard HKHealthStore.isHealthDataAvailable() else {
             call.reject("HealthKit is not available on this device")
@@ -200,48 +257,197 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        var toSave = [HKSample]()
+        var toSave = [HKObject]()
+        var writtenEntries = 0
         for s in samples {
-            let id = s["id"] as? String ?? ""
-            let dateStr = s["date"] as? String
-            let date = parseDate(dateStr) ?? Date()
-            let metadata: [String: Any] = id.isEmpty ? [:] : ["ct_entry_id": id]
-
-            var grouped = Set<HKSample>()
-            let macroMap: [(String, HKUnit, HKQuantityTypeIdentifier)] = [
-                ("calories", .kilocalorie(), .dietaryEnergyConsumed),
-                ("protein",  .gram(),        .dietaryProtein),
-                ("carbs",    .gram(),        .dietaryCarbohydrates),
-                ("fat",      .gram(),        .dietaryFatTotal),
-            ]
-            for (field, unit, typeId) in macroMap {
-                guard let raw = s[field] as? NSNumber,
-                      let type = HKQuantityType.quantityType(forIdentifier: typeId) else { continue }
-                let value = raw.doubleValue
-                if value <= 0 { continue }
-                let qty = HKQuantity(unit: unit, doubleValue: value)
-                let sample = HKQuantitySample(type: type, quantity: qty, start: date, end: date, metadata: metadata)
-                grouped.insert(sample)
-            }
-            if grouped.isEmpty { continue }
-            if let foodType = HKObjectType.correlationType(forIdentifier: .food) {
-                let correlation = HKCorrelation(type: foodType, start: date, end: date, objects: grouped, metadata: metadata)
-                toSave.append(correlation)
-            } else {
-                toSave.append(contentsOf: grouped)
-            }
+            let objs = makeObjects(s)
+            if objs.isEmpty { continue }
+            toSave.append(contentsOf: objs)
+            writtenEntries += 1
         }
 
         if toSave.isEmpty {
             call.resolve(["written": 0])
             return
         }
+        // Report the number of entries actually persisted, not the number
+        // offered — samples with no positive macro are skipped above.
         store.save(toSave) { success, error in
             if let error = error {
                 call.reject("Write failed: \(error.localizedDescription)")
                 return
             }
-            call.resolve(["written": success ? samples.count : 0])
+            call.resolve(["written": success ? writtenEntries : 0])
+        }
+    }
+
+    // MARK: - Reconcile nutrition (the sync engine's main entry point)
+
+    /// Make a date range in HealthKit exactly match the entries the app holds
+    /// for it. This is the operation the JS sync engine calls whenever a day's
+    /// entries change; `writeNutrition`'s append-only semantics cannot express
+    /// an edit or a deletion.
+    ///
+    /// params: { start: ISO, end: ISO, samples: [{ id, date, hash, macros… }] }
+    ///
+    /// Algorithm, scoped throughout to **objects this app authored** (HealthKit
+    /// forbids deleting another source's samples, and we must never touch data
+    /// the user logged in another nutrition app):
+    ///
+    ///   1. Query our food correlations in range. Keep the ones whose
+    ///      `ct_entry_id` is still wanted AND whose `ct_hash` matches — those
+    ///      are untouched, which keeps HealthKit churn (and sample UUIDs)
+    ///      stable for meals that did not change.
+    ///   2. Delete the rest: entries deleted in CT, entries whose macros were
+    ///      edited, samples written before hashing existed, and — because the
+    ///      keep-set admits each id only once — any duplicate rows left behind
+    ///      by the old append-only sync.
+    ///   3. Sweep loose quantity samples in range that are not accounted for by
+    ///      a kept correlation (children orphaned by step 2, or legacy
+    ///      uncorrelated writes).
+    ///   4. Write the entries that are new or changed.
+    ///
+    /// Resolves { written, deleted, unchanged } — entry counts, not object
+    /// counts, so the numbers mean something to a human reading the UI.
+    ///
+    /// NOTE: an empty `samples` for a non-empty range is a legitimate
+    /// instruction to clear that range. The JS side must therefore only call
+    /// this with entries it actually fetched successfully — never with [] as a
+    /// fallback after a failed fetch.
+    @objc func reconcileNutrition(_ call: CAPPluginCall) {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            call.reject("HealthKit is not available on this device")
+            return
+        }
+        guard let start = parseDate(call.getString("start")),
+              let end = parseDate(call.getString("end")) else {
+            call.reject("start and end are required")
+            return
+        }
+        guard let foodType = HKObjectType.correlationType(forIdentifier: .food) else {
+            call.reject("food correlation type unavailable")
+            return
+        }
+        let incoming = (call.getArray("samples") as? [[String: Any]]) ?? []
+        var desired = [String: [String: Any]]()
+        for s in incoming {
+            guard let id = s["id"] as? String, !id.isEmpty else { continue }
+            desired[id] = s
+        }
+
+        let inRange = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let authoredByUs = HKQuery.predicateForObjects(from: [HKSource.default()])
+        let scope = NSCompoundPredicate(andPredicateWithSubpredicates: [inRange, authoredByUs])
+
+        let query = HKSampleQuery(sampleType: foodType, predicate: scope,
+                                  limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+            if let error = error {
+                call.reject("Reconcile query failed: \(error.localizedDescription)")
+                return
+            }
+            var keep = Set<String>()
+            var doomed = [HKObject]()
+            for correlation in (results ?? []) {
+                let id = correlation.metadata?[Self.kEntryId] as? String
+                let hash = correlation.metadata?[Self.kHash] as? String
+                if let id = id, let hash = hash, !keep.contains(id),
+                   let want = desired[id], (want["hash"] as? String) == hash {
+                    keep.insert(id)
+                } else {
+                    doomed.append(correlation)
+                }
+            }
+
+            self.deleteObjects(doomed) { deleteError in
+                if let deleteError = deleteError {
+                    call.reject("Reconcile delete failed: \(deleteError.localizedDescription)")
+                    return
+                }
+                self.sweepOrphanQuantities(scope: scope, keep: keep) { sweptCount, sweepError in
+                    if let sweepError = sweepError {
+                        call.reject("Reconcile sweep failed: \(sweepError.localizedDescription)")
+                        return
+                    }
+                    var toSave = [HKObject]()
+                    var writtenEntries = 0
+                    for (id, sample) in desired where !keep.contains(id) {
+                        let objs = self.makeObjects(sample)
+                        if objs.isEmpty { continue }
+                        toSave.append(contentsOf: objs)
+                        writtenEntries += 1
+                    }
+                    let deletedTotal = doomed.count + sweptCount
+                    guard !toSave.isEmpty else {
+                        call.resolve(["written": 0, "deleted": deletedTotal, "unchanged": keep.count])
+                        return
+                    }
+                    self.store.save(toSave) { success, saveError in
+                        if let saveError = saveError {
+                            call.reject("Reconcile write failed: \(saveError.localizedDescription)")
+                            return
+                        }
+                        call.resolve([
+                            "written": success ? writtenEntries : 0,
+                            "deleted": deletedTotal,
+                            "unchanged": keep.count,
+                        ])
+                    }
+                }
+            }
+        }
+        store.execute(query)
+    }
+
+    /// `store.delete` errors on an empty array, so guard it.
+    private func deleteObjects(_ objects: [HKObject], _ done: @escaping (Error?) -> Void) {
+        guard !objects.isEmpty else {
+            done(nil)
+            return
+        }
+        store.delete(objects) { _, error in done(error) }
+    }
+
+    /// Delete our own dietary quantity samples in range that no kept
+    /// correlation accounts for. Runs *after* the correlation delete, so it
+    /// also mops up children if this iOS version leaves them behind when their
+    /// parent correlation is removed.
+    private func sweepOrphanQuantities(scope: NSPredicate, keep: Set<String>,
+                                       _ done: @escaping (Int, Error?) -> Void) {
+        let types = nutritionQuantityTypes()
+        guard !types.isEmpty else {
+            done(0, nil)
+            return
+        }
+        let lock = NSLock()
+        var remaining = types.count
+        var doomed = [HKObject]()
+        var firstError: Error?
+
+        for type in types {
+            let q = HKSampleQuery(sampleType: type, predicate: scope,
+                                  limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+                lock.lock()
+                if let error = error, firstError == nil { firstError = error }
+                for sample in (results ?? []) {
+                    guard let id = sample.metadata?[Self.kEntryId] as? String, keep.contains(id) else {
+                        doomed.append(sample)
+                        continue
+                    }
+                }
+                remaining -= 1
+                let finished = remaining == 0
+                let err = firstError
+                let batch = doomed
+                lock.unlock()
+
+                guard finished else { return }
+                if let err = err {
+                    done(0, err)
+                    return
+                }
+                self.deleteObjects(batch) { deleteError in done(batch.count, deleteError) }
+            }
+            store.execute(q)
         }
     }
 

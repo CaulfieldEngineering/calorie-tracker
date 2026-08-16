@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import { initWidgetBridge } from '../lib/widget-bridge'
 import { initReminders } from '../lib/reminders'
+import { initNutritionSync } from '../lib/health/sync-engine'
 
 /** Fired when a widget deep link asks for the camera; AttachButton listens. */
 export const OPEN_CAMERA_EVENT = 'ct:open-camera'
@@ -12,6 +13,8 @@ export const OPEN_CAMERA_EVENT = 'ct:open-camera'
  * Native-shell glue, rendered once inside the router (devnote #144).
  *
  * - Starts the widget data bridge (today's totals → App Group container).
+ * - Starts the Apple Health nutrition sync (logged meals → HealthKit, kept in
+ *   step as entries are added, edited, and deleted).
  * - Handles calorietracker:// deep links from the home-screen widget:
  *     calorietracker://chat   → navigate to Chat
  *     calorietracker://camera → navigate to Chat, then ask the composer
@@ -28,6 +31,7 @@ export function NativeBridges() {
   useEffect(() => {
     initWidgetBridge()
     initReminders()
+    initNutritionSync()
 
     if (!Capacitor.isNativePlatform()) return
 
