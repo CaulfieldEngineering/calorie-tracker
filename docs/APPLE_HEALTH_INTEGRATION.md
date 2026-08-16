@@ -158,8 +158,11 @@ engine).
   - *App launch and resume* — sweeps the last 7 days, debounced to 5 minutes.
     This is what catches entries logged **on the web**, which never touch the
     phone's cache.
-  - *Manual* — "Sync" in Settings covers 30 days; "Rebuild the last year"
-    re-checks 365 days against HealthKit, ignoring the local ledger.
+  - *Manual* — "Sync" in Settings covers 30 days; "Sync full history"
+    re-checks every day from the earliest diary entry (minimum a year, hard
+    cap 3 years against corrupt timestamps) against HealthKit, ignoring the
+    local ledger. Long runs stream per-day progress events the panel renders
+    as a counter.
 - **Grain:** one local day, converted to a UTC instant range via
   `localDayToUtcRange` so late-evening meals land on the right day.
 - **Idempotency:** every written sample carries `ct_entry_id` (which CT row)

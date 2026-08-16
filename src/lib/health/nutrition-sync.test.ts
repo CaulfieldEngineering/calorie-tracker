@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { FoodEntry, ToolResult } from '../types'
 import {
+  BACKFILL_FLOOR_DAYS,
+  BACKFILL_MAX_DAYS,
+  backfillDays,
   clearDirtyDays,
   DAY_LEDGER_KEY,
   DIRTY_DAYS_KEY,
@@ -198,6 +201,40 @@ describe('recentDays', () => {
 
   it('handles a single-day window', () => {
     expect(recentDays(1, '2026-06-12')).toEqual(['2026-06-12'])
+  })
+})
+
+describe('backfillDays', () => {
+  const TODAY = '2026-08-16'
+
+  it('covers at least the floor window when history is short', () => {
+    // Data starting 70 days ago still gets a full-year sweep, so days whose
+    // entries were all deleted still get their HealthKit leftovers cleaned.
+    const days = backfillDays('2026-06-07', TODAY)
+    expect(days).toHaveLength(BACKFILL_FLOOR_DAYS)
+    expect(days[days.length - 1]).toBe(TODAY)
+  })
+
+  it('extends past the floor to reach the earliest entry', () => {
+    const days = backfillDays('2024-09-01', TODAY)
+    expect(days[0]).toBe('2024-09-01')
+    expect(days[days.length - 1]).toBe(TODAY)
+    expect(days.length).toBeGreaterThan(BACKFILL_FLOOR_DAYS)
+  })
+
+  it('caps a corrupt earliest date instead of queueing decades', () => {
+    // An epoch-zero parse ('1970-01-01') must not produce 20k reconciles.
+    const days = backfillDays('1970-01-01', TODAY)
+    expect(days).toHaveLength(BACKFILL_MAX_DAYS)
+  })
+
+  it('falls back to the floor window with no entries at all', () => {
+    expect(backfillDays(null, TODAY)).toHaveLength(BACKFILL_FLOOR_DAYS)
+  })
+
+  it('is contiguous and ascending', () => {
+    const days = backfillDays(null, TODAY)
+    for (let i = 1; i < days.length; i++) expect(days[i] > days[i - 1]).toBe(true)
   })
 })
 

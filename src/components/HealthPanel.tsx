@@ -19,7 +19,6 @@ import {
   runScopeMigration,
 } from '../lib/health/connection'
 import {
-  BACKFILL_WINDOW_DAYS,
   backfillHistory,
   getLastSyncSummary,
   HEALTH_SYNC_EVENT,
@@ -58,6 +57,7 @@ export function HealthPanel() {
   const [syncResult, setSyncResult] = useState<string | null>(null)
   const [autoSync, setAutoSync] = useState(() => isAutoSyncEnabled())
   const [summary, setSummary] = useState<SyncSummary | null>(() => getLastSyncSummary())
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [pendingDays, setPendingDays] = useState<number>(() => getDirtyDays().length)
   const [error, setError] = useState<string | null>(null)
   const [diag, setDiag] = useState<HealthDiagnostics | null>(null)
@@ -139,6 +139,12 @@ export function HealthPanel() {
   useEffect(() => {
     function onSync(e: Event) {
       const s = (e as CustomEvent).detail as SyncSummary
+      if (s?.running) {
+        // Intermediate tick of a long run — update the counter, nothing else.
+        setProgress({ done: s.daysReconciled, total: s.daysConsidered })
+        return
+      }
+      setProgress(null)
       setSummary(s)
       setPendingDays(getDirtyDays().length)
       if (s?.ok && !s.skipped) {
@@ -157,6 +163,7 @@ export function HealthPanel() {
       setSyncResult(null)
       try {
         const s = mode === 'backfill' ? await backfillHistory() : await runSyncNow()
+        setProgress(null)
         setSummary(s)
         setPendingDays(getDirtyDays().length)
         if (s.skipped === 'shell-too-old') {
@@ -379,7 +386,11 @@ export function HealthPanel() {
                 className="relative flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 transition-colors before:absolute before:-inset-1.5 hover:border-slate-700 hover:text-slate-100 disabled:opacity-50"
               >
                 <RefreshCw size={13} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
-                {syncing ? 'Syncing' : 'Sync'}
+                {syncing
+                  ? progress
+                    ? `${progress.done}/${progress.total}`
+                    : 'Syncing'
+                  : 'Sync'}
               </button>
               <button
                 type="button"
@@ -390,6 +401,12 @@ export function HealthPanel() {
               </button>
             </div>
           </div>
+
+          {progress && !syncing && (
+            <p className="text-xs text-slate-400">
+              Syncing Apple Health — day {progress.done} of {progress.total}…
+            </p>
+          )}
 
           {syncResult && <p className="text-xs text-emerald-400">{syncResult}</p>}
 
@@ -434,8 +451,9 @@ export function HealthPanel() {
               />
             </button>
             {/* Routine syncing only looks at recent days. This is the repair
-                tool: re-check a year against Apple Health, which also clears
-                out duplicates left by the old append-only sync. */}
+                + backfill tool: re-check every day since the first diary entry
+                against Apple Health — filling in history from before the sync
+                existed and clearing duplicates the old append-only sync left. */}
             <button
               type="button"
               onClick={() => void runSync('backfill')}
@@ -443,8 +461,8 @@ export function HealthPanel() {
               className="flex w-full items-center justify-between text-left text-[11px] text-slate-500 transition-colors hover:text-slate-300 disabled:opacity-50"
             >
               <span>
-                Meals missing or duplicated in Apple Health?{' '}
-                <span className="text-slate-400">Rebuild the last year</span>
+                Backfill or repair?{' '}
+                <span className="text-slate-400">Sync full history to Apple Health</span>
               </span>
               <RefreshCw size={12} strokeWidth={1.75} className={syncing ? 'animate-spin' : ''} />
             </button>
@@ -477,14 +495,14 @@ function DiagRow({ k, v, tone }: { k: string; v: string; tone?: 'ok' | 'bad' }) 
  * thing the user can verify in the Health app.
  */
 function describeSync(s: SyncSummary, mode: 'window' | 'backfill'): string {
-  const scope = mode === 'backfill' ? BACKFILL_WINDOW_DAYS : MANUAL_WINDOW_DAYS
+  const scope = mode === 'backfill' ? 'full history' : `last ${MANUAL_WINDOW_DAYS} days`
   const parts: string[] = []
   if (s.written > 0) parts.push(`added ${s.written} meal${s.written === 1 ? '' : 's'}`)
   if (s.deleted > 0) parts.push(`removed ${s.deleted}`)
   if (parts.length === 0) {
-    return `Apple Health already matches your diary (last ${scope} days).`
+    return `Apple Health already matches your diary (${scope}).`
   }
-  return `Apple Health updated — ${parts.join(', ')}.`
+  return `Apple Health updated — ${parts.join(', ')} (${scope}).`
 }
 
 function statusTone(status: HealthAuthStatus): string {

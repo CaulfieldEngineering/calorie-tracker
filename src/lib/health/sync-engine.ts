@@ -6,6 +6,7 @@ import type { FoodEntry } from '../types'
 import { health, isUnimplementedError } from './index'
 import { isHealthConnected, isHealthNativePlatform } from './connection'
 import {
+  backfillDays,
   clearDirtyDays,
   dayBounds,
   daySetHash,
@@ -51,8 +52,11 @@ import {
 const AUTO_WINDOW_DAYS = 7
 /** Window for the Settings "Sync now" button. */
 export const MANUAL_WINDOW_DAYS = 30
-/** Window for the Settings "Backfill history" action. */
-export const BACKFILL_WINDOW_DAYS = 365
+/**
+ * Emit per-day progress events only for runs at least this long — a 1-day
+ * change sync finishing in one hop has nothing worth animating.
+ */
+const PROGRESS_MIN_DAYS = 15
 /** Don't re-sweep more often than this on resume; explicit syncs bypass it. */
 const SWEEP_DEBOUNCE_MS = 5 * 60_000
 /** Coalesce bursts of entry changes (the AI often writes several at once). */
@@ -68,6 +72,8 @@ export type SyncSkipReason =
 
 export interface SyncSummary {
   ok: boolean
+  /** True on intermediate progress events; the final summary omits it. */
+  running?: boolean
   /** Set when nothing ran; `ok` is still true — skipping isn't failing. */
   skipped?: SyncSkipReason
   daysConsidered: number
@@ -109,6 +115,18 @@ function publish(summary: SyncSummary): SyncSummary {
     // SSR / test environments without window.
   }
   return summary
+}
+
+/**
+ * Intermediate progress — event only, never stored as the last summary, so a
+ * half-done run is never mistaken for a result.
+ */
+function emitProgress(summary: SyncSummary): void {
+  try {
+    window.dispatchEvent(new CustomEvent(HEALTH_SYNC_EVENT, { detail: summary }))
+  } catch {
+    // SSR / test environments without window.
+  }
 }
 
 function skip(reason: SyncSkipReason): SyncSummary {
@@ -195,14 +213,31 @@ async function runSync(days: string[], force: boolean): Promise<SyncSummary> {
   let deleted = 0
   let unchanged = 0
   let reconciled = 0
+  let processed = 0
   const failedDays: string[] = []
   const syncedDays: string[] = []
   let error: string | undefined
+  const showProgress = targets.length >= PROGRESS_MIN_DAYS
 
   for (const day of targets) {
     const entries = byDay.get(day) ?? []
     const samples = entriesToSamples(entries)
     const hash = daySetHash(samples)
+
+    processed++
+    if (showProgress) {
+      emitProgress({
+        ok: true,
+        running: true,
+        daysConsidered: targets.length,
+        daysReconciled: processed,
+        written,
+        deleted,
+        unchanged,
+        failedDays,
+        at: Date.now(),
+      })
+    }
 
     // Unchanged since the last successful push — skip the native round trip.
     if (!force && ledger[day] === hash) {
@@ -297,9 +332,28 @@ export function syncNow(): Promise<SyncSummary> {
   return syncWindow(MANUAL_WINDOW_DAYS, false)
 }
 
-/** "Backfill history" — a year, re-checking every day against HealthKit. */
-export function backfillHistory(): Promise<SyncSummary> {
-  return syncWindow(BACKFILL_WINDOW_DAYS, true)
+/**
+ * "Rebuild history" — reconcile every day from the earliest diary entry
+ * through today (never less than a year, never more than the safety cap),
+ * re-checking each against HealthKit even when the local ledger says it's in
+ * sync. This is the backfill / repair action: it fixes days from before the
+ * sync existed and clears duplicates the old append-only sync left behind.
+ */
+export async function backfillHistory(): Promise<SyncSummary> {
+  let earliest: string | null = null
+  try {
+    const offset = localOffsetMinutes()
+    const rows = await listEntries({ from: '2000-01-01', to: localDate(), offsetMinutes: offset })
+    for (const r of rows) {
+      const day = entryLocalDate(r.DateTime, offset)
+      if (day && (earliest === null || day < earliest)) earliest = day
+    }
+  } catch {
+    // Couldn't read the diary — fall back to the floor window. runSync does
+    // its own fetch and will surface a real failure if the API stays down.
+  }
+  setLastSweepAt(Date.now())
+  return enqueue([...backfillDays(earliest), ...getDirtyDays()], true)
 }
 
 function sweepIfStale(): void {

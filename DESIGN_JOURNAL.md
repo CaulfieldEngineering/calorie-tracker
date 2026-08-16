@@ -55,6 +55,27 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-08-16 06:57 UTC — Claude Code [Fable] — Health backfill: full history + live progress
+- **What:** The repair action in Settings → Apple Health is now a true
+  backfill — "Sync full history" reconciles every day from the **earliest
+  diary entry** (was: fixed 365-day window), with a floor of a year and a
+  3-year cap against corrupt timestamps. Long runs (≥15 days) stream per-day
+  progress events; the panel shows a `done/total` counter instead of a bare
+  spinner.
+- **Why:** Joe asked for a backfill option; the year cap would have silently
+  stranded anything older, and a few hundred silent native round trips looked
+  like a hang.
+- **Detail:** `backfillDays()` (pure, tested) plans the span;
+  `backfillHistory()` finds the earliest entry then force-enqueues.
+  Intermediate progress goes out on `HEALTH_SYNC_EVENT` with `running: true`
+  and is never stored as the last summary.
+- **Files/area:** `src/lib/health/nutrition-sync.ts` + test,
+  `sync-engine.ts`, `HealthPanel.tsx`, `docs/APPLE_HEALTH_INTEGRATION.md`.
+- **Status:** shipped to main. 431 tests green; lint unchanged.
+- **Coordination:** `BACKFILL_WINDOW_DAYS` export is gone from sync-engine
+  (replaced by `BACKFILL_FLOOR_DAYS`/`BACKFILL_MAX_DAYS` in nutrition-sync).
+  Web-layer only — no native rebuild; still requires the ≥1.0.22 shell.
+
 ### 2026-08-16 06:54 UTC — Claude Code [Fable] — Settings → "Export all data" (CSV via share sheet)
 - **What:** New row in Settings → App: one tap fetches the full diary history
   and delivers two CSVs — daily totals and per-entry detail — through the OS

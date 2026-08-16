@@ -194,6 +194,32 @@ export function recentDays(count: number, today: string = localDate()): string[]
   return days
 }
 
+/** Backfill always covers at least this window, entries or not. */
+export const BACKFILL_FLOOR_DAYS = 365
+/**
+ * Hard ceiling on a backfill span. The diary can't predate the app, so any
+ * "earliest entry" older than this is a corrupt timestamp (an epoch-zero
+ * parse, a typo'd year) — without the cap it would queue decades of
+ * per-day HealthKit reconciles.
+ */
+export const BACKFILL_MAX_DAYS = 1095
+
+/**
+ * The days a full-history rebuild should reconcile: every day from the
+ * earliest diary entry through today, but never less than the floor window
+ * (so days whose entries were all deleted still get their HealthKit samples
+ * cleaned up) and never more than the cap.
+ */
+export function backfillDays(earliestDay: string | null, today: string = localDate()): string[] {
+  const floorStart = shiftDateString(today, -(BACKFILL_FLOOR_DAYS - 1))
+  const capStart = shiftDateString(today, -(BACKFILL_MAX_DAYS - 1))
+  let start = earliestDay && earliestDay < floorStart ? earliestDay : floorStart
+  if (start < capStart) start = capStart
+  const days: string[] = []
+  for (let d = start; d <= today; d = shiftDateString(d, 1)) days.push(d)
+  return days
+}
+
 /** The UTC instants bounding a local day — the range handed to HealthKit. */
 export function dayBounds(day: string, offsetMinutes: number): { start: Date; end: Date } {
   const { gte, lte } = localDayToUtcRange(day, day, offsetMinutes)
