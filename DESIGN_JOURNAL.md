@@ -55,6 +55,24 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-08-16 06:54 UTC — Claude Code [Fable] — Settings → "Export all data" (CSV via share sheet)
+- **What:** New row in Settings → App: one tap fetches the full diary history
+  and delivers two CSVs — daily totals and per-entry detail — through the OS
+  share sheet, with an `<a download>` fallback off-iOS.
+- **Why:** Joe wanted his data as a spreadsheet without running the
+  `export:nutrition` node script; "I'll just spit it out from there."
+- **Detail:** `src/lib/export-data.ts` holds the logic (CSV building, local-day
+  bucketing via `entryLocalDate`, UTF-8 BOM for Excel); the multi-file share
+  mirrors `shareBlobAsFile` from the #140 Diary image export — the one
+  file-out path proven inside the WKWebView shell. User-cancel (AbortError)
+  counts as delivered. Entries CSV includes Title/Description (it's "all
+  data"); the script variant stays description-free.
+- **Files/area:** `src/lib/export-data.ts` + tests (new),
+  `src/components/ExportDataButton.tsx` (new), `src/pages/Settings.tsx`.
+- **Status:** shipped to main.
+- **Coordination:** Pure web-layer — no native rebuild needed; reaches iOS on
+  next launch via server.url. No overlap with the health surfaces.
+
 ### 2026-08-16 06:45 UTC — Claude Code [Opus] — Health sync merged to main; nutrition CSV export script
 - **What:** Fast-forwarded the Apple Health sync overhaul to `main`
   (`f5c585b..09b245f`) at Joe's request. Added `scripts/export-nutrition.mjs`

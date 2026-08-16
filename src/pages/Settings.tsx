@@ -12,6 +12,7 @@ import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { HealthPanel } from '../components/HealthPanel'
 import { DevNotesModal } from '../components/DevNotesModal'
+import { ExportDataButton } from '../components/ExportDataButton'
 import { WhatsNewModal } from '../components/WhatsNewModal'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { useAuth } from '../contexts/AuthContext'
@@ -475,6 +476,7 @@ export function SettingsPage() {
                 </span>
                 <ChevronRight size={16} strokeWidth={1.75} className="text-slate-500" />
               </button>
+              <ExportDataButton />
               <a
                 href="/ios/"
                 className="flex w-full items-center justify-between py-3 transition-colors hover:text-slate-100"
