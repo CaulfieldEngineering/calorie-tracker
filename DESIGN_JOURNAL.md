@@ -49,12 +49,29 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code [Opus] | 2026-08-16 06:37 UTC | Apple Health **nutrition push** overhaul — day reconciliation + auto-sync | `src/lib/health/nutrition-sync.ts` (new), `sync-engine.ts` (new), `health/index.ts`, `HealthPlugin.swift`, `diary-cache.ts`, `HealthPanel`, `Diary` | `claude/apple-health-sync-overhaul` | Touches the health surfaces Dispatch's row claims — that row is ~7 weeks stale and Joe asked for this directly. I did **not** touch the read/energy side (`useEnergyData`, `energy-balance`, `EnergyBalanceCard`, workouts) — push only. **`SCOPE_VERSION` is now 3** (dietary read added). |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-08-16 06:45 UTC — Claude Code [Opus] — Health sync merged to main; nutrition CSV export script
+- **What:** Fast-forwarded the Apple Health sync overhaul to `main`
+  (`f5c585b..09b245f`) at Joe's request. Added `scripts/export-nutrition.mjs`
+  (`npm run export:nutrition`) — read-only CSV export of nutrition history.
+- **Why:** Joe asked for a spreadsheet of date-vs-nutrition across all history.
+- **Detail:** Writes `nutrition-daily.csv` (one row per local day: kcal +
+  macros + entry count) and `nutrition-entries.csv` (per entry, no
+  descriptions). Pages PostgREST 1000 at a time, and buckets by **local** day
+  using the same UTC-shift rule as `entryLocalDate` — `--tz` overrides the
+  offset, which matters for anything logged late evening.
+- **Files/area:** `scripts/export-nutrition.mjs` (new), `package.json`.
+- **Status:** shipped to main.
+- **Coordination:** The health-sync entry below is now on main, not a branch —
+  **it needs a native iOS rebuild + OTA reinstall before meal sync does
+  anything**, and `SCOPE_VERSION` is 3 so users get one re-auth prompt. The
+  Swift has still never been compiled; the CI iOS build is the first real
+  check of it.
 
 ### 2026-08-16 06:37 UTC — Claude Code [Opus] — Apple Health nutrition push: append-only → day reconciliation
 - **What (Joe: "has it been pushing all data into Apple Health appropriately"):**

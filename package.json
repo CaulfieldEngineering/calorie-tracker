@@ -14,6 +14,7 @@
     "backfill:titles": "node --env-file=.env.local scripts/backfill-food-entry-titles.mjs",
     "reformat:entries": "node --env-file=.env.local scripts/reformat-food-entries.mjs",
     "find:phantoms": "node --env-file=.env.local scripts/find-phantom-entries.mjs",
+    "export:nutrition": "node --env-file=.env.local scripts/export-nutrition.mjs",
     "delete:phantoms": "node --env-file=.env.local scripts/delete-phantoms.mjs"
   },
   "dependencies": {
