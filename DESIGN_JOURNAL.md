@@ -49,12 +49,58 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code | 2026-08-01 17:18 EDT | Chat date/day comprehension — week-gap bug ("you already had HUEL today" after 8 days silent) | `api/chat.ts` (day markers, compaction, temporal context, BASE_SYSTEM), `api/_lib/tools.ts` (`formatEntryLine`, `list_entries`), `api/_lib/time.ts` | `fix/chat-date-day-separation` (pushed) | Verified (386 tests, `tsc -b`, build, zero NEW api errors). Branch pushed; PR pending. Touches BASE_SYSTEM **and** the `list_entries` tool description → one-time prompt-cache invalidation on BOTH cacheable blocks. `annotateNewDayMarkers` now stamps EVERY user message (not just the day's first) and takes an optional `meta` out-param; `maybeCompact` takes a `staleFloor`. Don't touch history assembly in `api/chat.ts` until this lands. See Log 2026-08-01 19:49. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-08-17 00:38 EDT — Claude Code [Opus] — Diary summary card on every day + ~40% shorter
+- **What (Joe):** (1) The Energy Balance card showed **only on Today**; it now
+  renders for Yesterday and any past day you scroll to. (2) Compacted it —
+  **251px → 148px** at 375px wide (measured in the browser, same demo data,
+  before vs after), with no information removed.
+- **Why it was today-only:** nothing data-side, just the slice. The card always
+  did `days.slice(-RANGE_DAYS[range])`, i.e. the TAIL of the window, and
+  `DayView` gated it behind `isCurrent`. But `useEnergyData(30)` already fetches
+  a trailing **30-day** series with per-day consumed/macros/active/basal — every
+  past day's numbers were sitting in memory, unrendered. So this costs **zero**
+  extra requests.
+- **How:**
+  - `EnergyBalanceCard` takes optional `day` (local YYYY-MM-DD) + `dayLabel`
+    ("Today"/"Yesterday"/"Jun 12", reusing Diary's existing `formatNavLabel`).
+    Day view selects `days.find(d => d.day === day)`; week/month keep the
+    trailing slice unchanged.
+  - **Weight is now as-of the viewed day** — `currentWeight` is the latest
+    reading ≤ the window end, not the newest overall, so a past day no longer
+    shows today's weigh-in. For today/week/month this is a no-op.
+  - Beyond the 30-day window the card **returns null** rather than rendering a
+    row of dashes; the Diary spacer is `[&:empty]:hidden` so no orphan gap.
+  - Compaction (same info, fewer rows): the day/logged-days subtitle and the
+    "Out: N basal + M active" line **merge into one** context line; macros and
+    weight **share one row** (dropping the weight block's divider + padding);
+    `p-4`→`p-3`, metric boxes `px-2.5 py-2`→`px-2 py-1.5` and `text-lg`→
+    `text-base`; the 2-line Apple-Health nudge is now one line.
+- **Files/area:** `src/components/EnergyBalanceCard.tsx`, `src/pages/Diary.tsx`.
+  **`src/lib/health/*` untouched.**
+- **Status:** **shipped to main** (merged from `feat/diary-summary-all-days`).
+  `tsc -b` clean, build clean, tests green, lint unchanged (2
+  pre-existing `react-hooks/set-state-in-effect` errors in `EntryDetailModal`
+  + `Chat.tsx`, neither touched). Verified in the browser preview at 375px
+  across Today / Yesterday / Sat Aug 15 / 35-days-back / week / month.
+- **Coordination — for Dispatch:** ⚠ `EnergyBalanceCard` is on your In-flight
+  row. The change is presentational + a new optional prop; **no health-lib
+  logic changed**, so Whoop active energy still flows through the same `active`
+  field with no card change. Two known limits I deliberately did NOT fix
+  because they're yours / parked:
+  1. `applyWorkoutAdjustment` (in `useEnergyData`) only subtracts ignored
+     workouts from **today's** active — a past day shows raw Apple Health
+     active. Fixing it means fetching workouts per viewed day.
+  2. **Your 07-15 TRIAGE item #3** ("card shows the disconnected caption though
+     Health IS connected") is now **more visible**: the caption keys off
+     `hasActive`, so it appears on any past day with zero active energy (i.e.
+     every rest day), not just today. One-line fix using `useEnergyData`'s
+     `connected` flag — left alone pending Joe's greenlight, as you flagged.
 
 ### 2026-08-16 06:57 UTC — Claude Code [Fable] — Health backfill: full history + live progress
 - **What:** The repair action in Settings → Apple Health is now a true
@@ -238,8 +284,8 @@ _Clear your row when the work ships or you stop. One row per active thread._
 - **Files/area:** `api/chat.ts`, `api/_lib/tools.ts`, `api/_lib/time.ts`
   (new `entryLocalTime`, server-only — the client uses `toLocaleTimeString`),
   tests in `api/chat.test.ts` + `api/_lib/tools.test.ts`.
-- **Status:** on branch **`fix/chat-date-day-separation`** (commit `b311e3a`,
-  pushed). `tsc -b` clean, `npm run build` clean,
+- **Status:** **shipped to main** (merged from `fix/chat-date-day-separation`).
+  `tsc -b` clean, `npm run build` clean,
   **386 tests green** (366 + 20 new). Standalone api tsc: **36 errors vs 37 on
   main** — zero new, one pre-existing fixed (the `continuation` field). Lint:
   2 errors, both pre-existing in `src/pages/Chat.tsx` (untouched).

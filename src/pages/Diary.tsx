@@ -563,6 +563,8 @@ export function DiaryPage() {
             loading={loading}
             error={error}
             isCurrent={isCurrentWindow}
+            day={local.from}
+            dayLabel={formatNavLabel(anchor)}
             onRetry={() => setRefetchTick((n) => n + 1)}
             offsetMinutes={offsetMinutes}
             onOpenEntry={setDetailEntry}
@@ -678,6 +680,8 @@ function DayView({
   loading,
   error,
   isCurrent,
+  day,
+  dayLabel,
   onRetry,
   offsetMinutes,
   onOpenEntry,
@@ -689,6 +693,10 @@ function DayView({
   loading: boolean
   error: string | null
   isCurrent: boolean
+  /** Local YYYY-MM-DD of the day being viewed. */
+  day: string
+  /** How to name it — "Today" / "Yesterday" / "Jun 12". */
+  dayLabel: string
   onRetry: () => void
   offsetMinutes: number
   onOpenEntry: (e: FoodEntry) => void
@@ -721,15 +729,18 @@ function DayView({
         {/*
           Scroll the meal sections — and the Energy Balance card — together so
           the card scrolls away rather than pinning (#health Phase 3). Every
-          meal in MEAL_ORDER renders unconditionally (devnote #43). The card
-          shows only on the current day (its HealthKit figures are "today").
+          meal in MEAL_ORDER renders unconditionally (devnote #43).
+
+          The card renders on EVERY day, not just today: useEnergyData already
+          fetches a trailing 30-day series, so a past day is a lookup in data
+          we hold rather than a new request. It self-hides beyond that window.
         */}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {isCurrent && (
-            <div className="pb-3">
-              <EnergyBalanceCard range="day" />
-            </div>
-          )}
+          {/* :empty collapses the spacer on days the card declines to render
+              (older than the 30-day window) so there's no orphan gap. */}
+          <div className="pb-3 [&:empty]:hidden">
+            <EnergyBalanceCard range="day" day={day} dayLabel={dayLabel} />
+          </div>
           {/* Activity — discrete workouts contributing to Active energy, with
               swipe-to-ignore. Day-level; self-hides when the day has none. */}
           {isCurrent && <ActivitySection />}
