@@ -6,8 +6,8 @@ import { health, type WeightSample } from '../lib/health'
 
 /**
  * Energy Balance — a clean In / Out / Deficit view for the Diary, plus macros
- * and weight. Driven by a single `range`:
- *   day   → today
+ * and weight. Driven by `range`:
+ *   day   → one calendar day (today, or whichever day `day` names)
  *   week  → 7-day average
  *   month → 30-day average
  *
@@ -24,26 +24,58 @@ const TONE_TEXT = { emerald: 'text-emerald-400', amber: 'text-amber-400', rose: 
 type Range = 'day' | 'week' | 'month'
 const RANGE_DAYS: Record<Range, number> = { day: 1, week: 7, month: 30 }
 
-export function EnergyBalanceCard({ range }: { range: Range }) {
+/** How far back useEnergyData fetches — and therefore how far back the day
+ *  card can render. Older days show no card rather than a row of dashes. */
+const WINDOW_DAYS = 30
+
+export function EnergyBalanceCard({
+  range,
+  day,
+  dayLabel,
+}: {
+  range: Range
+  /** Day view only: the local YYYY-MM-DD being viewed. Omit for "today". */
+  day?: string
+  /** Day view only: how to name that day ("Today" / "Yesterday" / "Jun 12"). */
+  dayLabel?: string
+}) {
   // Fetch 30d once and slice per tab so tab switches are instant.
-  const data = useEnergyData(30)
+  const data = useEnergyData(WINDOW_DAYS)
 
   const { days, weightSeries, goal } = data
-  const n = RANGE_DAYS[range]
-  const windowSlice = days.slice(-n)
+  // Day view picks its day out of the same fetched window, so scrolling back
+  // through the Diary costs no extra requests. Week/month keep taking the
+  // trailing slice (they're explicitly trailing-window averages).
+  const targetDay = range === 'day' && day ? day : null
+  const windowSlice = targetDay
+    ? days.filter((d) => d.day === targetDay)
+    : days.slice(-RANGE_DAYS[range])
   const startDay = windowSlice[0]?.day ?? ''
-  const kgInWindow = weightSeries.filter((w) => w.date.slice(0, 10) >= startDay).map((w) => w.kg)
-  const summary = averageBalance(windowSlice, kgInWindow, goal)
-  const currentWeight = weightSeries.length ? weightSeries[weightSeries.length - 1] : null
+  const endDay = windowSlice[windowSlice.length - 1]?.day ?? ''
+  // Weight readings inside the window, and the latest reading AS OF its end —
+  // on a past day that must not be today's weigh-in. For week/month (and for
+  // today) endDay is today, so both reduce to the previous behaviour.
+  const weightInWindow = weightSeries.filter((w) => {
+    const d = w.date.slice(0, 10)
+    return d >= startDay && (!endDay || d <= endDay)
+  })
+  const asOf = endDay ? weightSeries.filter((w) => w.date.slice(0, 10) <= endDay) : weightSeries
+  const currentWeight = asOf.length ? asOf[asOf.length - 1] : null
+  const summary = averageBalance(windowSlice, weightInWindow.map((w) => w.kg), goal)
+
+  // A day outside the fetched window has no data to show — render nothing
+  // rather than a card full of dashes. Still render while loading so the card
+  // doesn't pop in on every day change.
+  if (targetDay && windowSlice.length === 0 && !data.loading) return null
 
   return (
-    <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4">
-      <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight text-slate-100">
-          <Activity size={15} strokeWidth={1.75} />
-          Energy Balance
+    <section className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight text-slate-100">
+          <Activity size={15} strokeWidth={1.75} className="shrink-0" />
+          <span className="truncate">Energy Balance</span>
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="rounded-full bg-slate-800/70 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
             {formatGoal(goal)}
           </span>
@@ -60,9 +92,10 @@ export function EnergyBalanceCard({ range }: { range: Range }) {
 
       <Body
         range={range}
+        dayLabel={dayLabel}
         summary={summary}
         currentWeight={currentWeight}
-        weightSeries={weightSeries.filter((w) => w.date.slice(0, 10) >= startDay)}
+        weightSeries={weightInWindow}
         loading={data.loading}
       />
     </section>
@@ -71,12 +104,14 @@ export function EnergyBalanceCard({ range }: { range: Range }) {
 
 function Body({
   range,
+  dayLabel,
   summary,
   currentWeight,
   weightSeries,
   loading,
 }: {
   range: Range
+  dayLabel?: string
   summary: AverageBalance
   currentWeight: WeightSample | null
   weightSeries: WeightSample[]
@@ -91,12 +126,37 @@ function Body({
   const deficit = deficitKnown ? -(summary.avgNet as number) : null
 
   return (
-    <div className="mt-2">
-      <p className="text-[11px] text-slate-500">{loggedSubtitle(range, summary)}</p>
+    <div className="mt-1.5">
+      {/* Context line — the day (or "N of 7 days logged") AND the Out
+          itemization share one row. Previously two separate lines plus their
+          margins; the information is identical, the height is halved. */}
+      <p className="text-[10px] leading-tight text-slate-500">
+        {contextLabel(range, dayLabel, summary)}
+        {summary.avgBasal != null && (
+          <>
+            <span className="text-slate-700"> · </span>
+            <span>Out: </span>
+            <span className="font-mono tabular-nums text-slate-400">
+              {Math.round(summary.avgBasal)} basal
+              {summary.avgActive != null && Math.round(summary.avgActive) > 0
+                ? ` + ${Math.round(summary.avgActive)} active`
+                : ''}
+            </span>
+          </>
+        )}
+        {isAvg && summary.netDays > 0 && summary.netDays < n && (
+          <>
+            <span className="text-slate-700"> · </span>
+            <span>
+              deficit from {summary.netDays} of {n}
+            </span>
+          </>
+        )}
+      </p>
 
       {/* In · Out · Deficit — three equal-height boxes (no per-box captions,
-          so the row stays even). The Out breakdown is a single line below. */}
-      <div className="mt-3 grid grid-cols-3 gap-2">
+          so the row stays even). */}
+      <div className="mt-2 grid grid-cols-3 gap-1.5">
         <Metric label={isAvg ? 'In / day' : 'In'} value={summary.avgConsumed} unit="kcal" />
         <Metric label={isAvg ? 'Out / day' : 'Out'} value={summary.avgBurned} unit="kcal" />
         <Metric
@@ -108,96 +168,79 @@ function Body({
         />
       </div>
 
-      {/* Out itemization — basal (BMR) + active (Apple Health). One muted line,
-          full width so it fits; active shown only when it's a real contribution. */}
-      {summary.avgBasal != null && (
-        <p className="mt-2 text-[10px] text-slate-600">
-          <span className="text-slate-500">Out: </span>
-          <span className="font-mono tabular-nums text-slate-400">
-            {Math.round(summary.avgBasal)} basal
-            {summary.avgActive != null && Math.round(summary.avgActive) > 0
-              ? ` + ${Math.round(summary.avgActive)} active`
-              : ''}
-          </span>
-        </p>
-      )}
-
-      {isAvg && summary.netDays > 0 && summary.netDays < n && (
-        <p className="mt-2 text-[10px] text-slate-600">
-          Deficit based on {summary.netDays} of {n} days logged
-        </p>
-      )}
-
-      {/* Macros */}
-      {summary.avgProtein != null && (
-        <p className="mt-3 text-xs text-slate-400">
-          <span className="text-slate-500">{isAvg ? 'Avg macros: ' : 'Macros: '}</span>
-          <span className="font-mono tabular-nums text-slate-200">
-            {Math.round(summary.avgProtein)}P · {Math.round(summary.avgCarbs ?? 0)}C ·{' '}
-            {Math.round(summary.avgFat ?? 0)}F
-          </span>
-        </p>
-      )}
-
-      {/* Weight — Apple Health only; the row simply doesn't render off-device. */}
-      {currentWeight && (
-        <div className="mt-3 flex items-center justify-between border-t border-slate-800/40 pt-3">
-          <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-slate-500">
-            <Scale size={12} strokeWidth={1.75} /> Weight
-          </span>
-          <div className="flex items-center gap-3">
-            {weightSeries.length >= 2 && <WeightSparkline series={weightSeries} />}
-            <span className="font-mono text-sm tabular-nums text-slate-200">
-              {health.kgToLb(currentWeight.kg).toFixed(1)} lb
-            </span>
-            {isAvg && summary.weightDeltaKg != null && (
-              <span
-                className={`font-mono text-xs tabular-nums ${
-                  summary.weightDeltaKg < 0
-                    ? 'text-emerald-400'
-                    : summary.weightDeltaKg > 0
-                      ? 'text-amber-400'
-                      : 'text-slate-500'
-                }`}
-              >
-                {fmtSigned(Math.round(summary.weightDeltaKg * 2.2046226218 * 10) / 10)} lb
+      {/* Macros and weight share one row — they're both single short values and
+          were each costing a full block (the weight row had its own divider and
+          vertical padding). Weight is Apple-Health-only, so the right half
+          simply stays empty off-device and macros keep the row. */}
+      {(summary.avgProtein != null || currentWeight) && (
+        <div className="mt-2 flex items-center justify-between gap-3">
+          {summary.avgProtein != null ? (
+            <p className="min-w-0 truncate text-[11px] text-slate-400">
+              <span className="text-slate-500">{isAvg ? 'Avg macros ' : 'Macros '}</span>
+              <span className="font-mono tabular-nums text-slate-200">
+                {Math.round(summary.avgProtein)}P · {Math.round(summary.avgCarbs ?? 0)}C ·{' '}
+                {Math.round(summary.avgFat ?? 0)}F
               </span>
-            )}
-          </div>
+            </p>
+          ) : (
+            <span />
+          )}
+          {currentWeight && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Scale size={11} strokeWidth={1.75} className="text-slate-500" />
+              {weightSeries.length >= 2 && <WeightSparkline series={weightSeries} />}
+              <span className="font-mono text-[11px] tabular-nums text-slate-200">
+                {health.kgToLb(currentWeight.kg).toFixed(1)} lb
+              </span>
+              {isAvg && summary.weightDeltaKg != null && (
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    summary.weightDeltaKg < 0
+                      ? 'text-emerald-400'
+                      : summary.weightDeltaKg > 0
+                        ? 'text-amber-400'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {fmtSigned(Math.round(summary.weightDeltaKg * 2.2046226218 * 10) / 10)} lb
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Profile incomplete → Out can't be computed. Point to Settings instead
           of the old dead "Connect Apple Health" button (Out no longer needs AH). */}
       {summary.avgBurned == null && !loading && (
-        <div className="mt-3 rounded-md border border-dashed border-slate-800 px-3 py-3 text-center">
+        <div className="mt-2 rounded-md border border-dashed border-slate-800 px-3 py-2 text-center">
           <p className="text-[11px] leading-snug text-slate-500">
             Add your height, birth date, sex and weight in Settings to calculate calories burned.
           </p>
           <Link
             to="/settings"
-            className="mt-2 inline-block rounded-md bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-white"
+            className="mt-1.5 inline-block rounded-md bg-slate-100 px-3 py-1 text-xs font-medium text-slate-900 hover:bg-white"
           >
             Complete your profile
           </Link>
         </div>
       )}
 
-      {/* Apple Health is optional — it only adds active energy + weight. */}
+      {/* Apple Health is optional — it only adds active energy + weight. Kept to
+          one line: the Out breakdown above already says "basal". */}
       {outKnown && !summary.hasActive && (
-        <p className="mt-3 text-[11px] leading-snug text-slate-600">
-          Out is your basal metabolic rate, estimated from your profile. Connect Apple Health in
-          Settings to add active calories and weight.
+        <p className="mt-2 text-[10px] leading-tight text-slate-600">
+          Out is basal only — connect Apple Health in Settings for active calories and weight.
         </p>
       )}
     </div>
   )
 }
 
-function loggedSubtitle(range: Range, s: AverageBalance): string {
-  if (range === 'day') return 'Today'
-  const n = RANGE_DAYS[range]
-  return `${s.loggedDays} of ${n} days logged`
+/** Left half of the context line: which day, or how much of the window logged. */
+function contextLabel(range: Range, dayLabel: string | undefined, s: AverageBalance): string {
+  if (range === 'day') return dayLabel ?? 'Today'
+  return `${s.loggedDays} of ${RANGE_DAYS[range]} days logged`
 }
 
 // ── Shared bits ──────────────────────────────────────────────────────────────
@@ -227,15 +270,15 @@ function Metric({
 }) {
   const display = value == null ? '—' : signed ? fmtSigned(Math.round(value)) : `${Math.round(value)}`
   return (
-    <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-2.5 py-2">
-      <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
+    <div className="rounded-md border border-slate-800/60 bg-slate-950/50 px-2 py-1.5">
+      <div className="text-[10px] uppercase leading-tight tracking-wide text-slate-500">{label}</div>
       <div
-        className={`font-mono text-lg font-semibold tabular-nums ${value != null && tone ? tone : 'text-slate-100'}`}
+        className={`font-mono text-base font-semibold leading-tight tabular-nums ${value != null && tone ? tone : 'text-slate-100'}`}
       >
         {display}
         <span className="ml-1 text-[10px] font-normal text-slate-600">{unit}</span>
       </div>
-      {sub && <div className="text-[10px] text-slate-600">{sub}</div>}
+      {sub && <div className="text-[10px] leading-tight text-slate-600">{sub}</div>}
     </div>
   )
 }
