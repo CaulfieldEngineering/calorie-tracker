@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   classifyThrown,
+  formatEntryLine,
   normalizeDateTime,
   repairSwallowedEntryArgs,
   saveEntryFieldErrors,
@@ -498,5 +499,41 @@ describe('saveEntryFieldErrors — required-field validation', () => {
   it('rejects non-numeric / NaN macros', () => {
     expect(saveEntryFieldErrors({ ...good, calories: '660' })).toContain('calories')
     expect(saveEntryFieldErrors({ ...good, fat_g: NaN })).toContain('fat_g')
+  })
+})
+
+/**
+ * FoodEntries.DateTime is real UTC, so rendering it with toISOString() printed
+ * the UTC wall clock into a block captioned "Today's entries": Joe's 08:00 EDT
+ * breakfast showed as 12:00 and his 20:00 dinner as 00:00 — the NEXT day's
+ * clock. Meal-of-day reasoning, duplicate detection, and the CLEANUP rule
+ * (which flags entries stamped after the current local time as AI-invented)
+ * all ran on those wrong numbers.
+ */
+describe('formatEntryLine', () => {
+  const EDT = -240 // UTC-4
+
+  const entry = (dateTime: string) => ({
+    Id: 7,
+    DateTime: dateTime,
+    Meal: 'Breakfast',
+    Title: 'Huel',
+    Calories: 330,
+  })
+
+  it('renders the USER-LOCAL clock, not UTC', () => {
+    expect(formatEntryLine(entry('2026-07-24 12:00:00+00:00'), EDT)).toBe(
+      'entry_id=7 | 08:00 Breakfast | Huel | 330 kcal',
+    )
+  })
+
+  it('keeps a late-evening entry on the same local clock day', () => {
+    // 2026-07-25T00:30Z is 20:30 EDT on Jul 24 — it must not read as 00:30.
+    expect(formatEntryLine(entry('2026-07-25 00:30:00+00:00'), EDT)).toContain('| 20:30 ')
+  })
+
+  it('degrades to --:-- for a missing or unparseable DateTime', () => {
+    expect(formatEntryLine(entry(''), EDT)).toContain('| --:-- ')
+    expect(formatEntryLine(entry('not-a-date'), EDT)).toContain('| --:-- ')
   })
 })

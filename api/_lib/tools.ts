@@ -8,7 +8,7 @@ import {
   updateRecord,
   type NocoAttachmentMeta,
 } from './supabase.js'
-import { entryLocalDate, localDayToUtcRange, parseClientNow } from './time.js'
+import { entryLocalDate, entryLocalTime, localDayToUtcRange, parseClientNow } from './time.js'
 import { isWebSearchConfigured, tavilySearch, type TavilySearchResponse } from './web-search.js'
 import { denormalizeEscapes } from './markdown-normalize.js'
 
@@ -231,12 +231,12 @@ export const TOOLS = [
     function: {
       name: 'list_entries',
       description:
-        'List entries from a date range. Use this when the user references something older than today or you need to find an entry not in the today\'s-entries context.',
+        'List entries from a date range. Use this when the user references something older than today or you need to find an entry not in the today\'s-entries context. Dates are the USER\'S LOCAL calendar days — derive them from the "Today is <weekday>, YYYY-MM-DD" line in the system prompt, never from a date mentioned earlier in the chat. Each returned entry carries local_date + local_time (the user\'s clock); group and describe entries by local_date, NOT by the raw UTC DateTime field.',
       parameters: {
         type: 'object',
         properties: {
-          from: { type: 'string', description: 'YYYY-MM-DD inclusive' },
-          to: { type: 'string', description: 'YYYY-MM-DD inclusive' },
+          from: { type: 'string', description: 'YYYY-MM-DD inclusive, user-local calendar day' },
+          to: { type: 'string', description: 'YYYY-MM-DD inclusive, user-local calendar day' },
         },
         required: ['from', 'to'],
       },
@@ -1384,7 +1384,21 @@ export async function executeTool(
               return true
             })
           : result.list
-      return { ok: true, action: 'listed', entries: filtered }
+      // Hand the model the LOCAL day/clock alongside the raw UTC DateTime so
+      // it never has to do timezone math to answer "which day was this on".
+      // DateTime is real UTC, so a 20:00 local dinner reads as "…T00:00Z" —
+      // the next calendar date. Left to convert on its own the model regularly
+      // attributes late entries to the wrong day.
+      const entries = filtered.map((e) => {
+        const dt = typeof e.DateTime === 'string' ? e.DateTime : ''
+        if (!dt) return e
+        return {
+          ...e,
+          local_date: entryLocalDate(dt, offsetMinutes),
+          local_time: entryLocalTime(dt, offsetMinutes),
+        }
+      })
+      return { ok: true, action: 'listed', entries }
     }
 
     if (name === 'log_devnote') {
@@ -1668,8 +1682,22 @@ export function formatMealLine(m: Record<string, unknown>): string {
   return `meal_id=${id} | ${title} | ${Math.round(Number(cals))} kcal · used ${usage}×${tagPart}`
 }
 
-/** Compact per-line summary for injecting today's entries into the system prompt. */
-export function formatEntryLine(e: Record<string, unknown>): string {
+/**
+ * Compact per-line summary for injecting today's entries into the system
+ * prompt.
+ *
+ * `offsetMinutes` is the user's signed UTC offset (from clientNow). It is
+ * REQUIRED for a correct clock: DateTime is stored as real UTC, so the old
+ * `toISOString().slice(11,16)` printed the UTC wall clock — Joe's 08:00 EDT
+ * breakfast rendered as "12:00" and his 20:00 dinner as "00:00" (the NEXT
+ * day's clock, on a block captioned "Today's entries"). Every downstream
+ * judgement the model makes off these times was wrong: meal-of-day reasoning,
+ * "is this a duplicate of the 12:00 one", and especially the CLEANUP rule that
+ * flags entries timestamped after the current local time as AI-invented —
+ * which every evening entry appeared to be. Defaults to 0 (UTC) only so an
+ * un-migrated caller still compiles; always pass the real offset.
+ */
+export function formatEntryLine(e: Record<string, unknown>, offsetMinutes = 0): string {
   const id = e.Id
   const dt = String(e.DateTime ?? '')
   const meal = e.Meal ?? '—'
@@ -1677,6 +1705,6 @@ export function formatEntryLine(e: Record<string, unknown>): string {
   const desc = String(e.Description ?? '').trim()
   const label = title || desc
   const cals = e.Calories ?? 0
-  const time = dt ? new Date(dt.replace(' ', 'T')).toISOString().slice(11, 16) : '--:--'
+  const time = (dt && entryLocalTime(dt, offsetMinutes)) || '--:--'
   return `entry_id=${id} | ${time} ${meal} | ${label} | ${Math.round(Number(cals))} kcal`
 }

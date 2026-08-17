@@ -51,6 +51,23 @@ export function entryLocalDate(rawDateTime: string, offsetMinutes: number): stri
 }
 
 /**
+ * Local wall-clock "HH:MM" for a timestamp stored as real UTC. Server-only
+ * (no src/ twin): the client formats with `toLocaleTimeString`, which already
+ * renders in the browser's zone. Here there is no ambient local zone — Vercel
+ * runs in UTC — so every clock the model reads must be derived from the
+ * offset the client sent.
+ */
+export function entryLocalTime(rawDateTime: string, offsetMinutes: number): string {
+  const iso = rawDateTime.includes('T') ? rawDateTime : rawDateTime.replace(' ', 'T')
+  const ms = Date.parse(iso)
+  if (isNaN(ms)) return ''
+  const shifted = new Date(ms + offsetMinutes * 60_000)
+  const hh = String(shifted.getUTCHours()).padStart(2, '0')
+  const mm = String(shifted.getUTCMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+/**
  * Convert a local-date range (YYYY-MM-DD, inclusive on both ends)
  * plus the user's signed UTC-offset minutes into the UTC instant
  * boundaries that exactly cover those calendar days IN THE USER'S TZ

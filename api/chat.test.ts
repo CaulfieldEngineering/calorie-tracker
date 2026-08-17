@@ -2,15 +2,20 @@ import { describe, it, expect } from 'vitest'
 import {
   annotateNewDayMarkers,
   boundOlderForSummary,
+  dayMarkerText,
   describeModelFailure,
   friendlyifyModelError,
   isCasualUserMessage,
+  markCurrentTurn,
+  staleHistorySplit,
+  stripDayMarkers,
   summarizeCompletedWork,
   toolCategoryForRejectionCap,
   UNEXPECTED_RESPONSE_MESSAGE,
   weekdayName,
   withTailCacheMarker,
 } from './chat'
+import type { MessageDayMeta } from './chat'
 import type { ORMessage } from './_lib/openrouter.js'
 
 /**
@@ -317,11 +322,20 @@ describe('toolCategoryForRejectionCap (#130)', () => {
 })
 
 /**
- * Day-separation regression coverage. The bug: rowToMessage drops CreatedAt,
- * so the model saw one flat undated stream and treated yesterday's food as
- * today's. annotateNewDayMarkers prefixes "[New day: …]" to the first user
- * message of each local day. CreatedAt fixtures use explicit Z suffixes so
- * the tests are deterministic regardless of the machine's timezone.
+ * Day-separation regression coverage. The original bug: rowToMessage drops
+ * CreatedAt, so the model saw one flat undated stream and treated yesterday's
+ * food as today's.
+ *
+ * The follow-up bug (Joe, 2026-08-01 — "I went a week without messaging, said
+ * 'for breakfast I had an egg sandwich', and it told me I'd already had HUEL
+ * for breakfast today"): marking only the FIRST user message of each day made
+ * "no marker ⇒ same day as the marker above" load-bearing, and the handler
+ * broke that invariant every single turn by popping the annotated current-turn
+ * row and re-appending body.message raw. Every user message now carries its
+ * own stamp, and markCurrentTurn stamps the appended copy.
+ *
+ * CreatedAt fixtures use explicit Z suffixes so the tests are deterministic
+ * regardless of the machine's timezone.
  */
 
 describe('weekdayName', () => {
@@ -354,7 +368,7 @@ describe('annotateNewDayMarkers', () => {
     CreatedAt: createdUtc,
   })
 
-  it('marks the first user message of each local day, once per day', () => {
+  it('flags the first user message of each local day and stamps the rest', () => {
     const rows = [
       userRow('eggs for breakfast', '2026-07-01T12:00:00Z'), // 08:00 EDT Jul 1
       assistantRow('Logged.', '2026-07-01T12:00:05Z'),
@@ -364,21 +378,51 @@ describe('annotateNewDayMarkers', () => {
     ]
     const out = annotateNewDayMarkers(rows, EDT)
     expect(out).toHaveLength(5)
-    expect(out[0].content).toMatch(/^\[New day: \w+ 2026-07-01\]\neggs for breakfast$/)
-    expect(out[2].content).toBe('chicken for lunch') // same day — no second marker
-    expect(out[4].content).toMatch(/^\[New day: \w+ 2026-07-02\]\noatmeal$/)
+    expect(out[0].content).toBe(
+      '[New day: Wednesday 2026-07-01, 08:00 local]\neggs for breakfast',
+    )
+    // Same day — stamped, but NOT flagged as a new day.
+    expect(out[2].content).toBe('[Wednesday 2026-07-01, 13:00 local]\nchicken for lunch')
+    expect(out[4].content).toBe('[New day: Thursday 2026-07-02, 07:30 local]\noatmeal')
+  })
+
+  it('leaves NO user message undated (the invariant the week-gap bug relied on)', () => {
+    const rows = [
+      userRow('a', '2026-07-01T12:00:00Z'),
+      userRow('b', '2026-07-01T13:00:00Z'),
+      userRow('c', '2026-07-01T14:00:00Z'),
+    ]
+    const out = annotateNewDayMarkers(rows, EDT)
+    for (const m of out) {
+      expect(String(m.content)).toMatch(/^\[(New day: )?\w+ \d{4}-\d{2}-\d{2}, \d{2}:\d{2} local\]\n/)
+    }
   })
 
   it('uses the LOCAL day, not the UTC day', () => {
     // 2026-07-02T02:00Z is still 22:00 EDT on Jul 1 — same local day as the
-    // first message, so no marker despite the UTC date changing.
+    // first message, so no NEW-DAY flag despite the UTC date changing.
     const rows = [
       userRow('dinner', '2026-07-01T23:00:00Z'), // 19:00 EDT Jul 1
       userRow('late snack', '2026-07-02T02:00:00Z'), // 22:00 EDT Jul 1
     ]
     const out = annotateNewDayMarkers(rows, EDT)
-    expect(out[0].content).toMatch(/^\[New day: /)
-    expect(out[1].content).toBe('late snack')
+    expect(out[0].content).toMatch(/^\[New day: \w+ 2026-07-01, 19:00 local\]/)
+    expect(out[1].content).toBe('[Wednesday 2026-07-01, 22:00 local]\nlate snack')
+  })
+
+  it('records per-message day metadata for the caller', () => {
+    const rows = [
+      userRow('dinner', '2026-07-01T23:00:00Z'),
+      assistantRow('Logged.', '2026-07-01T23:00:05Z'),
+      userRow('oatmeal', '2026-07-02T11:30:00Z'),
+    ]
+    const meta = new Map<ORMessage, MessageDayMeta>()
+    const out = annotateNewDayMarkers(rows, EDT, meta)
+    expect(meta.get(out[0])?.day).toBe('2026-07-01')
+    // Assistant rows are dated too, so the age cutoff can walk past them.
+    expect(meta.get(out[1])?.day).toBe('2026-07-01')
+    expect(meta.get(out[2])?.day).toBe('2026-07-02')
+    expect(meta.get(out[2])?.localTime).toBe('07:30')
   })
 
   it('never marks assistant rows, even when they start a new day', () => {
@@ -389,18 +433,18 @@ describe('annotateNewDayMarkers', () => {
     ]
     const out = annotateNewDayMarkers(rows, EDT)
     expect(out[1].content).toBe('Logged (turn spilled past midnight).')
-    expect(out[2].content).toMatch(/^\[New day: \w+ 2026-07-02\]\ncoffee$/)
+    expect(out[2].content).toMatch(/^\[New day: \w+ 2026-07-02, 08:00 local\]\ncoffee$/)
   })
 
   it('skips rows without a usable CreatedAt and does not reset the day', () => {
     const rows = [
       userRow('eggs', '2026-07-01T12:00:00Z'),
-      { Role: 'user', Content: 'mystery row' }, // no CreatedAt
-      userRow('toast', '2026-07-01T13:00:00Z'), // same day — still no marker
+      { Role: 'user', Content: 'mystery row' }, // no CreatedAt — undatable
+      userRow('toast', '2026-07-01T13:00:00Z'), // same day — stamped, not flagged
     ]
     const out = annotateNewDayMarkers(rows, EDT)
     expect(out[1].content).toBe('mystery row')
-    expect(out[2].content).toBe('toast')
+    expect(out[2].content).toBe('[Wednesday 2026-07-01, 09:00 local]\ntoast')
   })
 
   it('prefixes a text part when content is a parts array', () => {
@@ -429,6 +473,166 @@ describe('annotateNewDayMarkers', () => {
     const a = annotateNewDayMarkers(rows, EDT)
     const b = annotateNewDayMarkers(rows, EDT)
     expect(JSON.stringify(a)).toBe(JSON.stringify(b))
+  })
+})
+
+describe('dayMarkerText', () => {
+  it('flags a day opener and plainly stamps a continuation', () => {
+    expect(dayMarkerText('2026-07-01', '08:14', true)).toBe(
+      '[New day: Wednesday 2026-07-01, 08:14 local]',
+    )
+    expect(dayMarkerText('2026-07-01', '12:40', false)).toBe(
+      '[Wednesday 2026-07-01, 12:40 local]',
+    )
+  })
+
+  it('degrades to the date alone when the clock is unavailable', () => {
+    expect(dayMarkerText('2026-07-01', '', true)).toBe('[New day: Wednesday 2026-07-01]')
+  })
+})
+
+/**
+ * markCurrentTurn — the actual regression. body.message is re-appended RAW
+ * after the annotated copy is popped with the trailing users, so before this
+ * the one message the model is answering was the ONLY undated message in the
+ * transcript, sitting directly beneath a marker that could be a week old.
+ */
+describe('markCurrentTurn', () => {
+  const EDT = -240
+  const userRow = (content: string, createdUtc: string) => ({
+    Role: 'user',
+    Content: content,
+    CreatedAt: createdUtc,
+  })
+
+  const build = (rows: Record<string, unknown>[]) => {
+    const meta = new Map<ORMessage, MessageDayMeta>()
+    const history = annotateNewDayMarkers(rows, EDT, meta)
+    return { history, meta }
+  }
+
+  it('flags a NEW day when the previous user message is from a week ago', () => {
+    const { history, meta } = build([userRow('huel for breakfast', '2026-07-24T12:00:00Z')])
+    const current: ORMessage = { role: 'user', content: 'For breakfast I had an egg sandwich' }
+    const out = markCurrentTurn(current, history, meta, '2026-08-01', '09:12')
+    expect(out.content).toBe(
+      '[New day: Saturday 2026-08-01, 09:12 local]\nFor breakfast I had an egg sandwich',
+    )
+  })
+
+  it('does NOT flag a new day for a second message the same day', () => {
+    const { history, meta } = build([userRow('coffee', '2026-08-01T12:00:00Z')]) // 08:00 EDT
+    const current: ORMessage = { role: 'user', content: 'and a bagel' }
+    const out = markCurrentTurn(current, history, meta, '2026-08-01', '09:12')
+    expect(out.content).toBe('[Saturday 2026-08-01, 09:12 local]\nand a bagel')
+  })
+
+  it('never mutates the original message (persist path + client echo)', () => {
+    const { history, meta } = build([userRow('huel', '2026-07-24T12:00:00Z')])
+    const current: ORMessage = { role: 'user', content: 'egg sandwich' }
+    markCurrentTurn(current, history, meta, '2026-08-01', '09:12')
+    expect(current.content).toBe('egg sandwich')
+  })
+
+  it('stamps a parts-array message without disturbing its image parts', () => {
+    const { history, meta } = build([])
+    const current: ORMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'what is this' },
+        { type: 'image_url', image_url: { url: 'https://example.test/a.jpg' } },
+      ],
+    }
+    const out = markCurrentTurn(current, history, meta, '2026-08-01', '09:12')
+    expect(Array.isArray(out.content)).toBe(true)
+    if (Array.isArray(out.content)) {
+      expect(out.content).toHaveLength(3)
+      expect((out.content[0] as { text: string }).text).toMatch(/^\[New day: /)
+      expect(out.content[2]).toMatchObject({ type: 'image_url' })
+    }
+  })
+
+  it('is a no-op without a usable client date', () => {
+    const { history, meta } = build([])
+    const current: ORMessage = { role: 'user', content: 'hi' }
+    expect(markCurrentTurn(current, history, meta, '', '09:12')).toBe(current)
+  })
+})
+
+/**
+ * staleHistorySplit — the AGE cap on verbatim context. MAX_USER_TURNS is
+ * purely positional, so six turns from last week occupy the immediately-
+ * preceding conversational slot and read as live. Stale turns survive as
+ * DATE-STAMPED prose in the compaction summary instead.
+ */
+describe('staleHistorySplit', () => {
+  const msg = (role: ORMessage['role'], text: string): ORMessage => ({ role, content: text })
+  const metaFor = (pairs: Array<[ORMessage, string]>) => {
+    const m = new Map<ORMessage, MessageDayMeta>()
+    for (const [k, day] of pairs) m.set(k, { day, localTime: '12:00' })
+    return m
+  }
+
+  it('drops everything older than the cutoff day', () => {
+    const a = msg('user', 'week-old')
+    const b = msg('assistant', 'week-old reply')
+    const c = msg('user', 'yesterday')
+    const current = msg('user', 'today')
+    const messages = [a, b, c, current]
+    const meta = metaFor([
+      [a, '2026-07-24'],
+      [b, '2026-07-24'],
+      [c, '2026-07-31'],
+    ])
+    expect(staleHistorySplit(messages, meta, '2026-07-31')).toBe(2)
+  })
+
+  it('keeps everything when nothing predates the cutoff', () => {
+    const a = msg('user', 'today')
+    const meta = metaFor([[a, '2026-08-01']])
+    expect(staleHistorySplit([a], meta, '2026-07-31')).toBe(0)
+  })
+
+  it('stops at an undatable message rather than dropping blindly', () => {
+    const a = msg('user', 'week-old')
+    const mystery = msg('user', 'no CreatedAt')
+    const c = msg('user', 'week-old too')
+    const meta = metaFor([
+      [a, '2026-07-24'],
+      [c, '2026-07-24'],
+    ])
+    expect(staleHistorySplit([a, mystery, c], meta, '2026-07-31')).toBe(1)
+  })
+
+  it('is inert without a cutoff', () => {
+    const a = msg('user', 'x')
+    expect(staleHistorySplit([a], metaFor([[a, '2020-01-01']]), '')).toBe(0)
+  })
+})
+
+/**
+ * The markers are app plumbing, not the user's words — the #88/#97 guardrail
+ * token-matches proposed entry titles against what the user actually said, and
+ * the #105 casual detector measures message length. Both must see raw text.
+ */
+describe('stripDayMarkers', () => {
+  it('removes a new-day marker', () => {
+    expect(stripDayMarkers('[New day: Saturday 2026-08-01, 09:12 local]\negg sandwich')).toBe(
+      'egg sandwich',
+    )
+  })
+
+  it('removes a same-day marker', () => {
+    expect(stripDayMarkers('[Saturday 2026-08-01, 09:12 local]\negg sandwich')).toBe('egg sandwich')
+  })
+
+  it('removes a clock-less marker', () => {
+    expect(stripDayMarkers('[New day: Saturday 2026-08-01]\negg sandwich')).toBe('egg sandwich')
+  })
+
+  it('leaves unmarked text alone, including unrelated brackets', () => {
+    expect(stripDayMarkers('egg sandwich')).toBe('egg sandwich')
+    expect(stripDayMarkers('[not a marker] egg sandwich')).toBe('[not a marker] egg sandwich')
   })
 })
 
