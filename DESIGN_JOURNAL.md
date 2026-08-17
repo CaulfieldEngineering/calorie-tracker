@@ -55,6 +55,38 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2026-08-17 04:43 EDT — Claude Code [Opus] — Energy card: "connect Apple Health" nudge now keys off the CONNECTION, not activity
+- **What:** Closes **Dispatch's 2026-07-15 TRIAGE item #3** (Joe greenlit it).
+  The caption "Out is basal only — connect Apple Health…" was rendered on
+  `outKnown && !summary.hasActive`; it's now `outKnown && !healthReady`, where
+  `healthReady = data.available === true && data.connected`.
+- **Why:** `hasActive` answers "did this window record active energy" — a
+  different question from "is Apple Health connected". Any zero-activity window
+  told Joe to connect Health he already had connected: **every rest day**. The
+  day card now rendering on past days (entry below) made it far more visible,
+  which is what surfaced it. `available` starts `null` while the native check
+  is in flight, so the condition requires an explicit `true` and doesn't flash
+  the nudge on first paint.
+- **When Health IS connected and the day was quiet, nothing renders** — the Out
+  breakdown already reads "N basal" with no active term.
+- **Files/area:** `src/components/EnergyBalanceCard.tsx` only (new `healthReady`
+  prop on `Body`). `src/lib/health/*` still untouched — `hasActive` remains on
+  the `AverageBalance` interface, just no longer consumed by the card.
+- **Status:** **shipped to main.** `tsc -b` clean, build clean, **451 tests
+  green**, lint unchanged (2 pre-existing), standalone api tsc 36 (unchanged —
+  no api/ files touched).
+- **Verified in-browser at 375px, both branches of the condition:** demo
+  (Health "connected") → no nudge on Today / Yesterday / Aug 15, all three
+  uniform at 150px (was 181px on past days with the nudge); web without demo
+  (`available === false`) with a complete BMR profile → nudge still present on
+  today AND on a past day. So the fix suppresses the false positive without
+  losing the real prompt.
+- **Coordination — Dispatch:** your TRIAGE #3 is done; items #1 (Activity header
+  summing 0) and #2 (Out missing "+ N active" despite a real run) are still
+  open and still yours. Also still open, and mine to note: past-day `active`
+  doesn't subtract ignored workouts, because `applyWorkoutAdjustment` in
+  `useEnergyData` only adjusts today.
+
 ### 2026-08-17 00:38 EDT — Claude Code [Opus] — Diary summary card on every day + ~40% shorter
 - **What (Joe):** (1) The Energy Balance card showed **only on Today**; it now
   renders for Yesterday and any past day you scroll to. (2) Compacted it —

@@ -62,6 +62,12 @@ export function EnergyBalanceCard({
   const asOf = endDay ? weightSeries.filter((w) => w.date.slice(0, 10) <= endDay) : weightSeries
   const currentWeight = asOf.length ? asOf[asOf.length - 1] : null
   const summary = averageBalance(windowSlice, weightInWindow.map((w) => w.kg), goal)
+  // Whether Apple Health is actually wired up, which is what the "connect
+  // Apple Health" nudge below should key off. It used to key off `hasActive`
+  // — "this window had no active energy" — which is a DIFFERENT question: a
+  // rest day reads as disconnected. `available` starts null while the native
+  // check is in flight, so require an explicit true and don't flash the nudge.
+  const healthReady = data.available === true && data.connected
 
   // A day outside the fetched window has no data to show — render nothing
   // rather than a card full of dashes. Still render while loading so the card
@@ -97,6 +103,7 @@ export function EnergyBalanceCard({
         currentWeight={currentWeight}
         weightSeries={weightInWindow}
         loading={data.loading}
+        healthReady={healthReady}
       />
     </section>
   )
@@ -109,6 +116,7 @@ function Body({
   currentWeight,
   weightSeries,
   loading,
+  healthReady,
 }: {
   range: Range
   dayLabel?: string
@@ -116,6 +124,8 @@ function Body({
   currentWeight: WeightSample | null
   weightSeries: WeightSample[]
   loading: boolean
+  /** Apple Health is available AND connected — not "this window had activity". */
+  healthReady: boolean
 }) {
   const n = RANGE_DAYS[range]
   const isAvg = range !== 'day'
@@ -226,9 +236,14 @@ function Body({
         </div>
       )}
 
-      {/* Apple Health is optional — it only adds active energy + weight. Kept to
-          one line: the Out breakdown above already says "basal". */}
-      {outKnown && !summary.hasActive && (
+      {/* Apple Health is optional — it only adds active energy + weight. Shown
+          only when Health genuinely ISN'T connected (Dispatch's 07-15 TRIAGE
+          #3): keying this off `hasActive` meant any zero-activity window got
+          told to connect Health it already had connected — every rest day, and
+          far more visible now the card renders on past days too. When Health IS
+          connected a quiet day needs no caption; the Out breakdown above
+          already reads "N basal" with no active term. Kept to one line. */}
+      {outKnown && !healthReady && (
         <p className="mt-2 text-[10px] leading-tight text-slate-600">
           Out is basal only — connect Apple Health in Settings for active calories and weight.
         </p>
