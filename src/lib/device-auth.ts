@@ -93,6 +93,20 @@ export async function enrollDevice(approval?: string): Promise<EnrollResult> {
   }
 }
 
+let enrollOnce: Promise<EnrollResult> | null = null
+
+/**
+ * One background enrollment per page load, shared by DeviceGate and the
+ * api.ts header builder, so a new device's first /api call waits for its
+ * key instead of racing ahead without one (and tripping the pairing
+ * screen while enrollment is still in flight).
+ */
+export function ensureEnrolled(): Promise<EnrollResult> {
+  if (getDeviceKey()) return Promise.resolve('ok')
+  if (!enrollOnce) enrollOnce = enrollDevice()
+  return enrollOnce
+}
+
 /**
  * Called by api.ts on any 401 whose body says the device isn't paired.
  * Drops a stale key and tells DeviceGate to show the pairing screen.

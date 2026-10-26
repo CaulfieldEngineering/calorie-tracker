@@ -14,7 +14,7 @@ import {
   noteSuccess as noteCircuitSuccess,
 } from './circuit-breaker'
 import { getAccessToken } from './supabase-client'
-import { getDeviceKey, noteUnauthorized } from './device-auth'
+import { ensureEnrolled, getDeviceKey, noteUnauthorized } from './device-auth'
 
 /**
  * Attach Authorization: Bearer <jwt> to outgoing requests when
@@ -32,6 +32,7 @@ async function withAuthHeader(headers: HeadersInit | undefined): Promise<Headers
   const token = await getAccessToken()
   // 2026-10-26 lockdown — every /api call carries this device's key
   // (src/lib/device-auth.ts, api/_lib/access.ts).
+  if (!getDeviceKey()) await ensureEnrolled()
   const deviceKey = getDeviceKey()
   if (!token && !deviceKey) return headers
   const merged: Record<string, string> = {}

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   DEVICE_UNPAIRED_EVENT,
   enrollDevice,
+  ensureEnrolled,
   formatDeviceCode,
   getDeviceId,
   getDeviceKey,
@@ -22,7 +23,7 @@ export function DeviceGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
     if (!getDeviceKey()) {
-      void enrollDevice().then((r) => {
+      void ensureEnrolled().then((r) => {
         if (!cancelled && r === 'approval_required') setNeedsPairing(true)
       })
     }
@@ -43,6 +44,15 @@ function PairingScreen() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const deviceCode = formatDeviceCode(getDeviceId())
+
+  async function retryAuto() {
+    setBusy(true)
+    setError(null)
+    const r = await enrollDevice()
+    setBusy(false)
+    if (r === 'ok') window.location.reload()
+    else setError(r === 'error' ? 'Could not reach the server. Try again.' : 'This device needs an approval code.')
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -97,6 +107,14 @@ function PairingScreen() {
             {busy ? 'Pairing…' : 'Pair'}
           </button>
         </form>
+        <button
+          type="button"
+          onClick={() => void retryAuto()}
+          disabled={busy}
+          className="w-full text-xs text-slate-500 underline-offset-2 hover:underline"
+        >
+          Try again without a code
+        </button>
       </div>
     </div>
   )
