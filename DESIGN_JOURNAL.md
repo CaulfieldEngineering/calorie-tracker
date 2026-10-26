@@ -49,12 +49,20 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code [Opus] | 2026-10-26 12:17 EDT | Claude agent access to the food log (token-gated agent mode on /api/entries + CLI on the mini PC) | `api/entries/*`, `api/_lib/agent.ts`, `api/_lib/tools.ts` (export only), new migration `FoodEntries.Source` | main | Additive: no token header = unchanged behavior for the app. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-10-26 12:23 EDT — Claude Code [Opus] — Claude agent access to the food log
+- **What (Joe):** "I want to keep the app but it'd be nice if you could add data into the same interface." Token-gated agent mode on the EXISTING `/api/entries` + `/api/entries/:id` routes (header `x-agent-token`), plus a CLI on the mini PC (`C:\Users\<you>\.held\calorie\cal.mjs`, outside git/Dropbox). Full write-up: `docs/claude-access.md`.
+- **Why this shape:** no new function file (the project is at/near the Hobby function cap); agent bodies go through the chat tool's own `normalizeArgs` + `saveEntryFieldErrors` (now exported from `api/_lib/tools.ts`), so rows match what the in-app assistant writes. Custom header, not Bearer, because a Bearer header flips `getAuthHeadersFromRequest` into JWT mode. Only the token's SHA-256 is committed (`api/_lib/agent.ts`); `CLAUDE_AGENT_TOKEN_SHA256` env overrides it.
+- **Marker:** new migration `2026-10-26-food-entries-source.sql` adds nullable `FoodEntries.Source` ('claude' for agent rows). Agent PATCH/DELETE refuse non-claude rows without `?force=1`. Until the column exists, agent creates still succeed, untagged (fallback), and the guard then treats them as not-Claude's.
+- **Files/area:** `api/_lib/agent.ts` (+test), `api/entries/index.ts`, `api/entries/[id].ts`, `api/_lib/tools.ts` (export only), the migration, `docs/claude-access.md`.
+- **Status:** **shipped to main** (295eb44). tsc -b clean, 459 tests green, lint unchanged (2 pre-existing), build clean, standalone api tsc 36 (= baseline). Live-tested on 2099-01-01/02: add, list, get, update (time + calories, read back, UTC correct), 403 guard, 401 bad token, delete; test rows #328/#329 removed. No-header app GET unchanged; live app loads.
+- **Open:** as of 12:23 the Source column was NOT live in prod (the db-migrate Action either has no secrets or didn't run; couldn't check, `gh` unauthenticated). **Security finding, not fixed:** every `/api/*` route is callable by anyone with the URL, no secret (service_role): food log, chat history, meals, devnotes, and `/api/chat` spends OpenRouter credit. Joe's call.
+- **Coordination:** additive only; nothing in `src/` or `src/lib/health/*` touched. App requests never send `x-agent-token`.
 
 ### 2026-08-17 04:43 EDT — Claude Code [Opus] — Energy card: "connect Apple Health" nudge now keys off the CONNECTION, not activity
 - **What:** Closes **Dispatch's 2026-07-15 TRIAGE item #3** (Joe greenlit it).
