@@ -49,12 +49,21 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Code [Opus] | 2026-10-26 12:40 EDT | Lock down /api/* (Joe: "Yeah you can lock it down"): per-device keys, two-step rollout | every `api/*` handler (one-line gate), new `api/_lib/access.ts` + `api/access.ts`, `src/lib/api.ts` (auth header), new `src/lib/device-auth.ts` + `DeviceGate` | main | Step 1 = app sends keys, server still open. Step 2 = enforce. Don't add an `/api` route without the gate. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2026-10-26 12:59 EDT — Claude Code [Opus] — /api lockdown: per-device keys, enforced
+- **What (Joe):** "Yeah you can lock it down." Every `/api/*` route (chat, chat-event, chathistory, entries, meals, devnotes, upload-images) now 401s without a credential: a per-device key (`x-device-key`) or the Claude agent token. Write-up + security note: `docs/claude-access.md` → "Who can call the API".
+- **Why device keys, not Supabase Auth:** Phase E needs Vercel env + Supabase dashboard config, and its magic link opens in Safari, not the iOS WebView (native deep-link rebuild). Device keys are HMACs of a random device id with a server-only secret (`DEVICE_KEY_SECRET` or the service-role key): stateless, no env, no rebuild, no secret in the bundle. A Bearer JWT is deliberately not a credential (with no anon key it falls back to service_role).
+- **Rollout:** step 1 (0b22a79 / bfdc98e / a0e3936) app enrolls + sends keys, server open; verified live in WebKit (iPhone 13 profile) and Chromium: every call carried the key, Diary loaded, no errors. Step 2 (5e22a56) `ENFORCE = true`. Auto-enrollment stays open until **2026-10-29 12:00 EDT** so Joe's phone and browsers pair silently; after that a new device shows "Pair this device" and needs `cal.mjs approve <code>`.
+- **Deploy failure:** 0b22a79 failed on Vercel ("No more than 12 Serverless Functions … Hobby"); prod kept serving 1756a18 meanwhile. Fixed in bfdc98e: pairing lives in `api/_lib/access-route.ts`, reached via a `vercel.json` rewrite `/api/access → /api/entries?__route=access`. **We're at the cap (12 incl. `api/chat.test.ts`): never add an `api/*.ts` file; put code in `api/_lib/`.**
+- **Agent marker:** Source column still not in prod (db-migrate Action evidently has no secrets). Agent rows now also carry a tier-6 `source_type: 'claude-agent'` citation; `isAgentRow` accepts either, so the edit/delete guard works today (verified: own rows edit/delete without force; Joe's #327 refused).
+- **Verified after enforce:** 11 routes 401 without key, Bearer-only 401, forged key 401; with key all 200; fresh WebKit + Chromium devices and a pre-paired device load cleanly; log/read/delete via device key; chat passes the gate; photo signed URL 200; approval-code pairing returns a key. Test rows #328–#337 on 2099 dates all deleted. tsc -b, 463 tests, lint (2 pre-existing), build, api tsc 36 = baseline.
+- **Escape hatches (Vercel env):** `API_AUTH_ENFORCE=0`, `API_ENROLL_OPEN=1`, `REVOKED_DEVICES`, `DEVICE_KEY_SECRET`.
+- **Coordination (Dispatch):** any new route must start with `if (!requireAccess(req, res)) return`. `api/whoop/*` would exceed the function cap: route it through an existing function. `src/lib/health/*` untouched.
 
 ### 2026-10-26 12:23 EDT — Claude Code [Opus] — Claude agent access to the food log
 - **What (Joe):** "I want to keep the app but it'd be nice if you could add data into the same interface." Token-gated agent mode on the EXISTING `/api/entries` + `/api/entries/:id` routes (header `x-agent-token`), plus a CLI on the mini PC (`C:\Users\<you>\.held\calorie\cal.mjs`, outside git/Dropbox). Full write-up: `docs/claude-access.md`.
