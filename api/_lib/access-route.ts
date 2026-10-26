@@ -4,6 +4,7 @@ import {
   checkApprovalCode,
   deviceKeyFor,
   enforcing,
+  enrollmentOpen,
   identifyCaller,
   isDeviceId,
 } from './access.js'
@@ -44,6 +45,7 @@ export async function accessHandler(req: VercelRequest, res: VercelResponse) {
       }
       res.status(200).json({
         enforcing: enforcing(),
+        enrollmentOpen: enrollmentOpen(),
         caller: caller.ok ? caller.who : caller.error,
         ...(caller.ok && caller.deviceId ? { deviceId: caller.deviceId } : {}),
       })
@@ -58,7 +60,7 @@ export async function accessHandler(req: VercelRequest, res: VercelResponse) {
         return
       }
       const approved = checkApprovalCode(id, body.approval)
-      if (enforcing() && !approved) {
+      if (!enrollmentOpen() && !approved) {
         res.status(403).json({
           error: body.approval ? 'wrong_approval_code' : 'approval_required',
           message: 'This device needs an approval code.',

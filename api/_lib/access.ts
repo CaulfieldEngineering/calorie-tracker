@@ -30,13 +30,30 @@ import { agentAuth } from './agent.js'
  * changing DEVICE_KEY_SECRET revokes all of them.
  */
 
-/** Step 2 of the rollout flips this to true. */
-const ENFORCE = false
+/** Step 2 of the rollout (2026-10-26): data routes require a key. */
+const ENFORCE = true
+
+/**
+ * Until this instant a device WITHOUT a key can still enroll itself with no
+ * approval code, so Joe's phone and browsers pick up a key silently the next
+ * time he opens the app, instead of meeting a pairing screen. After it,
+ * enrollment needs an approval code from Claude. Trade-off, stated plainly:
+ * until then someone who read the bundle could also enroll; the window is
+ * kept short for that reason.
+ */
+const ENROLL_OPEN_UNTIL = Date.parse('2026-10-29T12:00:00-04:00')
 
 export function enforcing(): boolean {
   if (process.env.API_AUTH_ENFORCE === '0') return false
   if (process.env.API_AUTH_ENFORCE === '1') return true
   return ENFORCE
+}
+
+/** May a device get a key without an approval code right now? */
+export function enrollmentOpen(now = Date.now()): boolean {
+  if (process.env.API_ENROLL_OPEN === '1') return true
+  if (process.env.API_ENROLL_OPEN === '0') return false
+  return !enforcing() || now < ENROLL_OPEN_UNTIL
 }
 
 const DEVICE_ID_RE = /^[0-9A-HJKMNP-TV-Z]{10}$/

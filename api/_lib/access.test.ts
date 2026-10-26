@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
 import {
   approvalCodeFor,
+  enrollmentOpen,
   checkApprovalCode,
   deviceKeyFor,
   identifyCaller,
@@ -73,4 +74,17 @@ describe('device keys', () => {
     expect(identifyCaller({ headers: { 'x-agent-token': 'tok' } })).toEqual({ ok: true, who: 'agent' })
     expect(identifyCaller({ headers: { 'x-agent-token': 'nope' } }).ok).toBe(false)
   })
+})
+
+it('enrollment window: open before the cutoff, closed after, env overrides', () => {
+  delete process.env.API_AUTH_ENFORCE
+  delete process.env.API_ENROLL_OPEN
+  expect(enrollmentOpen(Date.parse('2026-10-27T00:00:00Z'))).toBe(true)
+  expect(enrollmentOpen(Date.parse('2026-10-30T00:00:00Z'))).toBe(false)
+  process.env.API_ENROLL_OPEN = '1'
+  expect(enrollmentOpen(Date.parse('2027-01-01T00:00:00Z'))).toBe(true)
+  delete process.env.API_ENROLL_OPEN
+  process.env.API_AUTH_ENFORCE = '0'
+  expect(enrollmentOpen(Date.parse('2027-01-01T00:00:00Z'))).toBe(true)
+  delete process.env.API_AUTH_ENFORCE
 })
