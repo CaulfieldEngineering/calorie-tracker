@@ -49,6 +49,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code [Opus] | 2026-10-26 12:40 EDT | Lock down /api/* (Joe: "Yeah you can lock it down"): per-device keys, two-step rollout | every `api/*` handler (one-line gate), new `api/_lib/access.ts` + `api/access.ts`, `src/lib/api.ts` (auth header), new `src/lib/device-auth.ts` + `DeviceGate` | main | Step 1 = app sends keys, server still open. Step 2 = enforce. Don't add an `/api` route without the gate. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---

@@ -14,6 +14,7 @@ import {
   noteSuccess as noteCircuitSuccess,
 } from './circuit-breaker'
 import { getAccessToken } from './supabase-client'
+import { getDeviceKey, noteUnauthorized } from './device-auth'
 
 /**
  * Attach Authorization: Bearer <jwt> to outgoing requests when
@@ -29,14 +30,18 @@ import { getAccessToken } from './supabase-client'
  */
 async function withAuthHeader(headers: HeadersInit | undefined): Promise<HeadersInit | undefined> {
   const token = await getAccessToken()
-  if (!token) return headers
+  // 2026-10-26 lockdown — every /api call carries this device's key
+  // (src/lib/device-auth.ts, api/_lib/access.ts).
+  const deviceKey = getDeviceKey()
+  if (!token && !deviceKey) return headers
   const merged: Record<string, string> = {}
   if (headers) {
     if (headers instanceof Headers) headers.forEach((v, k) => (merged[k] = v))
     else if (Array.isArray(headers)) for (const [k, v] of headers) merged[k] = v
     else Object.assign(merged, headers)
   }
-  merged.Authorization = `Bearer ${token}`
+  if (token) merged.Authorization = `Bearer ${token}`
+  if (deviceKey) merged['x-device-key'] = deviceKey
   return merged
 }
 
@@ -268,6 +273,7 @@ async function request<T>(
         // AuthGate's normal redirect path catches the signed-out
         // state on the next render.
         const text = await res.text().catch(() => '')
+        noteUnauthorized(text)
         throw new Error(`${label} (401): ${text.slice(0, 200) || 'unauthorized'}`)
       }
       if (!res.ok) {
@@ -484,6 +490,7 @@ export async function postChatStream(
       // signed-out state on the next render rather than reaching
       // into the router here.
       const text = await res.text().catch(() => '')
+      noteUnauthorized(text)
       throw new Error(`chat (401): ${text.slice(0, 200) || 'unauthorized'}`)
     }
     if (!res.ok) {

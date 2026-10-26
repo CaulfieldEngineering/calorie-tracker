@@ -1,7 +1,10 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { deleteRecord, getAuthHeadersFromRequest, tableIds, updateRecord } from '../_lib/supabase.js'
+import { requireAccess } from '../_lib/access.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   const id = Number(req.query.id)
   if (!Number.isFinite(id)) {
     res.status(400).json({ error: 'invalid id' })

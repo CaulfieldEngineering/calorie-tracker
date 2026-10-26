@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createRecord, getAuthHeadersFromRequest, tableIds } from './_lib/supabase.js'
+import { requireAccess } from './_lib/access.js'
 
 /**
  * POST /api/chat-event
@@ -47,6 +48,8 @@ function isFoodEntrySnapshot(v: unknown): v is Record<string, unknown> {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
     return

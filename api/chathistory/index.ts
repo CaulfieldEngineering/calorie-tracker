@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { getAuthHeadersFromRequest, listAllRecords, tableIds } from '../_lib/supabase.js'
+import { requireAccess } from '../_lib/access.js'
 
 /** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
 export const config = { maxDuration: 30 }
@@ -20,6 +21,8 @@ export const config = { maxDuration: 30 }
  * propagate.
  */
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'method not allowed' })
     return

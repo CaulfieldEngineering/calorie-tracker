@@ -8,6 +8,7 @@ import {
   uploadDataUrl,
   type NocoAttachmentMeta,
 } from '../_lib/supabase.js'
+import { requireAccess } from '../_lib/access.js'
 
 /**
  * GET    /api/meals/:id  — single meal row.
@@ -17,6 +18,8 @@ import {
  * DELETE /api/meals/:id  — remove the saved meal.
  */
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   const id = Number(req.query.id)
   if (!Number.isFinite(id)) {
     res.status(400).json({ error: 'invalid id' })

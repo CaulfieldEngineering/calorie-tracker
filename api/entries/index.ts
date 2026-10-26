@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { createRecord, getAuthHeadersFromRequest, listAllRecords, listRecords, tableIds } from '../_lib/supabase.js'
 import { localDayToUtcRange } from '../_lib/time.js'
 import { AGENT_SOURCE, agentAuth, buildAgentCreate, isMissingSourceColumn } from '../_lib/agent.js'
+import { requireAccess } from '../_lib/access.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
@@ -50,6 +51,8 @@ function parseOffsetMinutes(raw: unknown): number | null {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   try {
     const tableId = tableIds.foodEntries()
     const auth = getAuthHeadersFromRequest(req)

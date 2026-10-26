@@ -28,6 +28,7 @@ import {
   type SupaAuth,
 } from './_lib/supabase.js'
 import { TOOLS as RAW_TOOLS, executeTool, formatEntryLine, formatMealLine, type ToolResult } from './_lib/tools.js'
+import { requireAccess } from './_lib/access.js'
 
 /**
  * #190 — TOOLS with cache_control on the last entry. Marks the end
@@ -1784,6 +1785,8 @@ function slimToolResultForModel(result: ToolResult): ToolResult {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'method not allowed' })
     return

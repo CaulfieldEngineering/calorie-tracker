@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './contexts/AuthContext'
+import { DeviceGate } from './components/DeviceGate'
 import { installErrorReporter } from './lib/errorReporter'
 
 // Auto-file devnotes on uncaught errors (devnote #20). No-op in local dev
@@ -16,7 +17,10 @@ createRoot(document.getElementById('root')!).render(
         provider is a no-op and AuthGate stays permissive, so the
         single-user fallback behaviour is preserved. */}
     <AuthProvider>
-      <App />
+      {/* 2026-10-26 lockdown — pairs this device's API key (src/lib/device-auth.ts). */}
+      <DeviceGate>
+        <App />
+      </DeviceGate>
     </AuthProvider>
   </StrictMode>,
 )

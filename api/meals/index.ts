@@ -8,6 +8,7 @@ import {
   uploadDataUrl,
   type NocoAttachmentMeta,
 } from '../_lib/supabase.js'
+import { requireAccess } from '../_lib/access.js'
 
 /** 30s budget for retry-laden NocoDB reads (#103 follow-up). */
 export const config = { maxDuration: 30 }
@@ -27,6 +28,8 @@ export const config = { maxDuration: 30 }
  *   /food-entry attachments) so the new feature reuses one pipeline.
  */
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  // Every /api route requires a device key or the agent token (api/_lib/access.ts).
+  if (!requireAccess(req, res)) return
   try {
     const tableId = tableIds.meals()
     const auth = getAuthHeadersFromRequest(req)
