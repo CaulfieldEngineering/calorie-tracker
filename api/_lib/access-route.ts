@@ -6,10 +6,13 @@ import {
   enforcing,
   identifyCaller,
   isDeviceId,
-} from './_lib/access.js'
+} from './access.js'
 
 /**
- * Device pairing (see api/_lib/access.ts).
+ * Device pairing (see api/_lib/access.ts). Served at /api/access through a
+ * vercel.json rewrite into the entries function (/api/entries?__route=access)
+ * rather than as its own function file: the project is at Vercel Hobby's
+ * 12-function cap, and a 13th file made the 2026-10-26 deploy fail.
  *
  * GET  /api/access
  *   → { enforcing, caller } — what the server thinks of this request.
@@ -19,7 +22,7 @@ import {
  *   → { key } — not enforcing: issued to anyone (step-1 auto-enroll);
  *     enforcing: only with the matching approval code, else 403.
  */
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export async function accessHandler(req: VercelRequest, res: VercelResponse) {
   try {
     const caller = identifyCaller(req)
 
