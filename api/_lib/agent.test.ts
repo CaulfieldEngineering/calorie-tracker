@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
-import { agentAuth, buildAgentCreate, buildAgentPatch, isMissingSourceColumn } from './agent'
+import { agentAuth, buildAgentCreate, buildAgentPatch, isAgentRow, isMissingSourceColumn } from './agent'
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 
@@ -57,13 +57,19 @@ describe('buildAgentCreate', () => {
 
   it('serializes citations like the chat tool', () => {
     const r = buildAgentCreate({ ...base, citations: [{ tier: 4, title: 'USDA FDC' }] })
-    expect(r.fields?.Citations).toBe(JSON.stringify([{ tier: 4, title: 'USDA FDC' }]))
+    const cites = JSON.parse(r.fields?.Citations as string)
+    expect(cites[0]).toEqual({ tier: 4, title: 'USDA FDC' })
+    expect(cites[1].source_type).toBe('claude-agent')
+    expect(isAgentRow({ Citations: r.fields?.Citations })).toBe(true)
+    expect(isAgentRow({ Source: 'claude' })).toBe(true)
+    expect(isAgentRow({ Citations: JSON.stringify([{ tier: 3, title: 'x' }]) })).toBe(false)
+    expect(isAgentRow({})).toBe(false)
   })
 })
 
 describe('buildAgentPatch', () => {
   it('only maps known fields and cannot touch Source', () => {
-    const r = buildAgentPatch({ calories: 500, Source: null, source: 'x' })
+    const r = buildAgentPatch({ calories: 500, Source: null, source: 'x', citations: [] })
     expect(r.fields).toEqual({ Calories: 500 })
   })
 

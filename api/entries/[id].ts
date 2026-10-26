@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { deleteRecord, getAuthHeadersFromRequest, listRecords, tableIds, updateRecord } from '../_lib/supabase.js'
-import { AGENT_SOURCE, agentAuth, buildAgentPatch } from '../_lib/agent.js'
+import { agentAuth, buildAgentPatch, isAgentRow } from '../_lib/agent.js'
 import { requireAccess } from '../_lib/access.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -75,7 +75,7 @@ async function handleAgent(
   }
 
   const force = req.query.force === '1' || req.query.force === 'true'
-  if (before.Source !== AGENT_SOURCE && !force) {
+  if (!isAgentRow(before) && !force) {
     res.status(403).json({
       error: `entry ${id} was not created by Claude; refusing without force=1 (only when Joe asks)`,
     })

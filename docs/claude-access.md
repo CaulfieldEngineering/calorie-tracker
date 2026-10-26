@@ -44,19 +44,69 @@ get <id> [--json]
 add <date> <meal> "<item>" <calories> [--protein N --carbs N --fat N] [--time HH:MM] [--desc "md"] [--confidence low|medium|high]
 update <id> [--item --desc --meal --calories --protein --carbs --fat --date --time] [--force]
 delete <id> [--force]
+approve <DEVICE-CODE>                    approval code for pairing one of Joe's devices
+access                                   is the API enforcing? who am I?
 ```
 
 Meal is breakfast, lunch, dinner, snack or drink. Default times: breakfast
 08:00, lunch 12:30, dinner 18:30, snack 15:00, drink 10:00. Omitted macros are
 sent as 0; pass real numbers. `CAL_BASE` env points it at another deployment.
 
-## Known open issue (not fixed here)
+## Who can call the API (lockdown, 2026-10-26)
 
-Every `/api/*` route is callable by anyone who knows the URL, with no secret:
-Supabase auth is off and the routes run as service_role, so the full food log,
-chat history, saved meals and dev notes can be read, changed or deleted, and
-`/api/chat` spends OpenRouter credit. Closing it needs the app itself to send a
-credential (Phase E login, or an app key), which is Joe's call.
+Joe: "Yeah you can lock it down." Before this, every `/api/*` route ran as
+Supabase service_role for anyone who knew the URL (food log, chat history,
+saved meals, dev notes; `/api/chat` also spends OpenRouter credit).
+
+**Now every route (`chat`, `chat-event`, `chathistory`, `entries`, `meals`,
+`devnotes`, `upload-images`) needs one of these, or it gets 401:**
+
+- **A device key**, header `x-device-key`, sent by the app on every request
+  (`src/lib/device-auth.ts`, attached in `withAuthHeader` in `src/lib/api.ts`).
+  Key = `<deviceId>.<HMAC-SHA256(secret, deviceId)>`, where the secret is
+  `DEVICE_KEY_SECRET` if set, else the server-only `SUPABASE_SERVICE_ROLE_KEY`.
+  Stateless: nothing stored server-side, no env var needed. Kept in
+  localStorage, so a paired device never asks again.
+- **The Claude agent token**, header `x-agent-token` (above).
+
+A Supabase `Authorization: Bearer` JWT does **not** count: with
+`SUPABASE_ANON_KEY` unset the adapter falls back to service_role for any
+Bearer header, so accepting one would be a bypass.
+
+**Why device keys and not Supabase Auth (Phase E).** Phase E needs Vercel env
+vars (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_ANON_KEY`) and
+Supabase dashboard settings, and its magic link opens in Safari, not in the iOS
+app's WebView, so the app never gets the session without a native deep-link
+rebuild. Plus the storage-RLS-before-JWT ordering gotcha. For a single-user
+app, a per-device key issued by the server is proportionate: no secret in the
+bundle, no rebuild (the iOS shell loads the production URL), no env changes.
+
+**Pairing.** `/api/access` (rewritten in `vercel.json` into the entries
+function, because the project is at Vercel Hobby's 12-function cap; a 13th
+file made deploy 0b22a79 fail; add no new `api/*.ts` files, put code in
+`api/_lib/`).
+- Until **2026-10-29 12:00 EDT** a device without a key gets one automatically
+  on first load. Joe's phone and browsers pair themselves silently the next
+  time he opens the app. (Trade-off: until then, someone who read the bundle
+  could enroll too. Kept short for that reason.)
+- After that, a new device, or one whose storage was wiped, shows **Pair this
+  device** with a device code like `ABCDE-FGHJK`. Joe gives Claude the code;
+  Claude runs `node cal.mjs approve ABCDE-FGHJK` and gives him the 8-character
+  approval code; he types it once. Codes are HMACs (40 bits), device-specific,
+  verified statelessly.
+
+**Escape hatches (Vercel env, no code change):** `API_AUTH_ENFORCE=0` turns
+enforcement off; `API_ENROLL_OPEN=1` reopens automatic enrollment;
+`REVOKED_DEVICES=ID1,ID2` revokes devices; setting or changing
+`DEVICE_KEY_SECRET` revokes every device key (all devices re-pair).
+
+**Supabase itself.** The live bundle contains no Supabase URL or anon key
+(Phase E env is unset). Direct REST and GraphQL calls without a key get 401.
+The `attachments` bucket is private (public object URLs return "Bucket not
+found"); photos load only through ~2h signed URLs the API hands to callers
+with a key. Tables have RLS with `owner_only` policies per the Phase C
+migration (not re-verified 2026-10-26: no DB access from the mini PC);
+service_role, which only the server holds, bypasses it.
 
 ## No "planned" entries
 

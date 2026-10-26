@@ -24,6 +24,28 @@ const COMMITTED_TOKEN_SHA256 = 'a9ec775bdf2689e8042828ae1aae2da8f2eb8f9f11667f14
 /** Value stamped into FoodEntries.Source for rows an agent created. */
 export const AGENT_SOURCE = 'claude'
 
+/**
+ * Second, schema-free marker: a citation every agent row carries. Citations
+ * are the app's existing "where did these numbers come from" field (shown
+ * only on chat cards, not in the Diary). It keeps the PATCH/DELETE guard
+ * working even before the Source column migration is applied.
+ */
+export const AGENT_CITATION = { tier: 6, title: 'Added by Claude (agent)', source_type: 'claude-agent' }
+
+/** Did an agent create this row? (Source column, or the citation marker.) */
+export function isAgentRow(row: Record<string, unknown>): boolean {
+  if (row.Source === AGENT_SOURCE) return true
+  let c = row.Citations
+  if (typeof c === 'string') {
+    try {
+      c = JSON.parse(c)
+    } catch {
+      return false
+    }
+  }
+  return Array.isArray(c) && c.some((x) => x && typeof x === 'object' && (x as { source_type?: unknown }).source_type === 'claude-agent')
+}
+
 export type AgentAuth = 'none' | 'ok' | 'bad'
 
 interface RequestLike {
@@ -76,6 +98,7 @@ export function buildAgentCreate(
     ai_confidence: ['low', 'medium', 'high'].includes(body.ai_confidence as string)
       ? body.ai_confidence
       : 'medium',
+    citations: [...(Array.isArray(body.citations) ? body.citations : []), AGENT_CITATION],
   }
   if (title) args.title = title
   const fields = normalizeArgs(args, undefined, false)
@@ -100,7 +123,10 @@ export function buildAgentPatch(
     if (typeof dt !== 'string' || !/(Z|[+-]\d{2}:?\d{2})$/.test(dt.trim())) errors.push('datetime (ISO with offset)')
   }
   if (errors.length) return { errors }
-  const fields = normalizeArgs(body, undefined, false)
+  // Citations are not patchable: replacing them would drop the agent marker.
+  const { citations: _c, ...rest } = body
+  void _c
+  const fields = normalizeArgs(rest, undefined, false)
   if (Object.keys(fields).length === 0) return { errors: ['nothing to update'] }
   return { fields }
 }
