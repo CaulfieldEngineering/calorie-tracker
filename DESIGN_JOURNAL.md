@@ -49,6 +49,7 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
+| Claude Code [Opus] | 2026-10-26 12:17 EDT | Claude agent access to the food log (token-gated agent mode on /api/entries + CLI on the mini PC) | `api/entries/*`, `api/_lib/agent.ts`, `api/_lib/tools.ts` (export only), new migration `FoodEntries.Source` | main | Additive: no token header = unchanged behavior for the app. |
 | Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---

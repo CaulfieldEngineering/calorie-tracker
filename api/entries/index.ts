@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, getAuthHeadersFromRequest, listAllRecords, tableIds } from '../_lib/supabase.js'
+import { createRecord, getAuthHeadersFromRequest, listAllRecords, listRecords, tableIds } from '../_lib/supabase.js'
 import { localDayToUtcRange } from '../_lib/time.js'
+import { AGENT_SOURCE, agentAuth, buildAgentCreate, isMissingSourceColumn } from '../_lib/agent.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
@@ -59,6 +60,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // mode is single-tenant by construction so the cache stays safe.
     const cacheable = auth.apikey === process.env.SUPABASE_SERVICE_ROLE_KEY
 
+    // Claude agent mode (docs/claude-access.md). No x-agent-token header =
+    // the app's normal path, unchanged. A wrong token is refused outright.
+    const agent = agentAuth(req)
+    if (agent === 'bad') {
+      res.status(401).json({ error: 'bad agent token' })
+      return
+    }
+
     if (req.method === 'GET') {
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
@@ -70,7 +79,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // still within TTL, serve immediately without touching the
       // database. Reduces throttle pressure during burst-load
       // scenarios (Diary range change + immediate refetch).
-      if (cacheable) {
+      // Agents always read live, so a read-back right after a write
+      // (possibly on another warm instance) is never served stale.
+      if (cacheable && agent !== 'ok') {
         const cached = cache.get(key)
         if (cached && now - cached.cachedAt < TTL_MS) {
           res.status(200).json({
@@ -112,6 +123,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const payload = { list: result.list, pageInfo: result.pageInfo }
       if (cacheable) cache.set(key, { payload, cachedAt: now })
       res.status(200).json(payload)
+      return
+    }
+
+    if (req.method === 'POST' && agent === 'ok') {
+      const built = buildAgentCreate((req.body ?? {}) as Record<string, unknown>)
+      if (built.errors) {
+        res.status(400).json({ error: `missing/invalid: ${built.errors.join(', ')}` })
+        return
+      }
+      let sourceMarked = true
+      let created: { Id: number }
+      try {
+        created = await createRecord<{ Id: number }>(tableId, built.fields, auth)
+      } catch (err) {
+        // FoodEntries.Source arrives via migration 2026-10-26; until it is
+        // applied, still log the entry rather than fail (same degrade-
+        // gracefully pattern as the ChatHistory token columns, #190).
+        if (!isMissingSourceColumn(err)) throw err
+        const { Source: _s, ...rest } = built.fields
+        void _s
+        sourceMarked = false
+        created = await createRecord<{ Id: number }>(tableId, rest, auth)
+      }
+      cache.clear()
+      // Read back so the caller sees exactly what the Diary will render.
+      const fetched = await listRecords<Record<string, unknown>>(tableId, {
+        where: `(Id,eq,${created.Id})`,
+        limit: 1,
+      }, auth)
+      res.status(201).json({
+        entry: fetched.list[0] ?? created,
+        source: sourceMarked ? AGENT_SOURCE : null,
+      })
       return
     }
 

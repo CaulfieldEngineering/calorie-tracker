@@ -513,7 +513,7 @@ export function normalizeDateTime(v: unknown, clientNowIso?: string): string {
  *   the diary), false for update_food_entry (we never want to silently
  *   reset an existing row's timestamp).
  */
-function normalizeArgs(
+export function normalizeArgs(
   args: Record<string, unknown>,
   clientNowIso?: string,
   defaultDateTime = false,
