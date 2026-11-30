@@ -11,6 +11,7 @@ import {
 import { listDevNotes } from '../lib/api'
 import { PageHeader } from '../components/PageHeader'
 import { HealthPanel } from '../components/HealthPanel'
+import { WeightCard } from '../components/WeightCard'
 import { DevNotesModal } from '../components/DevNotesModal'
 import { ExportDataButton } from '../components/ExportDataButton'
 import { WhatsNewModal } from '../components/WhatsNewModal'
@@ -300,6 +301,8 @@ export function SettingsPage() {
               )}
             </div>
           </section>
+
+          <WeightCard />
 
           <HealthPanel />
 

@@ -907,3 +907,45 @@ export async function updateMeal(id: number, patch: MealUpdateInput): Promise<Me
 export async function deleteMeal(id: number): Promise<void> {
   await request<void>(`/api/meals/${id}`, { method: 'DELETE' }, 'deleteMeal')
 }
+
+/** One weight reading (WeightSamples). `lbs` is computed by the server from Weight_kg. */
+export interface WeightRow {
+  Id: number
+  Date: string
+  Weight_kg: number
+  lbs: number
+  Source?: string | null
+}
+
+export async function listWeights(params: { from?: string; to?: string; offsetMinutes?: number } = {}): Promise<WeightRow[]> {
+  const search = new URLSearchParams()
+  if (params.from) search.set("from", params.from)
+  if (params.to) search.set("to", params.to)
+  if (typeof params.offsetMinutes === "number") search.set("offsetMinutes", String(params.offsetMinutes))
+  const json = await request<{ list?: WeightRow[] }>(`/api/weights?${search}`, {}, "listWeights")
+  return json.list ?? []
+}
+
+export async function addWeight(input: { date: string; lbs: number; source?: string }): Promise<WeightRow> {
+  const json = await request<{ entry: WeightRow }>(
+    "/api/weights",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) },
+    "addWeight",
+  )
+  return json.entry
+}
+
+export async function deleteWeight(id: number): Promise<void> {
+  await request<unknown>(`/api/weights/${id}`, { method: "DELETE" }, "deleteWeight")
+}
+
+/** Apple Health readings up to the server (idempotent by HealthKit uuid). */
+export async function uploadWeightSamples(samples: Array<{ uuid: string; date: string; kg: number; source?: string }>): Promise<number> {
+  if (!samples.length) return 0
+  const json = await request<{ added: number }>(
+    "/api/weights",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ samples }) },
+    "uploadWeightSamples",
+  )
+  return json.added
+}

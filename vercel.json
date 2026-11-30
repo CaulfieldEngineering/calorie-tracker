@@ -3,6 +3,8 @@
   "framework": "vite",
   "rewrites": [
     { "source": "/api/access", "destination": "/api/entries?__route=access" },
+    { "source": "/api/weights", "destination": "/api/entries?__route=weights" },
+    { "source": "/api/weights/:id", "destination": "/api/entries?__route=weights&id=:id" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "headers": [

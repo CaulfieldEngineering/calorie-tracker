@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { health, type WeightSample } from './index'
+import { uploadWeightSamples } from '../api'
 import type { DailyEnergy, EnergyGoal } from './energy-balance'
 import { isEnergyDemo, isHealthConnected, getHealthLastSync } from './connection'
 import { ageFromBirthDate, computeBmr, lbToKg } from './bmr-calculator'
@@ -193,6 +194,8 @@ export function useEnergyData(windowDays: number): EnergyData {
         // without an Apple Watch, and the BMR estimate is authoritative here.
         for (const r of energyRes.active) activeByDay.set(r.day, r.kcal)
         weights = w
+        // Keep the server weight log in step with Apple Health (idempotent by sample uuid).
+        void uploadWeightSamples(w.map((x) => ({ uuid: x.uuid, date: x.date, kg: x.kg, source: x.source ?? 'Apple Health' }))).catch(() => {})
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       }
