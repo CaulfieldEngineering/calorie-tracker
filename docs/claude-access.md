@@ -113,3 +113,11 @@ service_role, which only the server holds, bypasses it.
 The app has no planned-vs-logged concept: every row is a logged entry and
 counts toward the day. Don't add meal-plan rows for future days unless Joe
 wants them counted as eaten.
+
+## Weights, saved foods, totals, chat (2026-11-30)
+
+Joe: "We need a way for you to check my weight. The app should have it too. We need a way for you to both read and write to and from the app."
+
+- **Weights:** `/api/weights` and `/api/weights/:id` (rewritten into the entries function by `vercel.json`, which stays at the 12-function cap; code in `api/_lib/weights-route.ts`). Table `WeightSamples` (Weight_kg, Date, Source, HKUUID). The API speaks pounds and kilograms. A device key or the agent token, like every route. The app has a Weight card in Settings (log, trend, delete); with Apple Health connected, the readings it reads are uploaded to the same table by sample uuid. The app reads weight from Apple Health and does not write weight back to it.
+- **cal.mjs** (on the mini PC, `C:\Users\<you>\.held\calorie\`): `weight list [from] [to] [--all] [--json]`, `weight add <date> <lbs> [note]`, `weight update <id> [--lbs N --date D]`, `weight delete <id>`, `totals <date>` (kcal, macros, by meal, latest weight), `foods list [search]`, `foods add "<name>" <calories> [--protein N --carbs N --fat N --tags a,b]`, `foods delete <id>`, `chat [n]` (last assistant messages), plus the entry commands above.
+- **Not on the server:** targets and goals (calorie target, height, birth date) live in the phone app local settings; there is no table for them yet, so `totals` gives what was eaten, not the target.
