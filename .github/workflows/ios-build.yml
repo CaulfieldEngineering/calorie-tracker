@@ -55,6 +55,12 @@ jobs:
           npm run build
           npx cap sync ios
 
+      - name: Put the Apple team id into the Xcode project
+        # The repo is public: the project carries a placeholder, the id lives in the IOS_TEAM_ID secret.
+        env:
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: sed -i '' "s/__TEAM_ID__/$TEAM_ID/g" ios/App/App.xcodeproj/project.pbxproj
+
       - name: Import signing certificate and provisioning profiles
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
