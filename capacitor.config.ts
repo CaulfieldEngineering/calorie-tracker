@@ -3,7 +3,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 /**
  * iOS shell configuration.
  *
- * server.url points the WebView at the app on Joe's mini PC (since 2026-11-30, tailnet only, HTTPS from tailscale serve; Tailscale must be on), so the
+ * server.url points the WebView at the PRODUCTION Vercel deployment, so the
  * app content updates on every `git push` with no native rebuild, no Mac,
  * no cable. The native shell only needs rebuilding when this config, the
  * app icon, or native plugins change — and that happens in GitHub Actions
@@ -19,8 +19,8 @@ const config: CapacitorConfig = {
   appName: 'Calorie Tracker',
   webDir: 'dist',
   server: {
-    url: 'https://<host>.<tailnet>.ts.net:8443',
-    allowNavigation: ['<host>.<tailnet>.ts.net'],
+    url: 'https://calorie-tracker-beta-gold.vercel.app',
+    allowNavigation: ['calorie-tracker-beta-gold.vercel.app'],
   },
   ios: {
     contentInset: 'never',
