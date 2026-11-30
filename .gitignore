@@ -37,3 +37,8 @@ data/
 
 # vite-plugin-pwa dev-server output
 dev-dist
+
+# local server (2026-11-30)
+/data/
+/server/dist/
+/logs/
