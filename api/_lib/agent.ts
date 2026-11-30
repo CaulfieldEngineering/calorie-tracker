@@ -103,6 +103,8 @@ export function buildAgentCreate(
   if (title) args.title = title
   const fields = normalizeArgs(args, undefined, false)
   fields.Source = AGENT_SOURCE
+  // Photos already uploaded through /api/upload-images (attachment metadata).
+  if (Array.isArray(body.photos) && body.photos.length) fields.Photos = body.photos
   return { fields }
 }
 
@@ -127,6 +129,7 @@ export function buildAgentPatch(
   const { citations: _c, ...rest } = body
   void _c
   const fields = normalizeArgs(rest, undefined, false)
+  if (Array.isArray((rest as { photos?: unknown }).photos)) fields.Photos = (rest as { photos: unknown[] }).photos
   if (Object.keys(fields).length === 0) return { errors: ['nothing to update'] }
   return { fields }
 }
