@@ -113,16 +113,3 @@ service_role, which only the server holds, bypasses it.
 The app has no planned-vs-logged concept: every row is a logged entry and
 counts toward the day. Don't add meal-plan rows for future days unless Joe
 wants them counted as eaten.
-
-## Moved to the mini PC (2026-11-30)
-
-The hosted Vercel app was up but its Supabase project stopped answering (every /api read failed with "fetch failed";
-free projects pause after inactivity, and the keys lived only in Vercel). The app now runs on the mini PC:
-`server/index.mjs` (scheduled task "Calorie Tracker", `scripts/register-task.ps1`), port 4495, on the tailnet at
-`http://<tailnet-ip>:4495` (`tailscale serve --bg --tcp 4495 tcp://127.0.0.1:4495`). Data: `data/tracker.sqlite`
-(not in git), photos in `data/files/`. `server/build.mjs` bundles the unchanged `api/` handlers with `api/_lib/local-db.ts`
-in place of Supabase and `api/_lib/hq-llm.ts` in place of OpenRouter (the assistant runs the local `claude -p`, Haiku or
-Sonnet, no API key). Rebuild after changes: `npm run build && node server/build.mjs`, then restart the task.
-`cal.mjs` defaults to `http://127.0.0.1:4495`. Devices enroll themselves (tailnet only; `API_ENROLL_OPEN=0` brings the
-pairing codes back). `scripts/import-from-vault.mjs` rebuilt the food log from the Food Log rows Health Sync kept in the
-vault (341 entries, same ids, usual meal times; no macros beyond what the vault held, no photos, no saved meals or weights).
