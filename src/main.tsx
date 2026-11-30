@@ -5,10 +5,12 @@ import App from './App.tsx'
 import { AuthProvider } from './contexts/AuthContext'
 import { DeviceGate } from './components/DeviceGate'
 import { installErrorReporter } from './lib/errorReporter'
+import { initSettingsSync } from './lib/settings-sync'
 
 // Auto-file devnotes on uncaught errors (devnote #20). No-op in local dev
 // unless localStorage.dev_report=1 — see installErrorReporter for the why.
 installErrorReporter()
+initSettingsSync()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -1,4 +1,5 @@
 import type { EnergyGoalType } from './health/energy-balance'
+import { pushSettingsSoon } from './settings-sync'
 
 /** Biological sex, as required by the Mifflin-St Jeor BMR formula. */
 export type Sex = 'male' | 'female'
@@ -96,6 +97,7 @@ export function loadSettings(): UserSettings {
   }
 }
 
-export function saveSettings(s: UserSettings): void {
+export function saveSettings(s: UserSettings, opts: { fromServer?: boolean } = {}): void {
   localStorage.setItem(KEY, JSON.stringify(s))
+  if (!opts.fromServer) pushSettingsSoon()
 }

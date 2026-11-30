@@ -33,7 +33,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         where: where || undefined,
         sort: '-CreatedAt',
       }, auth)
-      res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
+      // The app-settings row (api/_lib/settings-route.ts) is not a note.
+      const list = (result.list as Array<{ Type?: string }>).filter((r) => r.Type !== 'app-settings')
+      res.status(200).json({ list, pageInfo: result.pageInfo })
       return
     }
 

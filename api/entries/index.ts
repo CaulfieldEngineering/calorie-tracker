@@ -5,6 +5,7 @@ import { AGENT_SOURCE, agentAuth, buildAgentCreate, isMissingSourceColumn } from
 import { requireAccess } from '../_lib/access.js'
 import { accessHandler } from '../_lib/access-route.js'
 import { weightsHandler } from '../_lib/weights-route.js'
+import { settingsHandler } from '../_lib/settings-route.js'
 
 /**
  * Bump from the default 10s (Vercel Hobby) to 30s (#103 follow-up).
@@ -57,6 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.query.__route === 'access') return accessHandler(req, res)
   // /api/weights[/:id] (weight log) is rewritten here too; it does its own access check.
   if (req.query.__route === 'weights') return weightsHandler(req, res)
+  if (req.query.__route === 'settings') return settingsHandler(req, res)
   // Every /api route requires a device key or the agent token (api/_lib/access.ts).
   if (!requireAccess(req, res)) return
   try {
