@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, getAuthHeadersFromRequest, listAllRecords, updateRecord } from './supabase.js'
+import { createRecord, deleteRecord, getAuthHeadersFromRequest, listAllRecords, updateRecord } from './supabase.js'
 import { requireAccess } from './access.js'
 
 /**
@@ -13,6 +13,7 @@ import { requireAccess } from './access.js'
  *
  * GET /api/settings        -> { settings: {...} | null, updatedAt }
  * PUT /api/settings  {...} -> merges the given fields (validated), returns the stored settings
+ * DELETE /api/settings     -> removes the stored row (the next app open sends its local values up again)
  */
 export const SETTINGS_TYPE = 'app-settings'
 
@@ -85,6 +86,11 @@ export async function settingsHandler(req: VercelRequest, res: VercelResponse) {
       if (row) await updateRecord('DevNotes', row.Id, { Description: JSON.stringify(merged), UpdatedAt: now }, auth)
       else await createRecord('DevNotes', { Title: 'App settings (targets and profile)', Description: JSON.stringify(merged), Type: SETTINGS_TYPE, Status: 'internal' }, auth)
       res.status(200).json({ settings: merged, updatedAt: now })
+      return
+    }
+    if (req.method === 'DELETE') {
+      if (row) await deleteRecord('DevNotes', row.Id, auth)
+      res.status(200).json({ deleted: !!row })
       return
     }
     res.status(405).json({ error: 'method not allowed' })
