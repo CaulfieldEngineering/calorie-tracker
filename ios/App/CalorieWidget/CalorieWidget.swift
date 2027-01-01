@@ -161,7 +161,7 @@ struct CalorieWidgetView: View {
 
 extension View {
     @ViewBuilder func back(_ color: Color) -> some View {
-        if #available(iOSApplicationExtension 17.0, *) {
+        if #available(iOS 17.0, *) {
             containerBackground(color, for: .widget)
         } else {
             padding(14).background(color)
@@ -198,21 +198,21 @@ struct CameraQuickLaunchWidget: Widget {
 /// (AppDelegate.applicationDidBecomeActive).
 private func leave(_ url: String) { UserDefaults(suiteName: appGroup)?.set(url, forKey: "pendingWidgetDeepLink") }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, *)
 struct OpenCameraIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Camera"
     static let openAppWhenRun = true
     func perform() async throws -> some IntentResult { leave("calorietracker://camera"); return .result() }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, *)
 struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let openAppWhenRun = true
     func perform() async throws -> some IntentResult { leave("calorietracker://chat"); return .result() }
 }
 
-@available(iOSApplicationExtension 17.0, *)
+@available(iOS 17.0, *)
 struct CombinedCalorieWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "CombinedCalorieWidget", provider: Provider()) { entry in
@@ -237,6 +237,6 @@ struct CalorieWidgetBundle: WidgetBundle {
     var body: some Widget {
         CalorieWidget()
         CameraQuickLaunchWidget()
-        if #available(iOSApplicationExtension 17.0, *) { CombinedCalorieWidget() }
+        if #available(iOS 17.0, *) { CombinedCalorieWidget() }
     }
 }

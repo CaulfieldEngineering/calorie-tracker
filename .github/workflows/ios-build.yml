@@ -44,6 +44,7 @@ jobs:
           for i in $(seq 40); do grep -q READY "$RUNNER_TEMP/server.log" && break; sleep 1; done
           cat "$RUNNER_TEMP/server.log"
       - name: Build for a simulated iPhone
+        timeout-minutes: 20
         run: |
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=[x for k,g in sorted(json.load(sys.stdin)["devices"].items()) for x in g if "iPhone" in x["name"]]; pick=[x for x in d if x["name"] in ("iPhone 16e","iPhone 17e","iPhone 14","iPhone 13 Pro")] or d; print(pick[-1]["udid"])')
