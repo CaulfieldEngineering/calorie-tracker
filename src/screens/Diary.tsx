@@ -13,7 +13,7 @@ import { localDate, shiftDateString } from '../lib/time'
 import { deriveEntryTitle, type FoodEntry, type MealType, type NocoAttachmentMeta } from '../lib/types'
 import { Bar, Group, Head, n0, pop, push, Row, Screen, Swipe, Switch } from '../ui'
 import { clock, EntryForm, EntryScreen, list, MEALS } from './Entry'
-import { ProfileScreen } from './Settings'
+import { ProfileScreen, WeightScreen } from './Settings'
 import { Water } from './Water'
 
 const noon = (day: string) => new Date(`${day}T12:00:00`)
@@ -88,15 +88,15 @@ function Energy({ day }: { day: string }) {
   const d = useEnergyData(30)
   const one = d.days.find((x) => x.day === day)
   if (d.loading || !one) return null
-  const weights = d.weightSeries.filter((w) => localDate(new Date(w.date)) <= day)
-  const kg = weights.at(-1)?.kg
+  const kg = d.weightSeries.filter((w) => localDate(new Date(w.date)) === day).at(-1)?.kg
+  const weight = kg !== undefined && <Row name="Weight" value={`${health.kgToLb(kg).toFixed(1)} lb`} tone="strong" onClick={() => push(<WeightScreen />)} />
   const b = averageBalance([one], [], d.goal)
-  if (b.avgBurned === null) return <><Head title="Energy" /><Group><Row name="Calories burned" value="Not set up" onClick={() => push(<ProfileScreen />)} /></Group></>
+  if (b.avgBurned === null) return <><Head title="Energy" /><Group><Row name="Calories burned" value="Not set up" onClick={() => push(<ProfileScreen />)} />{weight}</Group></>
   const open = () => push(<BurnedScreen basal={b.avgBasal ?? 0} active={b.avgActive ?? 0} />)
   return <><Head title="Energy" /><Group>
     <Row name="Calories burned" value={n0(b.avgBurned)} tone="strong" onClick={open} />
     {b.avgNet !== null && <Row name={b.avgNet > 0 ? 'Surplus' : 'Deficit'} value={n0(Math.abs(b.avgNet))} tone="strong" />}
-    {kg !== undefined && <Row name="Weight" value={`${health.kgToLb(kg).toFixed(1)} lb`} tone="strong" />}
+    {weight}
   </Group></>
 }
 const BurnedScreen = ({ basal, active }: { basal: number; active: number }) => <Screen title="Calories burned"><Group><Row name="At rest" value={n0(basal)} tone="strong" /><Row name="Active" value={n0(active)} tone="strong" /><Row name="Total" value={n0(basal + active)} tone="strong" /></Group></Screen>

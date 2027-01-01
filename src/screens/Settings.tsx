@@ -13,7 +13,8 @@ import { useFresh, useOutbox, useSettings } from '../lib/hooks'
 import { drop, retry } from '../lib/outbox'
 import { ensureNotificationPermission, isNativeReminderPlatform, syncReminders } from '../lib/reminders'
 import { saveSettings, type MealReminder, type Sex, type UserSettings } from '../lib/settings'
-import { localDate } from '../lib/time'
+import { localDate, shiftDateString } from '../lib/time'
+import { weightTrend } from '../lib/weight-trend'
 import { Bar, Choice, Field, Group, Head, kept, num, pop, push, Row, Screen, Swipe, Switch } from '../ui'
 
 const save = (p: Partial<UserSettings>) => saveSettings(p)
@@ -81,7 +82,7 @@ export function ProfileScreen() {
   </Screen>
 }
 
-function WeightScreen() {
+export function WeightScreen() {
   const [rows, setRows] = useState<WeightRow[] | null>(null)
   const [lbs, setLbs] = useState(''), [day, setDay] = useState(localDate())
   const out = useOutbox()
@@ -90,13 +91,15 @@ function WeightScreen() {
   const mark = out.filter((i) => i.kind.startsWith('weight')).map((i) => i.key).join()
   useEffect(load, [load, mark])
   const v = num(lbs), ok = v !== null && v >= 40 && v <= 900 && !!day
-  const pts = [...(rows ?? [])].reverse().slice(-60)
-  const lo = Math.min(...pts.map((p) => p.lbs)), hi = Math.max(...pts.map((p) => p.lbs))
+  const from = shiftDateString(localDate(), -90)
+  const pts = weightTrend((rows ?? []).map((r) => ({ day: localDate(weighedAt(r)), lbs: r.lbs })).filter((r) => r.day >= from))
+  const lo = Math.min(...pts.map((p) => p.lbs)), hi = Math.max(...pts.map((p) => p.lbs)), t0 = Date.parse(pts[0]?.day ?? from), span = Date.parse(pts.at(-1)?.day ?? from) - t0 || 1
+  const x = (d: string) => 4 + ((Date.parse(d) - t0) / span) * 292, y = (v: number) => 76 - ((v - lo) / (hi - lo || 1)) * 72
   return <Screen title="Weight">
     <Group><Field name="Day" type="date" value={day} max={localDate()} onChange={(e) => setDay(e.target.value)} /><Field name="Weight" unit="lb" inputMode="decimal" value={lbs} placeholder="0.0" onChange={(e) => setLbs(e.target.value)} /></Group>
     <button className="btn main" style={{ marginTop: 12 }} disabled={!ok} onClick={async () => { if (await kept(() => addWeight(day, v!))) setLbs('') }}>Add</button>
-    {pts.length > 1 && <><Head title="Trend"><span>{lo.toFixed(1)} to {hi.toFixed(1)} lb</span></Head>
-      <svg viewBox="0 0 300 80" width="100%" role="img" aria-label="Weight over time" style={{ display: 'block' }}><polyline fill="none" stroke="var(--accent-ink)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={pts.map((p, i) => `${(i / (pts.length - 1)) * 300},${76 - ((p.lbs - lo) / (hi - lo || 1)) * 72}`).join(' ')} /></svg></>}
+    {pts.length > 1 && <><Head title="Trend"><span>{pts.at(-1)!.trend.toFixed(1)} lb</span></Head>
+      <svg viewBox="0 0 300 80" width="100%" role="img" aria-label="Weight over time" style={{ display: 'block' }}>{pts.map((p) => <circle key={p.day} cx={x(p.day)} cy={y(p.lbs)} r="1.5" fill="var(--line-strong)" />)}<polyline fill="none" stroke="var(--accent-ink)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={pts.map((p) => `${x(p.day)},${y(p.trend)}`).join(' ')} /></svg></>}
     {rows && rows.length > 0 && <><Head title="Readings" /><Group>{rows.slice(0, 60).map((r) => <Swipe key={r.Id} onDelete={() => { if (confirm('Delete this reading?')) void kept(() => deleteWeight(r.Id)) }}><Row name={weighedAt(r).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} value={`${r.lbs.toFixed(1)} lb`} tone="strong" /></Swipe>)}</Group></>}
   </Screen>
 }

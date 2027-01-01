@@ -16,6 +16,7 @@ get <id> [--json]
 add <date> <meal> "<item>" <calories> [--protein N --carbs N --fat N] [--time HH:MM] [--desc "md"] [--confidence low|medium|high]
 update <id> [--item --desc --meal --calories --protein --carbs --fat --date --time] [--force]
 delete <id> [--force]
+water list [date] | add <date> <oz> [--time HH:MM] | delete <id>     what Apple Health holds (as of the last time the app was open) and what was added
 approve <DEVICE-CODE>                    approval code for pairing a device
 access                                   is the API enforcing? who am I?
 ```
