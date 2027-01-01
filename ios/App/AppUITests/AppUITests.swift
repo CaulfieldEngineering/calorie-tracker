@@ -43,7 +43,10 @@ final class AppUITests: XCTestCase {
         let box = find("Message", .textView)
         box.tap()
         box.typeText(text)
+        Thread.sleep(forTimeInterval: 1)
         shot("keyboard")
+        XCTAssertFalse(app.buttons["Diary"].exists, "the tabs make room for the keyboard")
+        XCTAssertGreaterThan(find("Chat", .staticText).frame.minY, 40, "the title stays under the clock")
         tap("Send")
     }
 

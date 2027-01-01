@@ -16,10 +16,12 @@ function useKeyboard() {
     const v = window.visualViewport
     if (!v) return
     const fit = () => {
-      const up = window.innerHeight - v.height > 120
+      // innerHeight shrinks with the keyboard in the iPhone's web view; the page's own height does not.
+      const up = document.documentElement.clientHeight - v.height > 120
       document.documentElement.classList.toggle('kb', up)
       document.documentElement.style.setProperty('--vh', up ? `${v.height}px` : '100%')
       if (up) window.scrollTo(0, 0)
+      document.documentElement.style.setProperty('--vt', up ? `${v.offsetTop}px` : '0px')
     }
     v.addEventListener('resize', fit)
     v.addEventListener('scroll', fit)
