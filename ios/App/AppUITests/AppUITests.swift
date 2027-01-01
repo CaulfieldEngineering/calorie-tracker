@@ -94,6 +94,7 @@ final class AppUITests: XCTestCase {
         say("test cracker 95 cal")
         _ = find("Test Cracker", .any, begins: true)
         shot("chat-logged")
+        tap("Chat", .staticText) // beside the field: the keyboard goes, the tabs are back
         tap("Diary")
         tap("Greek Yogurt", begins: true)
         tap("Delete")
@@ -129,6 +130,8 @@ final class AppUITests: XCTestCase {
         control("start")
         app.launch()
         tap("Diary")
+        Thread.sleep(forTimeInterval: 8)
+        app.swipeUp()
         _ = find("Night Soup", .button, begins: true, 40)
         Thread.sleep(forTimeInterval: 8)
         shot("back-diary")

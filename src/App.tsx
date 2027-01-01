@@ -23,9 +23,15 @@ function useKeyboard() {
       if (up) window.scrollTo(0, 0)
       document.documentElement.style.setProperty('--vt', up ? `${v.offsetTop}px` : '0px')
     }
+    // A tap beside the fields puts the keyboard away, and the tabs are back. A scroll is cancelled before it is a pointerup.
+    const tap = (e: PointerEvent) => {
+      const el = document.activeElement
+      if (el instanceof HTMLElement && el.matches('input, textarea') && e.target instanceof Element && !e.target.closest('input, textarea, select, button, a, label')) el.blur()
+    }
+    document.addEventListener('pointerup', tap)
     v.addEventListener('resize', fit)
     v.addEventListener('scroll', fit)
-    return () => { v.removeEventListener('resize', fit); v.removeEventListener('scroll', fit) }
+    return () => { document.removeEventListener('pointerup', tap); v.removeEventListener('resize', fit); v.removeEventListener('scroll', fit) }
   }, [])
 }
 
