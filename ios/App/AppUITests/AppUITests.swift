@@ -92,7 +92,7 @@ final class AppUITests: XCTestCase {
         _ = find("Test Cracker", .any, begins: true)
         shot("chat-logged")
         tap("Diary")
-        tap("Toast", begins: true)
+        tap("Greek Yogurt", begins: true)
         tap("Delete")
         yes()
         tap("Turkey and Swiss", begins: true)
