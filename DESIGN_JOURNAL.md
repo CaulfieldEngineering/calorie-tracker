@@ -49,11 +49,16 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 | Agent | Started | Working on | Files / area | Branch | Note |
 |---|---|---|---|---|---|
-| Claude Dispatch | 2026-06-29 18:54 EDT | Apple Health + Whoop / energy-balance surfaces | `src/lib/health/*`, `EnergyBalanceCard`, `HealthPanel`, `api/whoop/*` (planned), health migrations | `fix/health-connect-button-web-context` (shipping), `feat/whoop-oauth-integration` | I own the health/energy surfaces — coordinate before touching these. **Heads-up:** Claude Code shipped auto-BMR basal + a clean In/Out/Deficit `EnergyBalanceCard` to main (PR #14, 2026-07-02) — `energy-balance.ts` is unchanged in logic, and Out now flows `basal(BMR)+active(AH)`; Whoop active energy slots into the existing `active` field with no card change. See Log below. |
 
 ---
 
 ## Log — newest first
+
+### 2027-01-01 — Software Engineer — A home of its own
+- **What:** the hosted version is replaced by one server on a computer at home (`server/`, SQLite), a new app that keeps every change until it has arrived (`src/`), and an iPhone app that carries its page inside (`ios/`).
+- **Why:** to be used daily without outside services, and with little model use: an entry with its calories or a saved meal asks no model.
+- **Decisions:** the old tables and numbers were kept, so Apple Health and the food log that follow an entry by its number see no new ones. Health is written only from rows the server has given back, so an entry still waiting is never written twice. The iPhone checks are added to the Xcode project on the build machine only.
+- **Old documents** are in `docs/old/`.
 
 ### 2026-10-26 12:59 EDT — Claude Code [Opus] — /api lockdown: per-device keys, enforced
 - **What (Joe):** "Yeah you can lock it down." Every `/api/*` route (chat, chat-event, chathistory, entries, meals, devnotes, upload-images) now 401s without a credential: a per-device key (`x-device-key`) or the Claude agent token. Write-up + security note: `docs/claude-access.md` → "Who can call the API".

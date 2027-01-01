@@ -16,12 +16,9 @@ Claude Dispatch). To stay coordinated:
 Keep entries tight: *what / why / files / status / coordination*. The journal is the
 "why & who", git is the "what".
 
-## Load-bearing gotchas (see `memory/` for the full set)
-- **`api/` is NOT typechecked** by `tsc -b` — an undefined-var/scope error there
-  reaches prod (it caused the #204 outage: every chat turn ReferenceError-crashed).
-  Run a standalone `tsc --noEmit` over the `api/` files before shipping anything under
-  `api/`.
-- **Supabase auth is off in prod** (single-user service_role). Apply the storage RLS
-  migration *before* enabling JWT auth or photos 403. Signed URLs expire ~2h.
-- **Chat model selection is an autonomous router** (provider-mixed
-  Gemini Flash / Sonnet / Opus), not a single default — work within it.
+## What to know first
+- `README.md` says what the parts are; `docs/home-server.md` how it runs; `docs/iphone-app.md` how a new version reaches the phone.
+- This repository is public: no private address, name, quote or health value in code, comments, tests or commits.
+- `npm test`, `npx tsc -b` and `node test/screens.mjs` before a push. `tsc -b` covers the server too.
+- Every change from the page goes through `src/lib/outbox.ts` with a request key. Apple Health is written only from rows the server has given back.
+- A target is only ever what was set. Nothing is guessed when there is none.

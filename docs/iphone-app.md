@@ -1,0 +1,14 @@
+# The iPhone app
+
+The page is inside the app (Capacitor); it talks to the home server at the address it was built with (the `HOME_URL` secret).
+
+- **Without a connection** every change is kept on the phone, shows at once as "Waiting to send", and goes up in order when the server answers. One the server refuses stays under Settings, "Not sent yet", until it is tried again or removed.
+- **Apple Health** is written only from what the server holds. Each food carries its entry's number, so it is written once, and follows an edit or a deletion. Weight and activity are read.
+- **Widgets**: today's totals, the chat and the camera.
+
+## A new version
+
+1. Push to `main`, or run "iPhone app" on any branch. It is used on a simulated iPhone against a made-up home server, offline too, and Apple Health is compared with the server entry by entry (`ios/App/AppUITests`, `ios/App/HealthChecks`); then it is built and signed. `ios-check` only tries it.
+2. `node ios/ci/publish.mjs <run id> <folder of the install page's repository>` puts it on its install page.
+
+`ios/ci/add-tests.rb` adds the checks to the Xcode project on the build machine, so the shipped project never holds them. The signing secrets are `IOS_*`; the profiles are "CalorieTracker AdHoc" and "Calorie Tracker Widget".
