@@ -80,6 +80,14 @@ jobs:
           run 13 HealthChecks/HealthChecks/testWaterOnceEach
           run 14 AppUITests/AppUITests/test7WaterGone
           run 15 HealthChecks/HealthChecks/testBottleGone
+      - name: Did the page ever fall over?
+        if: always()
+        run: |
+          xcrun simctl spawn "$DEVICE" log show --last 40m --style compact --predicate 'eventMessage CONTAINS[c] "WebContent" OR eventMessage CONTAINS[c] "WebProcess" OR eventMessage CONTAINS[c] "jetsam"' > "$RUNNER_TEMP/web.log" 2>&1 || true
+          grep -iE "terminat|crash|unresponsive|jetsam|reload|did ?exit" "$RUNNER_TEMP/web.log" | cut -c1-260 | head -40 || true
+          mkdir -p "$RUNNER_TEMP/pictures/logs"
+          ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -20 || true
+          for f in ~/Library/Logs/DiagnosticReports/*WebContent* ~/Library/Logs/DiagnosticReports/App-*; do [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/pictures/logs/"; done || true
       - name: Its pictures
         if: always()
         run: |

@@ -58,7 +58,11 @@ final class AppUITests: XCTestCase {
         _ = find("Message", .textView)
         shot("chat")
         tap("Diary")
+        _ = find("Water", .button)
         shot("diary")
+        Thread.sleep(forTimeInterval: 10) // a page that fell over would be back on Chat by now
+        _ = find("Water", .button)
+        shot("diary-still")
         tap("Settings")
         _ = find("Calories a day 1900", .button, begins: true)
         shot("settings")
