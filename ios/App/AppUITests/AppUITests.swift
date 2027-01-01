@@ -50,6 +50,15 @@ final class AppUITests: XCTestCase {
         tap("Send")
     }
 
+    /// A swipe moves the page: what was in sight is higher up than before.
+    func scrolls(_ what: String) {
+        let e = find(what, .staticText), was = e.frame.minY
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThan(e.frame.minY, was - 30, "the page scrolls under the finger: \(what)")
+        shot("scrolled-\(what)")
+    }
+
     func yes() {
         let ok = app.alerts.buttons["OK"]
         XCTAssertTrue(ok.waitForExistence(timeout: 8))
@@ -97,9 +106,11 @@ final class AppUITests: XCTestCase {
         tap("Chat", .staticText) // beside the field: the keyboard goes, the tabs are back
         tap("Diary")
         tap("Greek Yogurt", begins: true)
+        scrolls("Meal")
         tap("Delete")
         yes()
         tap("Turkey and Swiss", begins: true)
+        app.swipeDown()
         tap("Edit")
         let box = find("Calories", .textField)
         box.tap()
@@ -131,7 +142,7 @@ final class AppUITests: XCTestCase {
         app.launch()
         tap("Diary")
         Thread.sleep(forTimeInterval: 8)
-        app.swipeUp()
+        scrolls("Energy")
         _ = find("Night Soup", .button, begins: true, 40)
         Thread.sleep(forTimeInterval: 8)
         shot("back-diary")

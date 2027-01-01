@@ -41,8 +41,9 @@ export default function App() {
   return (
     <div className="shell">
       <NativeBridges />
-      <main className="view">
-        {TABS.map(([id, , , Tab]) => <div key={id} className="view" inert={id !== tab || stack.length > 0} style={{ position: 'absolute', inset: 0, visibility: id === tab ? 'visible' : 'hidden' }}><Tab /></div>)}
+      {/* A hidden tab is moved aside too: lying over the one in sight, it would catch the finger's scroll on the iPhone. */}
+      <main className="view" style={{ overflow: 'hidden' }}>
+        {TABS.map(([id, , , Tab]) => <div key={id} className="view" inert={id !== tab || stack.length > 0} style={{ position: 'absolute', inset: id === tab ? 0 : '0 -200% 0 200%', visibility: id === tab ? 'visible' : 'hidden' }}><Tab /></div>)}
         {stack.map((s, i) => <div key={i} style={{ position: 'absolute', inset: 0 }} inert={i < stack.length - 1}>{s}</div>)}
       </main>
       <nav className="tabs">{TABS.map(([id, name, Icon]) => <button key={id} aria-current={id === tab ? 'page' : undefined} onClick={() => go(id)}><Icon size={22} strokeWidth={1.75} /><span>{name}</span></button>)}</nav>
