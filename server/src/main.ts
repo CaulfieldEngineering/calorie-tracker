@@ -4,7 +4,7 @@
  * It listens on this computer only; a private network puts it in front of the phone with HTTPS (docs/home-server.md).
  * What is private to one house is read from a config file outside the repository (CAL_CONFIG):
  *   { "port", "dataDir", "secretFile", "hosts": [names it may be called by], "logins": [network logins that may pair],
- *     "claudeEnvModule": a module with claudeEnv(env) }
+ *     "claudeEnvModule": a module with claudeEnv(env), "backupDir": where the nightly copy goes }
  */
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-interface Config { port?: number; dataDir?: string; secretFile?: string; hosts?: string[]; logins?: string[]; claudeEnvModule?: string }
+interface Config { port?: number; dataDir?: string; secretFile?: string; hosts?: string[]; logins?: string[]; claudeEnvModule?: string; backupDir?: string }
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const CONFIG_FILE = process.env.CAL_CONFIG || path.join(homedir(), '.held', 'calorie', 'home.json')
 const config: Config = fs.existsSync(CONFIG_FILE) ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) : {}
@@ -33,6 +33,7 @@ const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 const { db, fileAllowed, filePath, NotFound } = await import('./store.ts')
 const { withKey, KEY_RE } = await import('./requests.ts')
 const { routes } = await import('./routes.ts')
+const { backup } = await import('./backup.ts')
 if (config.claudeEnvModule) {
   const { claudeEnv } = await import('./model.ts')
   claudeEnv((await import(pathToFileURL(config.claudeEnvModule).href)).claudeEnv)
@@ -161,3 +162,9 @@ http.createServer(async (req, res) => {
     else res.end()
   }
 }).listen(PORT, '127.0.0.1', () => log(`on http://127.0.0.1:${PORT}`))
+
+if (config.backupDir) {
+  const nightly = () => { try { const to = backup(db(), process.env.CAL_DATA_DIR!, config.backupDir!); if (to) log(`copied to ${to}`) } catch (e) { log(`the nightly copy failed: ${e instanceof Error ? e.message : e}`) } }
+  setTimeout(nightly, 5_000)
+  setInterval(nightly, 900_000)
+}
