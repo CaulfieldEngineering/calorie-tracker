@@ -67,7 +67,9 @@ final class AppUITests: XCTestCase {
 
     func test1Connect() {
         app.launch()
-        _ = find("Message", .textView)
+        let start = Date()
+        _ = find("Message", .textView, 90) // the first page on a busy build machine can take longer than any after it
+        print("CHECK first page after \(Int(Date().timeIntervalSince(start))) s")
         shot("chat")
         tap("Diary")
         _ = find("Water", .button)
