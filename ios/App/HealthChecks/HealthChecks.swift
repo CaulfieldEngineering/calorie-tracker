@@ -87,12 +87,14 @@ final class HealthChecks: XCTestCase {
 
     @MainActor func testWidgetPictures() {
         let today = Entry.day(Date())
-        let some = Summary(calories: 1240, proteinG: 96, carbsG: 130, fatG: 48, kcalTarget: 1900, proteinTarget: nil, dark: false, date: today)
-        var over = some, none = some, old = some, night = some
-        over.calories = 2105; none.kcalTarget = nil; old.date = "2001-01-01"; night.dark = true
-        for (name, s) in [("target", some), ("over", over), ("no-target", none), ("new-day", old), ("dark", night)] as [(String, Summary)] {
+        let some = Summary(calories: 1240, proteinG: 96, carbsG: 130, fatG: 48, kcalTarget: 1900, proteinTarget: nil, date: today)
+        var over = some, none = some, old = some
+        over.calories = 2105; none.kcalTarget = nil; old.date = "2001-01-01"
+        for (name, s) in [("target", some), ("over", over), ("no-target", none), ("new-day", old)] as [(String, Summary)] {
             let e = Entry(date: Date(), summary: s)
-            picture("widget-\(name)", HomeView(entry: e).padding(14).frame(width: 338, height: 158).background(s.dark == true ? Color(white: 0.11) : Color(red: 0.945, green: 0.922, blue: 0.867)))
+            for (mode, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                picture("widget-\(name)-\(mode)", HomeView(entry: e).dressed(.automatic).environment(\.colorScheme, scheme).padding(14).frame(width: 338, height: 158).background(Look(dark: scheme == .dark).back))
+            }
             picture("lock-\(name)", StatsView(entry: e).frame(width: 160, height: 66).foregroundColor(.white).background(Color.gray))
         }
         XCTAssertEqual(Entry(date: Date(), summary: old).eaten, 0)

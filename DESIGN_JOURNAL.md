@@ -54,6 +54,12 @@ _Clear your row when the work ships or you stop. One row per active thread._
 
 ## Log — newest first
 
+### 2027-01-01 17:25 EST — Software Engineer — The widget follows light and dark
+- **What:** the Home Screen widget follows the phone's light or dark, with Appearance (Automatic, Light, Dark) in Edit Widget. Its icons are the green, and its buttons can be read on tinted and clear Home Screens.
+- **Why:** it followed the app's own setting and had no choice of its own.
+- **Files/area:** `ios/App/CalorieWidget/` (new `WidgetLook.swift`, shared with other apps' widgets), `ios/ci/add-tests.rb`, the widget pictures in `HealthChecks.swift`. `widget-bridge.ts` no longer sends the app's dark setting to the widget. The widget now needs iOS 17.
+- **Decisions:** the widget's kind is unchanged, so one already placed stays. The choice is kept as text, because the iOS 26.5 simulator hands a widget an AppEnum's default whatever was picked.
+
 ### 2027-01-01 — Software Engineer — A home of its own
 - **What:** the hosted version is replaced by one server on a computer at home (`server/`, SQLite), a new app that keeps every change until it has arrived (`src/`), and an iPhone app that carries its page inside (`ios/`).
 - **Why:** to be used daily without outside services, and with little model use: an entry with its calories or a saved meal asks no model.

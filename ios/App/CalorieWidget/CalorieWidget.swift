@@ -15,19 +15,18 @@ struct Summary: Codable {
     var fatG: Double
     var kcalTarget: Double?
     var proteinTarget: Double?
-    var dark: Bool?
     var date: String // the local day these totals belong to
 }
 
 struct Entry: TimelineEntry {
     let date: Date
     let summary: Summary?
+    var appearance = Appearance.automatic
 
     private var today: Summary? { summary?.date == Self.day(date) ? summary : nil }
     var eaten: Int { Int((today?.calories ?? 0).rounded()) }
     var target: Int? { summary?.kcalTarget.map { Int($0) } }
     var left: Int? { target.map { $0 - eaten } }
-    var dark: Bool { summary?.dark ?? false }
     /// Protein, carbs, fat.
     var macros: [(name: String, grams: Int, target: Int?)] {
         [("Protein", Int((today?.proteinG ?? 0).rounded()), summary?.proteinTarget.map { Int($0) }),
@@ -46,7 +45,7 @@ struct Entry: TimelineEntry {
 private func grouped(_ n: Int) -> String { n.formatted(.number.grouping(.automatic)) }
 
 struct Provider: TimelineProvider {
-    private func load() -> Summary? {
+    func load() -> Summary? {
         UserDefaults(suiteName: appGroup)?.string(forKey: "widgetSummary").flatMap { try? JSONDecoder().decode(Summary.self, from: Data($0.utf8)) }
     }
 
@@ -59,28 +58,32 @@ struct Provider: TimelineProvider {
     }
 
     /// Now, and again at midnight, when the day starts at nothing. The app asks for a new one whenever the diary changes.
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+    func timeline(_ appearance: Appearance = .automatic) -> Timeline<Entry> {
         let s = load(), midnight = Calendar.current.startOfDay(for: Date().addingTimeInterval(86_400))
-        completion(Timeline(entries: [Entry(date: Date(), summary: s), Entry(date: midnight, summary: s)], policy: .after(midnight.addingTimeInterval(3_600))))
+        return Timeline(entries: [Date(), midnight].map { Entry(date: $0, summary: s, appearance: appearance) }, policy: .after(midnight.addingTimeInterval(3_600)))
     }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) { completion(timeline()) }
+}
+
+/// The same, for the widget that has Appearance in Edit Widget.
+struct DressedProvider: AppIntentTimelineProvider {
+    private let plain = Provider()
+
+    func placeholder(in context: Context) -> Entry { plain.placeholder(in: context) }
+
+    func snapshot(for setting: AppearanceIntent, in context: Context) async -> Entry {
+        Entry(date: Date(), summary: plain.load(), appearance: setting.appearance)
+    }
+
+    func timeline(for setting: AppearanceIntent, in context: Context) async -> Timeline<Entry> { plain.timeline(setting.appearance) }
 }
 
 // MARK: Home Screen
 
-/// The app's own colours (src/index.css).
-private struct Look {
-    let back, raised, text, muted, line, green, red: Color
-
-    private static func c(_ hex: UInt32) -> Color {
-        Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
-    }
-    static let paper = Look(back: c(0xF1EBDD), raised: c(0xF8F4EA), text: c(0x1A1A1A), muted: c(0x5C564B), line: c(0xD8CFBC), green: c(0x2F6F5C), red: c(0xB03520))
-    static let dark = Look(back: c(0x1C1C1B), raised: c(0x262625), text: c(0xE4E3DF), muted: c(0xA3A29C), line: c(0x2B2B29), green: c(0x6FB7A0), red: c(0xE8796B))
-}
-
 struct HomeView: View {
+    @Environment(\.look) private var look
     let entry: Entry
-    private var look: Look { entry.dark ? .dark : .paper }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -110,13 +113,12 @@ struct HomeView: View {
                 button("Camera", "camera", "calorietracker://camera")
             }
         }
-        .back(look.back)
     }
 
     private func button(_ title: String, _ image: String, _ url: String) -> some View {
         Link(destination: URL(string: url)!) {
             HStack(spacing: 6) {
-                Image(systemName: image).font(.system(size: 15))
+                Image(systemName: image).font(.system(size: 15)).foregroundColor(look.green).widgetAccentable()
                 Text(title).font(.system(size: 15))
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -152,19 +154,9 @@ struct CalorieWidgetView: View {
 
     var body: some View {
         if family == .accessoryRectangular {
-            StatsView(entry: entry).widgetURL(URL(string: "calorietracker://chat")).back(.clear)
+            StatsView(entry: entry).widgetURL(URL(string: "calorietracker://chat")).containerBackground(.clear, for: .widget)
         } else {
-            HomeView(entry: entry)
-        }
-    }
-}
-
-extension View {
-    @ViewBuilder func back(_ color: Color) -> some View {
-        if #available(iOS 17.0, *) {
-            containerBackground(color, for: .widget)
-        } else {
-            padding(14).background(color)
+            HomeView(entry: entry).dressed(entry.appearance)
         }
     }
 }
@@ -173,7 +165,7 @@ extension View {
 
 struct CalorieWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "CalorieWidget", provider: Provider()) { CalorieWidgetView(entry: $0) }
+        AppIntentConfiguration(kind: "CalorieWidget", intent: AppearanceIntent.self, provider: DressedProvider()) { CalorieWidgetView(entry: $0) }
             .configurationDisplayName("Today")
             .description("Calories and macros, chat and camera.")
             .supportedFamilies([.systemMedium, .systemLarge, .accessoryRectangular])
@@ -186,7 +178,7 @@ struct CameraQuickLaunchWidget: Widget {
             Image(systemName: "fork.knife").font(.system(size: 34, weight: .semibold))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .widgetURL(URL(string: "calorietracker://camera"))
-                .back(.clear)
+                .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("Camera")
         .description("Opens the camera.")
@@ -198,21 +190,18 @@ struct CameraQuickLaunchWidget: Widget {
 /// (AppDelegate.applicationDidBecomeActive).
 private func leave(_ url: String) { UserDefaults(suiteName: appGroup)?.set(url, forKey: "pendingWidgetDeepLink") }
 
-@available(iOS 17.0, *)
 struct OpenCameraIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Camera"
     static let openAppWhenRun = true
     func perform() async throws -> some IntentResult { leave("calorietracker://camera"); return .result() }
 }
 
-@available(iOS 17.0, *)
 struct OpenChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Chat"
     static let openAppWhenRun = true
     func perform() async throws -> some IntentResult { leave("calorietracker://chat"); return .result() }
 }
 
-@available(iOS 17.0, *)
 struct CombinedCalorieWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "CombinedCalorieWidget", provider: Provider()) { entry in
@@ -224,7 +213,7 @@ struct CombinedCalorieWidget: Widget {
                 }
                 .buttonStyle(.plain)
             }
-            .back(.clear)
+            .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("Today and camera")
         .description("Calories and macros beside the camera.")
@@ -237,6 +226,6 @@ struct CalorieWidgetBundle: WidgetBundle {
     var body: some Widget {
         CalorieWidget()
         CameraQuickLaunchWidget()
-        if #available(iOS 17.0, *) { CombinedCalorieWidget() }
+        CombinedCalorieWidget()
     }
 }

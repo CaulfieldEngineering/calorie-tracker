@@ -10,7 +10,7 @@ async function push() {
   void WidgetBridge.setDark({ dark: loadSettings().dark }).catch(() => {})
   await loadDiary()
   const today = localDate(), t = totals(entriesIn(today, today)), s = loadSettings()
-  const summary = { calories: t.kcal, proteinG: t.p, carbsG: t.c, fatG: t.f, ...(s.dailyKcal ? { kcalTarget: s.dailyKcal } : {}), ...(s.dailyProteinG ? { proteinTarget: s.dailyProteinG } : {}), dark: s.dark, date: today }
+  const summary = { calories: t.kcal, proteinG: t.p, carbsG: t.c, fatG: t.f, ...(s.dailyKcal ? { kcalTarget: s.dailyKcal } : {}), ...(s.dailyProteinG ? { proteinTarget: s.dailyProteinG } : {}), date: today }
   await WidgetBridge.updateSummary({ summary: JSON.stringify(summary) }).catch(() => {})
 }
 let on = false

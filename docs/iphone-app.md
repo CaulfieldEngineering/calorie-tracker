@@ -5,7 +5,7 @@ The page is inside the app (Capacitor); it talks to the home server at the addre
 - **Without a connection** every change is kept on the phone, shows at once as "Waiting to send", and goes up in order when the server answers. One the server refuses stays under Settings, "Not sent yet", until it is tried again or removed.
 - **Apple Health** is written only from what the server holds. Each food carries its entry's number, so it is written once, and follows an edit or a deletion. Weight and activity are read.
 - **Water** goes both ways (`src/lib/health/water-sync.ts`). What other apps and bottles recorded in the last 30 days is sent to the server whole, so edits and deletions follow; what was added in the app is written to Apple Health once, marked `ct_water_id`, and marked samples are never read back. This happens while the app is open, so the server knows the bottle's water as of the last time the app was opened (`read` in `GET /api/water`).
-- **Widgets**: today's totals, the chat and the camera.
+- **Widgets**: today's totals, the chat and the camera. They follow the phone's light or dark, and Edit Widget has Appearance. The colours and that setting are in `ios/App/CalorieWidget/WidgetLook.swift`, a file other apps' widgets share: change it in one and copy it to the others.
 
 ## A new version
 

@@ -22,7 +22,8 @@ end
 # The widget's own file, without the line that makes it a program of its own.
 File.write("#{root}/HealthChecks/Widget.swift", File.read("#{root}/CalorieWidget/CalorieWidget.swift").sub("@main\n", ''))
 ui = bundle(project, app, 'AppUITests', :ui_test_bundle, ["#{root}/AppUITests/AppUITests.swift"]) { |s| s['TEST_TARGET_NAME'] = 'App' }
-inside = bundle(project, app, 'HealthChecks', :unit_test_bundle, ["#{root}/HealthChecks/HealthChecks.swift", "#{root}/HealthChecks/Widget.swift"]) do |s|
+inside = bundle(project, app, 'HealthChecks', :unit_test_bundle, ["#{root}/HealthChecks/HealthChecks.swift", "#{root}/HealthChecks/Widget.swift", "#{root}/CalorieWidget/WidgetLook.swift"]) do |s|
+  s['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0' # the widget's
   s['TEST_HOST'] = '$(BUILT_PRODUCTS_DIR)/App.app/App'
   s['BUNDLE_LOADER'] = '$(TEST_HOST)'
 end
