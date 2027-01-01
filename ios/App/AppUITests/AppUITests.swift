@@ -78,7 +78,7 @@ final class AppUITests: XCTestCase {
         }
         if !done { shot("failed"); print(app.debugDescription); print(places[1].debugDescription) }
         XCTAssertTrue(done, "the Apple Health sheet")
-        _ = find("Status Up to date", .any, begins: true, 40)
+        _ = find("Up to date", .any, 40)
         shot("health")
     }
 
