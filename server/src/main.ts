@@ -114,6 +114,9 @@ function sendFile(res: http.ServerResponse, file: string, cache: string) {
 }
 const isFile = (f: string) => fs.existsSync(f) && fs.statSync(f).isFile()
 
+/** Asked on this computer itself, not through the HTTPS address. */
+const here = (req: http.IncomingMessage) => !req.headers['x-forwarded-for'] && /^(?:127\.0\.0\.1|localhost):/.test(req.headers.host ?? '')
+
 http.createServer(async (req, res) => {
   const say = (status: number, error: string) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error })) }
   let p = ''
@@ -136,7 +139,7 @@ http.createServer(async (req, res) => {
       const m = match(p)
       if (!m) return say(404, 'not found')
       const login = req.headers['tailscale-user-login']
-      if (p === '/api/access' && req.method === 'POST' && config.logins?.length && login && !config.logins.includes(String(login))) return say(403, 'this login may not pair')
+      if (p === '/api/access' && req.method === 'POST' && config.logins?.length && !here(req) && !config.logins.includes(String(login))) return say(403, 'this login may not pair')
       const key = req.headers['x-request-key']
       const go = () => answer(req, url, m)
       const a = typeof key === 'string' && KEY_RE.test(key) && req.method !== 'GET' ? await once(key, go) : await go()

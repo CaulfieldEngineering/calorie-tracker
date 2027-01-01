@@ -75,6 +75,11 @@ jobs:
           run 8 HealthChecks/HealthChecks/testWeighIn
           run 9 AppUITests/AppUITests/test5Weight
           run 10 $SAME
+          run 11 HealthChecks/HealthChecks/testBottle
+          run 12 AppUITests/AppUITests/test6Water
+          run 13 HealthChecks/HealthChecks/testWaterOnceEach
+          run 14 AppUITests/AppUITests/test7WaterGone
+          run 15 HealthChecks/HealthChecks/testBottleGone
       - name: Its pictures
         if: always()
         run: |

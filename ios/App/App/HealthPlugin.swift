@@ -29,6 +29,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getAuthStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeNutrition", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reconcileNutrition", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readWater", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reconcileWater", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readWeight", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readEnergy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readWorkouts", returnType: CAPPluginReturnPromise),
@@ -65,6 +67,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         case "protein":       id = .dietaryProtein
         case "carbs":         id = .dietaryCarbohydrates
         case "fat":           id = .dietaryFatTotal
+        case "water":         id = .dietaryWater
         case "weight":        id = .bodyMass
         case "activeEnergy":  id = .activeEnergyBurned
         case "basalEnergy":   id = .basalEnergyBurned
@@ -449,6 +452,76 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             store.execute(q)
         }
+    }
+
+    // MARK: - Water
+
+    /// Marks a water sample this app wrote, with the Id of its row. Marked samples are never read back as readings.
+    private static let kWaterId = "ct_water_id"
+    private static let kWaterHash = "ct_water_hash"
+
+    /// { start, end } -> { samples: [{ uuid, date, ml, source }] }: all water in the span except what this app wrote.
+    @objc func readWater(_ call: CAPPluginCall) {
+        guard HKHealthStore.isHealthDataAvailable(), let type = HKQuantityType.quantityType(forIdentifier: .dietaryWater),
+              let start = parseDate(call.getString("start")), let end = parseDate(call.getString("end")) else {
+            call.reject("start and end are required, on a device with Apple Health")
+            return
+        }
+        let span = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        store.execute(HKSampleQuery(sampleType: type, predicate: span, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+            guard let results = results as? [HKQuantitySample], error == nil else {
+                call.reject("Water query failed: \(error?.localizedDescription ?? "no answer")")
+                return
+            }
+            let ml = HKUnit.literUnit(with: .milli)
+            call.resolve(["samples": results.filter { $0.metadata?[Self.kWaterId] == nil }.map { s -> [String: Any] in
+                ["uuid": s.uuid.uuidString, "date": self.isoString(s.startDate), "ml": s.quantity.doubleValue(for: ml), "source": s.sourceRevision.source.name]
+            }])
+        })
+    }
+
+    /// { start, end, samples: [{ id, date, ml }] }: makes the water this app wrote in the span match, each row once.
+    @objc func reconcileWater(_ call: CAPPluginCall) {
+        guard HKHealthStore.isHealthDataAvailable(), let type = HKQuantityType.quantityType(forIdentifier: .dietaryWater),
+              let start = parseDate(call.getString("start")), let end = parseDate(call.getString("end")),
+              let incoming = call.getArray("samples") as? [[String: Any]] else {
+            call.reject("start, end and samples are required, on a device with Apple Health")
+            return
+        }
+        var want = [String: HKQuantitySample]()
+        for s in incoming {
+            guard let id = s["id"] as? String, let text = s["date"] as? String, let date = parseDate(text), let ml = (s["ml"] as? NSNumber)?.doubleValue, ml > 0 else { continue }
+            want[id] = HKQuantitySample(type: type, quantity: HKQuantity(unit: .literUnit(with: .milli), doubleValue: ml), start: date, end: date,
+                                        metadata: [Self.kWaterId: id, Self.kWaterHash: "\(text) \(ml)"])
+        }
+        let scope = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForSamples(withStart: start, end: end, options: []),
+            HKQuery.predicateForObjects(from: [HKSource.default()]),
+            HKQuery.predicateForObjects(withMetadataKey: Self.kWaterId),
+        ])
+        store.execute(HKSampleQuery(sampleType: type, predicate: scope, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+            guard let results = results, error == nil else {
+                call.reject("Water query failed: \(error?.localizedDescription ?? "no answer")")
+                return
+            }
+            var unchanged = 0
+            var doomed = [HKObject]()
+            for s in results {
+                if let id = s.metadata?[Self.kWaterId] as? String, let w = want[id], w.metadata?[Self.kWaterHash] as? String == s.metadata?[Self.kWaterHash] as? String {
+                    want[id] = nil // it is there already; a second one with this id goes
+                    unchanged += 1
+                } else { doomed.append(s) }
+            }
+            let fresh = Array(want.values)
+            self.deleteObjects(doomed) { error in
+                if let error = error { call.reject("Water delete failed: \(error.localizedDescription)"); return }
+                guard !fresh.isEmpty else { call.resolve(["written": 0, "deleted": doomed.count, "unchanged": unchanged]); return }
+                self.store.save(fresh) { _, error in
+                    if let error = error { call.reject("Water write failed: \(error.localizedDescription)"); return }
+                    call.resolve(["written": fresh.count, "deleted": doomed.count, "unchanged": unchanged])
+                }
+            }
+        })
     }
 
     // MARK: - Read weight

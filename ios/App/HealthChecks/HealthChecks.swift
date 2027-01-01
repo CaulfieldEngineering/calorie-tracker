@@ -45,6 +45,42 @@ final class HealthChecks: XCTestCase {
         for (id, v) in want { XCTAssertEqual(kcal[id] ?? -1, v, accuracy: 0.5) }
     }
 
+    // MARK: Water. A sample without the app's mark stands for a bottle's.
+
+    let water = HKQuantityType(.dietaryWater)
+    func all(_ mine: Bool) async throws -> [HKQuantitySample] {
+        try await withCheckedThrowingContinuation { go in
+            store.execute(HKSampleQuery(sampleType: water, predicate: nil, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, s, e in
+                if let e { go.resume(throwing: e) } else { go.resume(returning: (s as? [HKQuantitySample] ?? []).filter { ($0.metadata?["ct_water_id"] != nil) == mine }) }
+            })
+        }
+    }
+    func served() async throws -> [[String: Any]] {
+        let (d, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4595/water")!)
+        return try JSONSerialization.jsonObject(with: d) as! [[String: Any]]
+    }
+
+    func testBottle() async throws {
+        try await store.save(HKQuantitySample(type: water, quantity: HKQuantity(unit: .literUnit(with: .milli), doubleValue: 500), start: Date(), end: Date()))
+    }
+
+    func testWaterOnceEach() async throws {
+        let mine = try await all(true), bottle = try await all(false), rows = try await served()
+        print("CHECK water: here \(mine.count), bottle \(bottle.count), server \(rows.count)")
+        XCTAssertEqual(mine.count, 1)
+        XCTAssertEqual(mine.first?.quantity.doubleValue(for: .fluidOunceUS()) ?? 0, 12, accuracy: 0.05)
+        XCTAssertEqual(bottle.count, 1)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.filter { $0["bottle"] as? Bool == true }.compactMap { $0["id"] as? String }, bottle.map { $0.uuid.uuidString })
+        try await store.delete(bottle)
+    }
+
+    func testBottleGone() async throws {
+        let rows = try await served(), mine = try await all(true)
+        XCTAssertEqual(rows.count, 1, "the bottle's reading should have gone")
+        XCTAssertEqual(mine.count, 1)
+    }
+
     func testWeighIn() async throws {
         try await store.save(HKQuantitySample(type: HKQuantityType(.bodyMass), quantity: HKQuantity(unit: .pound(), doubleValue: 187.4), start: Date(), end: Date()))
     }

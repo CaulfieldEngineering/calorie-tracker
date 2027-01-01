@@ -312,6 +312,10 @@ export async function updateRecord<T = unknown>(table: string, id: number, patch
   return withPhotoUrls(row) as T
 }
 
+/** What one field held in the rows that were deleted. */
+export const deletedValues = (table: string, field: string): string[] =>
+  (db().prepare('SELECT json_extract(json, ?) v FROM deleted WHERE tbl = ?').all(`$.${field}`, table) as { v: unknown }[]).map((r) => r.v).filter((v): v is string => typeof v === 'string' && !!v)
+
 export async function deleteRecord(table: string, id: number, _auth?: SupaAuth): Promise<void> {
   void _auth
   db().prepare('INSERT INTO deleted (tbl,id,json,at) SELECT tbl,id,json,? FROM rows WHERE tbl = ? AND id = ?').run(new Date().toISOString(), table, id)

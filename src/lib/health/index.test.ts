@@ -36,8 +36,8 @@ describe('health wrapper (web / non-native)', () => {
   })
 
   it('exposes the expected fixed metric sets', () => {
-    expect(WRITE_METRICS).toEqual(['dietaryEnergy', 'protein', 'carbs', 'fat'])
-    expect(READ_METRICS).toEqual(['weight', 'activeEnergy', 'basalEnergy'])
+    expect(WRITE_METRICS).toEqual(['dietaryEnergy', 'protein', 'carbs', 'fat', 'water'])
+    expect(READ_METRICS).toEqual(['weight', 'activeEnergy', 'basalEnergy', 'water'])
   })
 
   it('converts kg to lb', () => {
@@ -65,7 +65,7 @@ describe('authorization scope', () => {
   it('has a scope version at or beyond the dietary-read grant', () => {
     // Bump SCOPE_VERSION whenever the requested type set changes, or already-
     // connected users are never re-prompted for the new scope.
-    expect(SCOPE_VERSION).toBeGreaterThanOrEqual(3)
+    expect(SCOPE_VERSION).toBeGreaterThanOrEqual(4)
   })
 })
 

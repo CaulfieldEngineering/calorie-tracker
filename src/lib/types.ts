@@ -220,6 +220,9 @@ export interface ToolResult {
     | 'devnote'
     | 'web_search'
     | 'food_saved'
+    | 'water'
+    | 'water_deleted'
+  water?: { Id: number; Date: string; oz: number }
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]

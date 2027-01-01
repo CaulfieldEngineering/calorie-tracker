@@ -16,8 +16,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
  *    stay defensive so app/settings render is never blocked.
  */
 
-export type WriteMetric = 'dietaryEnergy' | 'protein' | 'carbs' | 'fat'
-export type ReadMetric = 'weight' | 'activeEnergy' | 'basalEnergy'
+export type WriteMetric = 'dietaryEnergy' | 'protein' | 'carbs' | 'fat' | 'water'
+export type ReadMetric = 'weight' | 'activeEnergy' | 'basalEnergy' | 'water'
 export type HealthAuthStatus = 'granted' | 'denied' | 'notDetermined'
 
 /** One meal to push to Apple Health. `id` is the CT entry id (idempotency). */
@@ -51,6 +51,9 @@ export interface WeightSample {
   source?: string
 }
 
+/** Water drunk. `uuid` is the HealthKit sample's own id. */
+export interface WaterSample { uuid: string; date: string; ml: number; source?: string }
+
 export interface EnergyDay {
   day: string // YYYY-MM-DD (device local)
   kcal: number
@@ -83,8 +86,8 @@ export interface HealthDiagnostics {
   error: string | null
 }
 
-export const WRITE_METRICS: WriteMetric[] = ['dietaryEnergy', 'protein', 'carbs', 'fat']
-export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnergy']
+export const WRITE_METRICS: WriteMetric[] = ['dietaryEnergy', 'protein', 'carbs', 'fat', 'water']
+export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnergy', 'water']
 
 /**
  * Authorization scope version. **Bump this whenever READ_METRICS or
@@ -104,8 +107,9 @@ export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnerg
  *        nutrition samples it previously wrote in order to reconcile a day
  *        (skip unchanged meals, remove deleted ones); write permission alone
  *        does not let a query return them.
+ *   v4 - added water, read and write
  */
-export const SCOPE_VERSION = 3
+export const SCOPE_VERSION = 4
 
 interface HealthNative {
   isAvailable(): Promise<{ available: boolean }>
@@ -117,6 +121,8 @@ interface HealthNative {
     end: string
     samples: NutritionSample[]
   }): Promise<ReconcileResult>
+  readWater(opts: { start: string; end: string }): Promise<{ samples: WaterSample[] }>
+  reconcileWater(opts: { start: string; end: string; samples: { id: string; date: string; ml: number }[] }): Promise<ReconcileResult>
   readWeight(opts: { start?: string; end?: string }): Promise<{ samples: WeightSample[] }>
   readEnergy(opts: { start?: string; end?: string }): Promise<EnergyResult>
   readWorkouts(opts: { start?: string; end?: string }): Promise<{ workouts: WorkoutSample[] }>
@@ -130,6 +136,8 @@ const webStub: HealthNative = {
   async getAuthStatus() { return { write: {} } },
   async writeNutrition() { return { written: 0 } },
   async reconcileNutrition() { return { written: 0, deleted: 0, unchanged: 0 } },
+  async readWater() { return { samples: [] } },
+  async reconcileWater() { return { written: 0, deleted: 0, unchanged: 0 } },
   async readWeight() { return { samples: [] } },
   async readEnergy() { return { active: [], basal: [] } },
   async readWorkouts() { return { workouts: [] } },
@@ -232,6 +240,18 @@ export const health = {
       end: end.toISOString(),
       samples,
     })
+  },
+
+  /** Water other apps and devices recorded; what this app wrote is left out. */
+  async readWater(start: Date, end: Date): Promise<WaterSample[]> {
+    if (!isNative()) return []
+    return (await Native.readWater({ start: start.toISOString(), end: end.toISOString() })).samples
+  },
+
+  /** Makes the water this app wrote in the span match `samples`, each once. */
+  async reconcileWater(start: Date, end: Date, samples: { id: string; date: string; ml: number }[]): Promise<ReconcileResult> {
+    if (!isNative()) return { written: 0, deleted: 0, unchanged: 0 }
+    return Native.reconcileWater({ start: start.toISOString(), end: end.toISOString(), samples })
   },
 
   /** Read body-mass samples since `since` (inclusive) up to `until` (now). */

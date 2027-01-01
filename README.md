@@ -1,6 +1,6 @@
 # Calorie Tracker
 
-A food log that lives on one computer at home. You say or photograph what you ate, it is logged; the iPhone app works without a connection and writes calories and macros to Apple Health.
+A food log that lives on one computer at home. You say or photograph what you ate, it is logged; the iPhone app works without a connection and writes calories, macros and water to Apple Health.
 
 - **The app** (`src/`): chat, diary, saved meals, settings. The same page runs in a browser and inside the iPhone app (`ios/`).
 - **The home server** (`server/`): one Node process with one SQLite file and a folder of photos. No outside database or host.

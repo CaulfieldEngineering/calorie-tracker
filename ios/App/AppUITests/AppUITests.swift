@@ -127,6 +127,27 @@ final class AppUITests: XCTestCase {
         shot("back-diary")
     }
 
+    func test6Water() {
+        app.launch()
+        tap("Diary")
+        tap("Water")
+        tap("12 oz")
+        _ = find("Added here", .any, begins: true)
+        Thread.sleep(forTimeInterval: 8)
+        _ = find("29", .any, 30) // 12 here and 16.9 from the bottle
+        shot("water")
+    }
+
+    /// The bottle's reading was taken out of Apple Health, and what was added here is deleted here.
+    func test7WaterGone() {
+        app.launch()
+        tap("Diary")
+        Thread.sleep(forTimeInterval: 8)
+        tap("Water")
+        _ = find("12", .any, 30)
+        shot("water-bottle-gone")
+    }
+
     func test5Weight() {
         app.launch()
         tap("Diary")

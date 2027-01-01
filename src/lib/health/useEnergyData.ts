@@ -12,8 +12,8 @@ import {
   WORKOUTS_CHANGED_EVENT,
   type WorkoutDay,
 } from './workouts'
-import { loadSettings, saveSettings } from '../settings'
-import { listEntries } from '../api'
+import { loadSettings, saveSettings, SETTINGS_EVENT } from '../settings'
+import { listEntries, listWeights, weighedAt } from '../api'
 import { localDate, localOffsetMinutes, shiftDateString } from '../time'
 import { dayOf, ENTRIES_CHANGED_EVENT } from '../diary'
 
@@ -46,7 +46,8 @@ export interface EnergyData {
 
 function goalFromSettings(): EnergyGoal {
   const s = loadSettings()
-  return { type: s.energyGoalType, kcal: s.energyGoalKcal }
+  // A goal without its number is no goal yet.
+  return s.energyGoalKcal === null ? { type: 'maintenance', kcal: 0 } : { type: s.energyGoalType, kcal: s.energyGoalKcal }
 }
 
 function startOfDayLocal(yyyyMmDd: string): Date {
@@ -201,6 +202,13 @@ export function useEnergyData(windowDays: number): EnergyData {
       }
     }
 
+    // Readings typed in the app count like the ones Apple Health gave.
+    try {
+      const have = new Set(weights.map((w) => w.uuid)), since = startOfDayLocal(start)
+      const typed = (await listWeights()).filter((w) => !w.HKUUID || !have.has(w.HKUUID)).map((w) => ({ uuid: w.HKUUID ?? `app-${w.Id}`, date: weighedAt(w).toISOString(), kg: w.Weight_kg }))
+      weights = [...weights, ...typed].filter((w) => new Date(w.date) >= since).sort((a, b) => a.date.localeCompare(b.date))
+    } catch { /* without a connection the last copy is used */ }
+
     // Basal = BMR from the Settings profile. Best-effort: refresh the stored
     // BMR weight from the latest Apple Health reading so basal tracks real
     // weight; when Health is disconnected we keep the stored value so Out stays
@@ -254,10 +262,12 @@ export function useEnergyData(windowDays: number): EnergyData {
     }
     window.addEventListener(ENTRIES_CHANGED_EVENT, onEntries)
     window.addEventListener(WORKOUTS_CHANGED_EVENT, onEntries)
+    window.addEventListener(SETTINGS_EVENT, onEntries)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.removeEventListener(ENTRIES_CHANGED_EVENT, onEntries)
       window.removeEventListener(WORKOUTS_CHANGED_EVENT, onEntries)
+      window.removeEventListener(SETTINGS_EVENT, onEntries)
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load])

@@ -81,6 +81,17 @@ button.row:active { background: var(--side); }
 
 .sum { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .sum b { font-size: 34px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sum b.mid { font-size: 20px; }
+.water { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+.water > span { flex: 1; min-width: 0; }
+.water > svg { flex: none; color: var(--faint); }
+.steps { position: relative; height: 10px; margin-top: 8px; border-radius: 5px; overflow: hidden; background: var(--line); }
+.steps i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.steps u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bg); }
+.stepnames { position: relative; height: 18px; margin-top: 4px; }
+.stepnames span { position: absolute; white-space: nowrap; }
+.amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 16px 0 12px; }
+.amounts .btn { margin-top: 0; }
 .macros { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 12px; }
 .macros div + div { border-left: 1px solid var(--line); padding-left: 12px; }
 .macros span { display: block; font-size: 13px; color: var(--muted); }

@@ -2,9 +2,10 @@
 import { announce, dayOf, diaryVersion, entriesIn, entryById, loadDiary, putEntry, removeEntry, setDays } from './diary'
 import { kvGet, kvWrite } from './kv'
 import { call, Unreachable } from './net'
-import { add, amend, drop, loadOutbox, onDone, onOutbox, outbox, realId, tempId, type Item } from './outbox'
-import { localIsoNow, shiftDateString } from './time'
+import { add, amend, drop, loadOutbox, isSending, onDone, onOutbox, outbox, realId, tempId, type Item } from './outbox'
+import { localDate, localIsoNow, localOffsetMinutes, shiftDateString } from './time'
 import type { ChatHistoryRow, FoodEntry, Meal, ToolResult } from './types'
+import { ML_PER_OZ } from './water-steps'
 
 type Days = { from: string; to: string; offsetMinutes?: number }
 
@@ -70,7 +71,9 @@ export const createFood = (f: FoodFields) => add({ kind: 'food-new', method: 'PO
 export const updateFood = (id: number, f: FoodFields) => add({ kind: 'food-edit', method: 'PATCH', path: `/api/meals/${id}`, id, body: foodBody(f), label: `${f.Title}, edited` })
 export const deleteFood = (id: number, title: string) => add({ kind: 'food-delete', method: 'DELETE', path: `/api/meals/${id}`, id, label: `${title}, deleted` })
 
-export interface WeightRow { Id: number; Date: string; Weight_kg: number; lbs: number; Source?: string | null }
+export interface WeightRow { Id: number; Date: string; Weight_kg: number; lbs: number; Source?: string | null; HKUUID?: string | null }
+/** When a reading was taken. One kept for a day only (stored as noon) belongs to that day wherever the phone is. */
+export const weighedAt = (w: Pick<WeightRow, 'Date'>) => new Date(w.Date.length === 10 || w.Date.endsWith('T12:00:00.000Z') ? `${w.Date.slice(0, 10)}T12:00:00` : w.Date)
 export async function listWeights(): Promise<WeightRow[]> {
   await loadOutbox()
   let list = (await kvGet<WeightRow[]>('weights')) ?? []
@@ -89,6 +92,32 @@ export async function uploadWeightSamples(samples: { uuid: string; date: string;
   if (samples.length) await call('/api/weights', { method: 'POST', body: { samples } })
 }
 
+export interface WaterRow { Id: number; Date: string; Ml: number; oz: number; Source?: string | null; HKUUID?: string | null }
+/** Fired when the water changed somewhere other than in the outbox. */
+export const WATER_EVENT = 'ct:water'
+export const waterChanged = () => window.dispatchEvent(new Event(WATER_EVENT))
+/** What the server holds for these days, a day wider on each side; throws without a connection. */
+export async function confirmedWater(from: string, to: string): Promise<WaterRow[]> {
+  const q = new URLSearchParams({ from: shiftDateString(from, -1), to: shiftDateString(to, 1), offsetMinutes: String(localOffsetMinutes()) })
+  return (await call<{ list: WaterRow[] }>(`/api/water?${q}`)).list
+}
+export const sendHealthWater = (from: Date, to: Date, samples: { uuid: string; date: string; ml: number; source?: string }[]) =>
+  call<{ added: number; removed: number }>('/api/water/health', { method: 'PUT', body: { from, to, samples } })
+export async function listWater(day: string, fresh = true): Promise<WaterRow[]> {
+  await loadOutbox()
+  const slot = `water:${day}`
+  let list = (await kvGet<WaterRow[]>(slot)) ?? []
+  if (fresh) try {
+    list = await confirmedWater(day, day)
+    await kvWrite({ [slot]: list })
+  } catch (e) { if (!(e instanceof Unreachable)) throw e }
+  const gone = new Set(outbox().filter((i) => i.kind === 'water-delete' && !i.error).map((i) => i.id))
+  const mine = outbox().filter((i) => i.kind === 'water-new' && !list.some((w) => w.Id === realId(i.id!) || (isSending(i.key) && w.Date === (i.body as { date: string }).date))).map((i) => { const b = i.body as { date: string; oz: number }; return { Id: i.id!, Date: b.date, oz: b.oz, Ml: b.oz * ML_PER_OZ } })
+  return [...list, ...mine].filter((w) => !gone.has(w.Id) && localDate(new Date(w.Date)) === day).sort((a, b) => a.Date.localeCompare(b.Date))
+}
+export const addWater = (oz: number, at: Date) => add({ kind: 'water-new', method: 'POST', path: '/api/water', id: tempId(), body: { oz, date: at.toISOString(), source: 'app' }, label: `Water, ${oz} oz` })
+export const deleteWater = (id: number) => add({ kind: 'water-delete', method: 'DELETE', path: `/api/water/${id}`, id, label: 'Water, deleted' })
+
 export async function listChat(before?: number): Promise<{ list: ChatHistoryRow[]; more: boolean }> {
   const q = new URLSearchParams({ limit: '60', ...(before ? { before: String(before) } : {}) })
   try {
@@ -100,10 +129,10 @@ export async function listChat(before?: number): Promise<{ list: ChatHistoryRow[
     return { list: before ? [] : ((await kvGet<ChatHistoryRow[]>('chat')) ?? []), more: false }
   }
 }
-export interface ChatBody { message: { content: { type: string; text?: string; image_url?: { url: string } }[] }; clientNow: string }
+export interface ChatBody { message: { content: { type: string; text?: string; image_url?: { url: string } }[] }; clientNow: string; zone?: string }
 export async function sendChat(text: string, photos: string[]): Promise<void> {
   const content = [...(text ? [{ type: 'text', text }] : []), ...photos.map((url) => ({ type: 'image_url', image_url: { url } }))]
-  await add({ kind: 'chat', method: 'POST', path: '/api/chat', body: { message: { content }, clientNow: localIsoNow() } satisfies ChatBody, label: text || 'Photo' })
+  await add({ kind: 'chat', method: 'POST', path: '/api/chat', body: { message: { content }, clientNow: localIsoNow(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone } satisfies ChatBody, label: text || 'Photo' })
 }
 
 /** Fired with the new rows when the chat has answered. */
@@ -114,12 +143,14 @@ onDone(async (i: Item, answer) => {
   await loadDiary()
   if (i.kind === 'entry-new' || i.kind === 'entry-edit') putEntry(answer as FoodEntry)
   else if (i.kind === 'entry-delete') removeEntry(i.id!)
+  else if (i.kind.startsWith('water')) waterChanged()
   else if (i.kind === 'chat') {
     const { rows } = answer as { rows: ChatHistoryRow[] }
     for (const r of rows) {
       if (r.Role !== 'tool') continue
       const q = readResult(r)
       if (!q?.ok) continue
+      if (q.water) { waterChanged(); continue }
       if ((q.action === 'logged' || q.action === 'updated') && q.entry) putEntry(q.entry)
       else if (q.action === 'deleted' && q.before?.Id) removeEntry(q.before.Id)
     }

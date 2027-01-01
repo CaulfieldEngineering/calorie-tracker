@@ -14,6 +14,7 @@ import { deriveEntryTitle, type FoodEntry, type MealType, type NocoAttachmentMet
 import { Bar, Group, Head, n0, pop, push, Row, Screen, Swipe, Switch } from '../ui'
 import { clock, EntryForm, EntryScreen, list, MEALS } from './Entry'
 import { ProfileScreen } from './Settings'
+import { Water } from './Water'
 
 const noon = (day: string) => new Date(`${day}T12:00:00`)
 function nameOf(day: string): string {
@@ -62,6 +63,7 @@ export function DiaryTab() {
           <div><span>Protein</span>{n0(t.p)} g{s.dailyProteinG !== null && <em className="foot" style={{ display: 'inline', fontStyle: 'normal' }}> of {n0(s.dailyProteinG)}</em>}</div>
           <div><span>Carbs</span>{n0(t.c)} g</div><div><span>Fat</span>{n0(t.f)} g</div>
         </div>
+        <Water day={day} />
         <Energy day={day} />
         {day === localDate() && <Activity />}
         {MEALS.map((m) => {
@@ -142,7 +144,7 @@ function DaysScreen({ open }: { open: (day: string) => void }) {
   }
   return <Screen title="Days">
     {!d.loading && <>{avg(7)}{avg(30)}</>}
-    {!d.loading && s.energyGoalType !== 'maintenance' && <><Head title="Goal" /><Group><Row name="Energy goal" value={formatGoal(d.goal)} /></Group></>}
+    {!d.loading && s.energyGoalType !== 'maintenance' && s.energyGoalKcal !== null && <><Head title="Goal" /><Group><Row name="Energy goal" value={formatGoal(d.goal)} /></Group></>}
     <Head title="Each day" />
     <Group>{days.map((day) => {
       const l = entries.filter((e) => dayOf(e) === day), t = totals(l)

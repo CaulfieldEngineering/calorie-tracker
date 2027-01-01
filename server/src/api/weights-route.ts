@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { createRecord, deleteRecord, getAuthHeadersFromRequest, listAllRecords, updateRecord } from '../store.ts'
+import { createRecord, deletedValues, deleteRecord, getAuthHeadersFromRequest, listAllRecords, updateRecord } from '../store.ts'
 import { localDayToUtcRange } from './time.ts'
 import { requireAccess } from './access.ts'
 
@@ -73,6 +73,7 @@ export async function weightsHandler(req: VercelRequest, res: VercelResponse) {
         const have = new Set(
           (await listAllRecords<Row>(TABLE, {}, auth)).list.map((r) => r.HKUUID).filter((u): u is string => !!u),
         )
+        for (const u of deletedValues(TABLE, 'HKUUID')) have.add(u) // one taken out here stays out
         let added = 0
         for (const s of body.samples as Array<Record<string, unknown>>) {
           const uuid = typeof s.uuid === 'string' ? s.uuid : ''

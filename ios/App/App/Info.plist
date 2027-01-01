@@ -42,9 +42,9 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Saves photos you take in the app to a Calorie Tracker album in Photos.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Read calories burned, workouts, and body weight from Apple Health to track your daily deficit and weight trend, and read back the meals Calorie Tracker wrote so your diary and Apple Health stay in step.</string>
+	<string>Read calories burned, workouts, body weight and water from Apple Health to show them in your day, and read back the meals Calorie Tracker wrote so your diary and Apple Health stay in step.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Calorie Tracker writes your logged meals (calories and macros) to Apple Health so your nutrition shows up alongside your other health data.</string>
+	<string>Calorie Tracker writes your logged meals (calories and macros) and water to Apple Health so your nutrition shows up alongside your other health data.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

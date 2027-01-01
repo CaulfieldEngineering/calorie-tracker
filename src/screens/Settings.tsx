@@ -1,19 +1,20 @@
 /** The Settings tab: targets, profile, Apple Health, weight, reminders, looks, and anything that could not be sent. */
 import { useCallback, useEffect, useState } from 'react'
 import { App as CapApp } from '@capacitor/app'
-import { addWeight, deleteWeight, listWeights, type WeightRow } from '../lib/api'
+import { addWeight, deleteWeight, listWeights, weighedAt, type WeightRow } from '../lib/api'
 import { exportAllData } from '../lib/export-data'
 import { health, SCOPE_VERSION } from '../lib/health'
 import { getAckedScopeVersion, getHealthLastSync, isHealthConnected, isHealthNativePlatform, runScopeMigration, setAckedScopeVersion, setHealthConnected, setHealthLastSync } from '../lib/health/connection'
 import type { EnergyGoalType } from '../lib/health/energy-balance'
 import { getDirtyDays, isAutoSyncEnabled, resetDayLedger, setAutoSyncEnabled } from '../lib/health/nutrition-sync'
 import { backfillHistory, HEALTH_SYNC_EVENT, resetSyncEngineState, syncNow, type SyncSummary } from '../lib/health/sync-engine'
+import { resyncWater } from '../lib/health/water-sync'
 import { useFresh, useOutbox, useSettings } from '../lib/hooks'
 import { drop, retry } from '../lib/outbox'
 import { ensureNotificationPermission, isNativeReminderPlatform, syncReminders } from '../lib/reminders'
 import { saveSettings, type MealReminder, type Sex, type UserSettings } from '../lib/settings'
 import { localDate } from '../lib/time'
-import { Bar, Choice, Field, Group, Head, num, pop, push, Row, Screen, Swipe, Switch } from '../ui'
+import { Bar, Choice, Field, Group, Head, kept, num, pop, push, Row, Screen, Swipe, Switch } from '../ui'
 
 const save = (p: Partial<UserSettings>) => saveSettings(p)
 const GOALS = [['maintenance', 'Maintain'], ['deficit', 'Deficit'], ['surplus', 'Surplus'], ['custom', 'Custom']] as const
@@ -75,7 +76,7 @@ export function ProfileScreen() {
     <Head title="Energy goal" />
     <Group>
       <Row name="Goal" value={GOALS.find(([v]) => v === s.energyGoalType)?.[1]} onClick={() => push(<Choice<EnergyGoalType> title="Goal" value={s.energyGoalType} options={GOALS} onChange={(v) => save({ energyGoalType: v })} />)} />
-      {s.energyGoalType !== 'maintenance' && <Row name="Calories a day" value={s.energyGoalKcal} onClick={() => push(<NumberScreen title="Calories a day" unit="kcal" lo={s.energyGoalType === 'custom' ? -5000 : 0} hi={5000} value={s.energyGoalKcal} onSave={(v) => v !== null && save({ energyGoalKcal: v })} />)} />}
+      {s.energyGoalType !== 'maintenance' && <Row name="Calories a day" value={s.energyGoalKcal ?? 'Not set'} onClick={() => push(<NumberScreen title="Calories a day" unit="kcal" lo={s.energyGoalType === 'custom' ? -5000 : 0} hi={5000} value={s.energyGoalKcal} onSave={(v) => save({ energyGoalKcal: v })} />)} />}
     </Group>
   </Screen>
 }
@@ -93,10 +94,10 @@ function WeightScreen() {
   const lo = Math.min(...pts.map((p) => p.lbs)), hi = Math.max(...pts.map((p) => p.lbs))
   return <Screen title="Weight">
     <Group><Field name="Day" type="date" value={day} max={localDate()} onChange={(e) => setDay(e.target.value)} /><Field name="Weight" unit="lb" inputMode="decimal" value={lbs} placeholder="0.0" onChange={(e) => setLbs(e.target.value)} /></Group>
-    <button className="btn main" style={{ marginTop: 12 }} disabled={!ok} onClick={() => { void addWeight(day, v!); setLbs('') }}>Add</button>
+    <button className="btn main" style={{ marginTop: 12 }} disabled={!ok} onClick={async () => { if (await kept(() => addWeight(day, v!))) setLbs('') }}>Add</button>
     {pts.length > 1 && <><Head title="Trend"><span>{lo.toFixed(1)} to {hi.toFixed(1)} lb</span></Head>
       <svg viewBox="0 0 300 80" width="100%" role="img" aria-label="Weight over time" style={{ display: 'block' }}><polyline fill="none" stroke="var(--accent-ink)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={pts.map((p, i) => `${(i / (pts.length - 1)) * 300},${76 - ((p.lbs - lo) / (hi - lo || 1)) * 72}`).join(' ')} /></svg></>}
-    {rows && rows.length > 0 && <><Head title="Readings" /><Group>{rows.slice(0, 60).map((r) => <Swipe key={r.Id} onDelete={() => { if (confirm('Delete this reading?')) void deleteWeight(r.Id) }}><Row name={new Date(`${r.Date.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} value={`${r.lbs.toFixed(1)} lb`} tone="strong" /></Swipe>)}</Group></>}
+    {rows && rows.length > 0 && <><Head title="Readings" /><Group>{rows.slice(0, 60).map((r) => <Swipe key={r.Id} onDelete={() => { if (confirm('Delete this reading?')) void kept(() => deleteWeight(r.Id)) }}><Row name={weighedAt(r).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} value={`${r.lbs.toFixed(1)} lb`} tone="strong" /></Swipe>)}</Group></>}
   </Screen>
 }
 
@@ -117,6 +118,7 @@ function HealthScreen() {
   }, [check])
   async function run(fn: () => Promise<SyncSummary>) {
     setBusy(true); setNote('')
+    void resyncWater()
     try {
       const s = await fn()
       setNote(s.skipped === 'write-denied' ? 'Not allowed in the Health app' : s.ok ? 'Up to date' : 'Not finished')
@@ -129,6 +131,7 @@ function HealthScreen() {
       if (!granted) { setNote('Not allowed in the Health app'); return }
       setHealthConnected(true); setConnected(true); setAckedScopeVersion(SCOPE_VERSION)
       await check()
+      if (!isAutoSyncEnabled()) void resyncWater()
       if (isAutoSyncEnabled()) await run(syncNow)
     } catch { setNote('Apple Health did not answer') } finally { setBusy(false) }
   }
@@ -136,7 +139,7 @@ function HealthScreen() {
     if (!confirm('Disconnect Apple Health?')) return
     setHealthConnected(false); setConnected(false); resetDayLedger(); resetSyncEngineState(); setNote('')
   }
-  if (!connected) return <Screen title="Apple Health"><Group><Row name="Writes" value="Calories, protein, carbs, fat" /><Row name="Reads" value="Weight, activity" />{note && <Row name="Status" value={note} tone="bad" />}</Group><button className="btn main" disabled={busy} onClick={() => void connect()}>Connect</button></Screen>
+  if (!connected) return <Screen title="Apple Health"><Group><Row name="Writes" value="Calories, protein, carbs, fat, water" /><Row name="Reads" value="Weight, activity, water" />{note && <Row name="Status" value={note} tone="bad" />}</Group><button className="btn main" disabled={busy} onClick={() => void connect()}>Connect</button></Screen>
   return <Screen title="Apple Health">
     <Group>
       <Switch name="Write meals" on={auto} onChange={(v) => { setAuto(v); setAutoSyncEnabled(v); if (v) void run(syncNow) }} />

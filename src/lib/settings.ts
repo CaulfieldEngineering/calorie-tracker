@@ -11,7 +11,7 @@ export interface UserSettings {
   dailyKcal: number | null
   dailyProteinG: number | null
   energyGoalType: EnergyGoalType
-  energyGoalKcal: number
+  energyGoalKcal: number | null
   heightCm: number | null
   birthDate: string | null
   sex: Sex | null
@@ -24,7 +24,7 @@ export interface UserSettings {
 const KEY = 'calorie-tracker.settings.v2'
 const UNSENT = 'calorie-tracker.settings.unsent'
 export const SETTINGS_EVENT = 'ct:settings'
-const defaults: UserSettings = { dailyKcal: null, dailyProteinG: null, energyGoalType: 'maintenance', energyGoalKcal: 500, heightCm: null, birthDate: null, sex: null, weightLb: null, reminders: [], savePhotosToAlbum: true, dark: false }
+const defaults: UserSettings = { dailyKcal: null, dailyProteinG: null, energyGoalType: 'maintenance', energyGoalKcal: null, heightCm: null, birthDate: null, sex: null, weightLb: null, reminders: [], savePhotosToAlbum: true, dark: false }
 const SHARED = ['dailyKcal', 'dailyProteinG', 'energyGoalType', 'energyGoalKcal', 'heightCm', 'birthDate', 'sex', 'weightLb'] as const
 
 export function loadSettings(): UserSettings {

@@ -15,6 +15,13 @@ export const pop = (n = 1) => set({ ...nav, stack: nav.stack.slice(0, Math.max(0
 export function Bar({ title, left, right }: { title: ReactNode; left?: ReactNode; right?: ReactNode }) {
   return <header className="bar"><div><div className="left">{left}</div>{typeof title === 'string' ? <h1>{title}</h1> : title}<div className="right">{right}</div></div></header>
 }
+let keeping = false
+/** Runs a save and says so when the phone could not keep it; true once it is safe. A second tap meanwhile does nothing. */
+export async function kept(save: () => Promise<unknown>): Promise<boolean> {
+  if (keeping) return false
+  keeping = true
+  try { await save(); return true } catch { alert('The phone could not save that.'); return false } finally { keeping = false }
+}
 export const Back = () => <button className="icon" aria-label="Back" onClick={() => pop()}><ChevronLeft size={24} strokeWidth={1.75} /></button>
 
 /** A detail over the tab: back by its button or by a swipe from the left edge. */

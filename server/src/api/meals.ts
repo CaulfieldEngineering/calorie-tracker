@@ -1,7 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import {
   createRecord,
-  escapeLikeValue,
   getAuthHeadersFromRequest,
   listAllRecords,
   tableIds,
@@ -35,21 +34,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const auth = getAuthHeadersFromRequest(req)
 
     if (req.method === 'GET') {
-      // escapeLikeValue (#146) — the raw query string is interpolated into
-      // the NocoDB-grammar filter below; unescaped ( ) , ~ would let a
-      // crafted search inject extra where clauses.
-      const q = typeof req.query.query === 'string'
-        ? escapeLikeValue(req.query.query.trim())
-        : ''
+      const q = typeof req.query.query === 'string' ? req.query.query.trim().toLowerCase() : ''
       const sort = req.query.sort === 'usage' ? '-UsageCount,-CreatedAt' : '-CreatedAt'
-      const where = q
-        ? `(Title,like,%${q}%)~or(Description,like,%${q}%)~or(Tags,like,%${q}%)`
-        : undefined
-      // Paginate (devnote #90) — Meals can grow past PostgREST's 1000-row
-      // single-page cap eventually. listAllRecords loops; the limit param
-      // above was effectively 100 in practice and a power user could lose
-      // saved meals from the picker.
-      const result = await listAllRecords(tableId, { where, sort }, auth)
+      const result = await listAllRecords<Record<string, unknown>>(tableId, { sort }, auth)
+      if (q) result.list = result.list.filter((m) => [m.Title, m.Description, m.Tags].some((v) => String(v ?? '').toLowerCase().includes(q)))
       res.status(200).json({ list: result.list, pageInfo: result.pageInfo })
       return
     }

@@ -7,7 +7,7 @@ import { useEntries, useOutbox } from '../lib/hooks'
 import { fileUrl } from '../lib/net'
 import { realId } from '../lib/outbox'
 import { deriveEntryTitle, type Citation, type FoodEntry, type MealType, type NocoAttachmentMeta } from '../lib/types'
-import { Field, go, Group, Head, n0, num, Pick, pop, push, Row, Screen } from '../ui'
+import { Field, go, Group, Head, kept, n0, num, Pick, pop, push, Row, Screen } from '../ui'
 
 export const MEALS: readonly MealType[] = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Drink']
 export const mealNow = (d = new Date()): MealType => { const h = d.getHours() + d.getMinutes() / 60; return h >= 4 && h < 10.5 ? 'Breakfast' : h >= 10.5 && h < 14 ? 'Lunch' : h >= 17 && h < 21 ? 'Dinner' : 'Snack' }
@@ -53,9 +53,9 @@ export function EntryScreen({ id, seen }: { id: number; seen: FoodEntry }) {
       {list(e.Photos as NocoAttachmentMeta[]).length > 0 && <><Head title="Photos" /><Photos items={e.Photos} /></>}
       {notes && notes !== title && <><Head title="Notes" /><div className="said"><Markdown text={notes} /></div></>}
       {sources.length > 0 && <><Head title="Sources" /><Group>{sources.map((c, i) => <a key={i} className="row" href={c.url} target="_blank" rel="noreferrer"><span className="name">{c.title}</span></a>)}</Group></>}
-      <button className="btn" onClick={() => { void createEntry(fields()); go('diary') }}>Log again</button>
-      <button className="btn" onClick={() => { void createFood({ Title: title, Description: e.Description, Calories: e.Calories, Protein: e.Protein_g, Carbs: e.Carbs_g, Fat: e.Fat_g }); go('meals') }}>Save as meal</button>
-      {live && <button className="btn warn" onClick={() => { if (confirm(`Delete ${title}?`)) { void deleteEntry(id); pop() } }}>Delete</button>}
+      <button className="btn" onClick={async () => { if (await kept(() => createEntry(fields()))) go('diary') }}>Log again</button>
+      <button className="btn" onClick={async () => { if (await kept(() => createFood({ Title: title, Description: e.Description, Calories: e.Calories, Protein: e.Protein_g, Carbs: e.Carbs_g, Fat: e.Fat_g }))) go('meals') }}>Save as meal</button>
+      {live && <button className="btn warn" onClick={async () => { if (confirm(`Delete ${title}?`) && (await kept(() => deleteEntry(id)))) pop() }}>Delete</button>}
     </Screen>
   )
 }
@@ -86,20 +86,20 @@ export function EntryForm({ entry, meal, day }: { entry?: FoodEntry; meal?: Meal
   const [v, setV] = useState(() => (entry ? numbersOf(entry.Calories, entry.Protein_g, entry.Carbs_g, entry.Fat_g) : numbersOf()))
   const r = readNumbers(v)
   const ok = r.ok && !!title.trim() && !!at
-  function save() {
+  async function save() {
     const next: EntryFields = { Title: title.trim(), Description: notes.trim() || title.trim(), Meal: m, DateTime: at === (entry && toInput(entry.DateTime)) ? entry!.DateTime : toStore(at), Calories: r.kcal, Protein_g: r.p, Carbs_g: r.c, Fat_g: r.f, AI_Confidence: entry?.AI_Confidence ?? 'high' }
-    if (!entry) void createEntry(next)
+    if (!entry) { if (!(await kept(() => createEntry(next)))) return }
     else {
       const was = numbersOf(entry.Calories, entry.Protein_g, entry.Carbs_g, entry.Fat_g)
       // Only what was changed, so a figure shown rounded is not written back rounded.
       const same: Partial<Record<keyof EntryFields, boolean>> = { Title: title === deriveEntryTitle(entry), Description: notes === plain(entry.Description), Meal: m === entry.Meal, DateTime: next.DateTime === entry.DateTime, Calories: v.kcal === was.kcal, Protein_g: v.p === was.p, Carbs_g: v.c === was.c, Fat_g: v.f === was.f, AI_Confidence: true }
       const patch = Object.fromEntries(Object.entries(next).filter(([k]) => !same[k as keyof EntryFields]))
-      if (Object.keys(patch).length) void updateEntry(entry.Id!, patch)
+      if (Object.keys(patch).length && !(await kept(() => updateEntry(entry.Id!, patch)))) return
     }
     pop()
   }
   return (
-    <Screen title={entry ? 'Edit entry' : 'New entry'} left={<button className="text" onClick={() => pop()}>Cancel</button>} right={<button className="text" disabled={!ok} onClick={save}>{entry ? 'Save' : 'Add'}</button>}>
+    <Screen title={entry ? 'Edit entry' : 'New entry'} left={<button className="text" onClick={() => pop()}>Cancel</button>} right={<button className="text" disabled={!ok} onClick={() => void save()}>{entry ? 'Save' : 'Add'}</button>}>
       <Group>
         <Area name="Name" value={title} onChange={(t) => setTitle(t.replace(/\n/g, ' '))} />
         <Pick name="Meal" value={m} options={MEALS.map((x) => [x, x] as const)} onChange={setMeal} />

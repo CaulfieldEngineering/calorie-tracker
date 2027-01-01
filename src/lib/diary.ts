@@ -4,7 +4,7 @@
  * from rows the server has (confirmedEntries in api.ts).
  */
 import { kvGet, kvWrite } from './kv'
-import { outbox } from './outbox'
+import { isSending, outbox, realId } from './outbox'
 import { entryLocalDate, localOffsetMinutes } from './time'
 import type { FoodEntry } from './types'
 
@@ -59,8 +59,9 @@ export function removeEntry(id: number) {
 /** What the person sees for these days, waiting changes included, oldest first. */
 export function entriesIn(from: string, to: string): FoodEntry[] {
   const m = new Map(rows)
+  const twin = (e: FoodEntry) => [...rows.values()].some((r) => r.Title === e.Title && r.Calories === e.Calories && new Date(r.DateTime).getTime() === new Date(e.DateTime).getTime())
   for (const i of outbox()) {
-    if (i.kind === 'entry-new') m.set(i.id!, { ...(i.body as FoodEntry), Id: i.id })
+    if (i.kind === 'entry-new') { if (!m.has(realId(i.id!)) && !(isSending(i.key) && twin(i.body as FoodEntry))) m.set(i.id!, { ...(i.body as FoodEntry), Id: i.id }) } // it is up already when its real Id is here, or when a read came back before its own answer
     else if (i.kind === 'entry-edit' && !i.error && m.has(i.id!)) m.set(i.id!, { ...m.get(i.id!)!, ...(i.body as Partial<FoodEntry>) })
     else if (i.kind === 'entry-delete' && !i.error) m.delete(i.id!)
   }

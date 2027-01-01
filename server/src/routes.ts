@@ -6,6 +6,7 @@ import meals from './api/meals.ts'
 import meal from './api/meal.ts'
 import upload from './api/upload-images.ts'
 import { requireAccess } from './api/access.ts'
+import { waterHandler } from './water.ts'
 import { chatHandler } from './chat.ts'
 import { listAllRecords } from './store.ts'
 
@@ -24,5 +25,6 @@ export const routes: [string, Handler, Record<string, string>?][] = [
   ['/api/chat', chatHandler], ['/api/chathistory', history], ['/api/upload-images', upload as Handler],
   ['/api/entries', entries], ['/api/entries/:id', entry], ['/api/meals', meals], ['/api/meals/:id', meal],
   ['/api/access', entries, { __route: 'access' }], ['/api/settings', entries, { __route: 'settings' }],
+  ['/api/water', waterHandler], ['/api/water/:id', waterHandler],
   ['/api/weights', entries, { __route: 'weights' }], ['/api/weights/:id', entries, { __route: 'weights' }],
 ]

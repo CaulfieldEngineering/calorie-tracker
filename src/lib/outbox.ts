@@ -8,7 +8,7 @@
 import { kvEntries, kvWrite } from './kv'
 import { call, Refused, Unreachable } from './net'
 
-export type Kind = 'chat' | 'entry-new' | 'entry-edit' | 'entry-delete' | 'food-new' | 'food-edit' | 'food-delete' | 'weight-new' | 'weight-delete'
+export type Kind = 'chat' | 'entry-new' | 'entry-edit' | 'entry-delete' | 'food-new' | 'food-edit' | 'food-delete' | 'weight-new' | 'weight-delete' | 'water-new' | 'water-delete'
 export interface Item {
   key: string
   n: number
@@ -66,7 +66,16 @@ export const tempId = () => -nextN()
 export async function add(c: Omit<Item, 'key' | 'n' | 'at'>): Promise<{ key: string; answer: Promise<unknown> }> {
   await loadOutbox()
   const item: Item = { ...c, key: newKey(), n: nextN(), at: Date.now() }
+  const settle = () => { // the row may have got its own Id since the screen opened it
+    const real = item.id === undefined ? undefined : made.get(item.id)
+    if (real === undefined) return false
+    item.path = item.path.replace(String(item.id), String(real))
+    item.id = real
+    return true
+  }
+  settle()
   await kvWrite({ [slot(item)]: item })
+  while (settle()) await kvWrite({ [slot(item)]: item })
   items.push(item)
   const answer = new Promise((ok, no) => waiting.set(item.key, { ok, no }))
   answer.catch(() => {})

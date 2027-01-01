@@ -67,10 +67,12 @@ function sortByDateTime(entries: FoodEntry[]): FoodEntry[] {
 }
 
 /** Per-entry CSV — every field except photos/citations (not tabular data). */
-export function buildEntriesCsv(entries: FoodEntry[], offsetMinutes: number): string {
+/** Each entry by the clock of its own day, summer or winter. */
+const ownOffset = (e: FoodEntry) => localOffsetMinutes(new Date(e.DateTime))
+export function buildEntriesCsv(entries: FoodEntry[], offsetMinutes?: number): string {
   const rows = sortByDateTime(entries).map((e) => [
-    entryLocalDate(e.DateTime, offsetMinutes),
-    entryLocalTime(e.DateTime, offsetMinutes),
+    entryLocalDate(e.DateTime, offsetMinutes ?? ownOffset(e)),
+    entryLocalTime(e.DateTime, offsetMinutes ?? ownOffset(e)),
     e.Meal ?? '',
     e.Title ?? '',
     e.Description ?? '',
@@ -88,10 +90,10 @@ export function buildEntriesCsv(entries: FoodEntry[], offsetMinutes: number): st
 }
 
 /** One row per local day: macro totals + how many entries produced them. */
-export function buildDailyCsv(entries: FoodEntry[], offsetMinutes: number): string {
+export function buildDailyCsv(entries: FoodEntry[], offsetMinutes?: number): string {
   const byDay = new Map<string, { cal: number; p: number; c: number; f: number; n: number }>()
   for (const e of entries) {
-    const day = entryLocalDate(e.DateTime, offsetMinutes)
+    const day = entryLocalDate(e.DateTime, offsetMinutes ?? ownOffset(e))
     if (!day) continue
     const acc = byDay.get(day) ?? { cal: 0, p: 0, c: 0, f: 0, n: 0 }
     acc.cal += num(e.Calories)
@@ -156,11 +158,11 @@ export async function exportAllData(): Promise<ExportResult> {
   if (entries.length === 0) throw new Error('No entries to export')
 
   const days = new Set(
-    entries.map((e) => entryLocalDate(e.DateTime, offset)).filter(Boolean),
+    entries.map((e) => entryLocalDate(e.DateTime, ownOffset(e))).filter(Boolean),
   )
   const delivery = await deliverFiles([
-    { name: `calorie-tracker-daily-${today}.csv`, content: buildDailyCsv(entries, offset) },
-    { name: `calorie-tracker-entries-${today}.csv`, content: buildEntriesCsv(entries, offset) },
+    { name: `calorie-tracker-daily-${today}.csv`, content: buildDailyCsv(entries) },
+    { name: `calorie-tracker-entries-${today}.csv`, content: buildEntriesCsv(entries) },
   ])
   return { entryCount: entries.length, dayCount: days.size, delivery }
 }

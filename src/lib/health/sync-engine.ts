@@ -1,7 +1,7 @@
 import { App as CapApp } from '@capacitor/app'
 import { confirmedEntries } from '../api'
-import { ENTRIES_CHANGED_EVENT } from '../diary'
-import { entryLocalDate, localDate, localOffsetMinutes } from '../time'
+import { dayOf, ENTRIES_CHANGED_EVENT } from '../diary'
+import { localDate, localOffsetMinutes, shiftDateString } from '../time'
 import type { FoodEntry } from '../types'
 import { health, isUnimplementedError } from './index'
 import { isHealthConnected, isHealthNativePlatform } from './connection'
@@ -155,14 +155,15 @@ function skip(reason: SyncSkipReason): SyncSummary {
  */
 async function fetchEntriesByDay(days: string[], offset: number): Promise<Map<string, FoodEntry[]>> {
   const sorted = [...days].sort()
-  const from = sorted[0]
-  const to = sorted[sorted.length - 1]
+  // A day wider on each side: the server cuts days by today's clock, the diary by each entry's own.
+  const from = shiftDateString(sorted[0], -1)
+  const to = shiftDateString(sorted[sorted.length - 1], 1)
   const rows = await confirmedEntries({ from, to, offsetMinutes: offset })
 
   const byDay = new Map<string, FoodEntry[]>()
   for (const day of sorted) byDay.set(day, [])
   for (const row of rows) {
-    const day = entryLocalDate(row.DateTime, offset)
+    const day = dayOf(row)
     const bucket = byDay.get(day)
     if (bucket) bucket.push(row)
   }
@@ -345,7 +346,7 @@ export async function backfillHistory(): Promise<SyncSummary> {
     const offset = localOffsetMinutes()
     const rows = await confirmedEntries({ from: '2000-01-01', to: localDate(), offsetMinutes: offset })
     for (const r of rows) {
-      const day = entryLocalDate(r.DateTime, offset)
+      const day = dayOf(r)
       if (day && (earliest === null || day < earliest)) earliest = day
     }
   } catch {

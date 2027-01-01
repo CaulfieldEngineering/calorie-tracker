@@ -5,7 +5,7 @@ import { createEntry, createFood, deleteFood, listFoods, updateFood } from '../l
 import { useEntries, useFresh, useOutbox } from '../lib/hooks'
 import { localDate, shiftDateString } from '../lib/time'
 import { deriveEntryTitle, type FoodEntry, type Meal, type MealType } from '../lib/types'
-import { Bar, Field, go, Group, Head, n0, num, Pick, pop, push, Row, Screen } from '../ui'
+import { Bar, Field, go, Group, Head, kept, n0, num, Pick, pop, push, Row, Screen } from '../ui'
 import { Area, mealNow, MEALS, NumberFields, numbersOf, readNumbers, toStore } from './Entry'
 
 type Food = { id?: number; title: string; notes: string; kcal: number; p: number; c: number; f: number }
@@ -51,9 +51,9 @@ function FoodScreen({ food }: { food: Food }) {
   const [at, setAt] = useState(() => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) })
   const x = num(amount), ok = x !== null && x > 0 && x <= 20 && !!at
   const k = ok ? x : 1, r1 = (v: number) => Math.round(v * k * 10) / 10
-  function log() {
-    void createEntry({ Title: k === 1 ? food.title : `${food.title} × ${k}`, Description: food.notes || food.title, Meal: meal, DateTime: toStore(at), Calories: r1(food.kcal), Protein_g: r1(food.p), Carbs_g: r1(food.c), Fat_g: r1(food.f), AI_Confidence: 'high' })
-    go('diary')
+  async function log() {
+    const done = await kept(() => createEntry({ Title: k === 1 ? food.title : `${food.title} × ${k}`, Description: food.notes || food.title, Meal: meal, DateTime: toStore(at), Calories: r1(food.kcal), Protein_g: r1(food.p), Carbs_g: r1(food.c), Fat_g: r1(food.f), AI_Confidence: 'high' }))
+    if (done) go('diary')
   }
   return (
     <Screen title="Meal" right={food.id !== undefined ? <button className="text" onClick={() => push(<FoodForm food={food} />)}>Edit</button> : undefined}>
@@ -68,8 +68,8 @@ function FoodScreen({ food }: { food: Food }) {
         <Pick name="Meal" value={meal} options={MEALS.map((m) => [m, m] as const)} onChange={setMeal} />
         <Field name="Time" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
       </Group>
-      <button className="btn main" disabled={!ok} onClick={log}>Log</button>
-      {food.id === undefined && <button className="btn" onClick={() => { void createFood({ Title: food.title, Description: food.notes, Calories: food.kcal, Protein: food.p, Carbs: food.c, Fat: food.f }); pop() }}>Save as meal</button>}
+      <button className="btn main" disabled={!ok} onClick={() => void log()}>Log</button>
+      {food.id === undefined && <button className="btn" onClick={async () => { if (await kept(() => createFood({ Title: food.title, Description: food.notes, Calories: food.kcal, Protein: food.p, Carbs: food.c, Fat: food.f }))) pop() }}>Save as meal</button>}
     </Screen>
   )
 }
@@ -79,16 +79,17 @@ function FoodForm({ food }: { food?: Food }) {
   const [notes, setNotes] = useState(food?.notes ?? '')
   const [v, setV] = useState(() => (food ? numbersOf(food.kcal, food.p, food.c, food.f) : numbersOf()))
   const r = readNumbers(v)
-  function save() {
+  async function save() {
     const f = { Title: title.trim(), Description: notes.trim(), Calories: r.kcal, Protein: r.p, Carbs: r.c, Fat: r.f }
-    if (food?.id !== undefined) { void updateFood(food.id, f); pop(2) } else { void createFood(f); pop() }
+    const id = food?.id
+    if (await kept(() => (id !== undefined ? updateFood(id, f) : createFood(f)))) pop(id !== undefined ? 2 : 1)
   }
   return (
-    <Screen title={food ? 'Edit meal' : 'New meal'} left={<button className="text" onClick={() => pop()}>Cancel</button>} right={<button className="text" disabled={!r.ok || !title.trim()} onClick={save}>{food ? 'Save' : 'Add'}</button>}>
+    <Screen title={food ? 'Edit meal' : 'New meal'} left={<button className="text" onClick={() => pop()}>Cancel</button>} right={<button className="text" disabled={!r.ok || !title.trim()} onClick={() => void save()}>{food ? 'Save' : 'Add'}</button>}>
       <Group><Area name="Name" value={title} onChange={(t) => setTitle(t.replace(/\n/g, ' '))} /></Group>
       <Head title="Nutrition" /><NumberFields v={v} set={setV} />
       <div style={{ height: 24 }} /><Group><Area name="Notes" value={notes} onChange={setNotes} /></Group>
-      {food?.id !== undefined && <button className="btn warn" onClick={() => { if (confirm(`Delete ${food.title}?`)) { void deleteFood(food.id!, food.title); pop(2) } }}>Delete</button>}
+      {food?.id !== undefined && <button className="btn warn" onClick={async () => { if (confirm(`Delete ${food.title}?`) && (await kept(() => deleteFood(food.id!, food.title)))) pop(2) }}>Delete</button>}
     </Screen>
   )
 }

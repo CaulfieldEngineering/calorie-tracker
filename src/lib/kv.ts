@@ -10,7 +10,7 @@ function open(): Promise<IDBDatabase | null> {
   opening ??= new Promise((ok, no) => {
     const r = indexedDB.open('calories', 1)
     r.onupgradeneeded = () => r.result.createObjectStore('kv')
-    r.onsuccess = () => ok(r.result)
+    r.onsuccess = () => { r.result.onclose = () => { opening = null }; ok(r.result) }
     r.onerror = () => { opening = null; no(r.error) }
   })
   return opening
@@ -18,6 +18,9 @@ function open(): Promise<IDBDatabase | null> {
 
 /** Runs one transaction and resolves when it is on disk. */
 async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
+  try { return await once(mode, run) } catch { opening = null; return once(mode, run) } // the phone drops an open store now and then: open it again
+}
+async function once<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
   const db = await open()
   if (!db) return undefined
   return new Promise((ok, no) => {

@@ -86,6 +86,19 @@ describe('outbox', () => {
     expect(new Set(hits.map((h) => h.key)).size).toBe(3)
   })
 
+  it('changes the real row when a screen still holds the temporary Id', async () => {
+    const m = await load()
+    mode = 'down'
+    await m.createEntry(E('Soup', 200))
+    const temp = m.outbox()[0].id!
+    await m.flush()
+    mode = 'up'
+    await m.flush()
+    await m.add({ kind: 'entry-edit', method: 'PATCH', path: `/api/entries/${temp}`, id: temp, body: { Calories: 210 }, label: 'Soup' })
+    await m.flush()
+    expect(hits.at(-1)!.path).toMatch(/entries\/400$/)
+    expect(m.outbox()).toHaveLength(0)
+  })
   it('sends what is added while it is sending', async () => {
     const m = await load()
     await Promise.all(['a', 'b', 'c', 'd'].map((t) => m.createEntry(E(t, 1))))

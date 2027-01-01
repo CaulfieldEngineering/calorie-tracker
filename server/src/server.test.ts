@@ -68,8 +68,55 @@ describe('the home server', () => {
   })
   it('says so and logs nothing when the model cannot be reached', async () => {
     const n = (await day()).length
-    expect(last(await say('a bowl of my soup'))).toMatch(/nothing was logged/)
+    const r = await say('a bowl of my soup')
+    expect(r.status).toBe(424)
+    expect(r.j.error).toMatch(/nothing was logged/)
+    expect((await call('GET', '/api/chathistory?limit=60')).j.list.some((m: J) => m.Content === 'a bowl of my soup')).toBe(false)
     expect(await day()).toHaveLength(n)
+  })
+  it('knows a saved meal by its whole name, whatever words are in it', async () => {
+    await call('POST', '/api/meals', { title: 'No Bake Cookies', calories: 180 })
+    await call('POST', '/api/meals', { title: 'Breakfast Burrito', calories: 520 })
+    expect((await say('no bake cookies')).j.asked).toBe(false)
+    expect((await say('breakfast burrito')).j.asked).toBe(false)
+    const d = await day()
+    expect(d.filter((e) => e.Title === 'No Bake Cookies' || e.Title === 'Breakfast Burrito').map((e) => e.Calories).sort()).toEqual([180, 520])
+    for (const e of d) if (e.Calories === 180 || e.Calories === 520) await call('DELETE', `/api/entries/${e.Id}`)
+  })
+  it('does not take back a weight that was deleted here', async () => {
+    const up = () => call('POST', '/api/weights', { samples: [{ uuid: 'AAAA-1', date: '2027-01-05T12:30:00Z', kg: 80 }] })
+    expect((await up()).j.added).toBe(1)
+    const row = (await call('GET', '/api/weights')).j.list.find((w: J) => w.HKUUID === 'AAAA-1')
+    await call('DELETE', `/api/weights/${row.Id}`)
+    expect((await up()).j.added).toBe(0)
+  })
+  it('keeps water: added here, and mirrored from Apple Health', async () => {
+    const put = (samples: J[]) => call('PUT', '/api/water/health', { from: '2027-01-05T05:00:00Z', to: '2027-01-06T05:00:00Z', samples })
+    const water = async () => (await call('GET', '/api/water?from=2027-01-05&to=2027-01-05&offsetMinutes=-300')).j.list.map((w: J) => w.oz)
+    const a = { uuid: 'W1', date: '2027-01-05T14:00:00Z', ml: 236.588, source: 'Bottle' }, b = { uuid: 'W2', date: '2027-01-05T15:00:00Z', ml: 473.176, source: 'Bottle' }
+    expect((await put([a, b])).j).toEqual({ added: 2, removed: 0 })
+    expect((await put([a, b])).j).toEqual({ added: 0, removed: 0 })
+    const r = await say('16 oz of water')
+    expect(r.j.asked).toBe(false)
+    expect(last(r)).toMatch(/^Water today: 40 of 100 oz/)
+    expect((await water()).sort()).toEqual([16, 16, 8])
+    expect((await put([a, { ...b, uuid: 'W3', ml: 354.882 }])).j).toEqual({ added: 1, removed: 1 })
+    expect((await water()).sort()).toEqual([12, 16, 8])
+    const list = (await call('GET', '/api/water')).j.list as J[]
+    expect((await call('DELETE', `/api/water/${list.find((w) => w.HKUUID === 'W1').Id}`)).status).toBe(409)
+    await say('undo')
+    expect((await water()).sort()).toEqual([12, 8])
+    expect(last(await say('how much water today?'))).toMatch(/^Water today: 20 of 100 oz/)
+    await put([])
+    expect(await water()).toEqual([])
+  })
+  it('puts a summer day on the summer clock', async () => {
+    const r = await call('POST', '/api/chat', { message: { content: 'plum 40 cal' }, clientNow: '2027-03-14T12:00:00-04:00', zone: 'America/New_York' })
+    expect(r.status).toBe(200)
+    await call('POST', '/api/chat', { message: { content: 'fig 41 cal yesterday at 7:30 pm' }, clientNow: '2027-03-15T12:00:00-04:00', zone: 'America/New_York' })
+    await call('POST', '/api/chat', { message: { content: 'date 42 cal yesterday at 7:30 pm' }, clientNow: '2027-03-14T12:00:00-04:00', zone: 'America/New_York' })
+    const at = (await call('GET', '/api/entries?from=2027-03-12&to=2027-03-15&offsetMinutes=-240')).j.list.map((e: J) => [e.Title, new Date(String(e.DateTime).replace(' ', 'T')).toISOString()])
+    expect(Object.fromEntries(at)).toMatchObject({ Fig: '2027-03-14T23:30:00.000Z', Date: '2027-03-14T00:30:00.000Z' })
   })
   it('keeps a photo and serves it only with its signature', async () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='

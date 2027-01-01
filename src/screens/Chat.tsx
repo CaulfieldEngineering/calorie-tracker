@@ -109,6 +109,7 @@ const DONE: Record<string, string> = { logged: 'Logged', updated: 'Changed', del
 function Card({ q }: { q: ToolResult | null }) {
   if (!q) return null
   if (!q.ok) return null // the answer under it says so in words
+  if (q.water) return <div className="msg"><Group><div className="row"><span className="two"><span className={q.action === 'water_deleted' ? 'struck' : ''}>Water</span><span className="foot">{q.action === 'water_deleted' ? 'Deleted' : 'Logged'} · {clock(q.water.Date)}</span></span><span className={`val strong ${q.action === 'water_deleted' ? 'struck' : ''}`}>{q.water.oz} oz</span></div></Group></div>
   const many = q.entries ?? q.before_many
   const a = String(q.action).replace('_many', '')
   if (!DONE[a]) return null

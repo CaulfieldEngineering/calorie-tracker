@@ -21,7 +21,7 @@ type Settings = {
   dailyKcal?: number | null
   dailyProteinG?: number | null
   energyGoalType?: 'maintenance' | 'deficit' | 'surplus' | 'custom'
-  energyGoalKcal?: number
+  energyGoalKcal?: number | null
   heightCm?: number | null
   birthDate?: string | null
   sex?: 'male' | 'female' | null
@@ -41,7 +41,7 @@ function clean(body: Record<string, unknown>): { fields: Settings; errors: strin
   }
   take('dailyKcal', num(body.dailyKcal, 500, 10000), true)
   take('dailyProteinG', num(body.dailyProteinG, 0, 600), true)
-  take('energyGoalKcal', num(body.energyGoalKcal, -5000, 5000))
+  take('energyGoalKcal', num(body.energyGoalKcal, -5000, 5000), true)
   take('heightCm', num(body.heightCm, 90, 250), true)
   take('weightLb', num(body.weightLb, 40, 900), true)
   take('energyGoalType', ['maintenance', 'deficit', 'surplus', 'custom'].includes(body.energyGoalType as string) ? (body.energyGoalType as Settings['energyGoalType']) : undefined)

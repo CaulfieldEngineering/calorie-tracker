@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { App as CapApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { initNutritionSync } from '../lib/health/sync-engine'
+import { startWaterSync } from '../lib/health/water-sync'
 import { initReminders } from '../lib/reminders'
 import { initWidgetBridge } from '../lib/widget-bridge'
 import { go } from '../ui'
@@ -14,6 +15,7 @@ export function NativeBridges() {
     initWidgetBridge()
     initReminders()
     initNutritionSync()
+    startWaterSync()
     if (!Capacitor.isNativePlatform()) return
     const open = (url?: string) => {
       if (!url?.startsWith('calorietracker://')) return
