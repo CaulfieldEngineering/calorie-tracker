@@ -60,7 +60,7 @@ final class AppUITests: XCTestCase {
     }
 
     func yes() {
-        let ok = app.alerts.buttons["OK"]
+        let ok = app.alerts.buttons["Ok"]
         XCTAssertTrue(ok.waitForExistence(timeout: 8))
         ok.tap()
     }
