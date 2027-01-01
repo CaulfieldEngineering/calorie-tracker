@@ -43,9 +43,9 @@ struct Look: Equatable {
         return Color(.sRGB, red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
     }
     var back: Color { pick(0xF1EBDD, 0x1C1C1B, flat: 0) }
-    var raised: Color { pick(0xF8F4EA, 0x262625, flat: 0.15) }
+    var raised: Color { pick(0xF8F4EA, 0x262625, flat: 0.1) }
     var text: Color { pick(0x1A1A1A, 0xE4E3DF, flat: 1) }
-    var muted: Color { pick(0x5C564B, 0xA3A29C, flat: 0.75) }
+    var muted: Color { pick(0x5C564B, 0xA3A29C, flat: 0.9) }
     var green: Color { pick(0x2F6F5C, 0x6FB7A0, flat: 1) }
     var red: Color { pick(0xB03520, 0xE8796B, flat: 1) }
 }
