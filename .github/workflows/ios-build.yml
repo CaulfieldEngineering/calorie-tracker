@@ -61,8 +61,9 @@ jobs:
             xcodebuild test-without-building -project ios/App/App.xcodeproj -scheme Checks -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" \
               -resultBundlePath "$RUNNER_TEMP/results/$1-$(echo "$2" | tr / -).xcresult" -only-testing:"$2" > "$RUNNER_TEMP/$1.log" 2>&1 && R=0 || R=$?
             grep -E "error:|Test Case.*(passed|failed)|CHECK|^ +.*(Button|TextView|Switch|StaticText|Alert)" "$RUNNER_TEMP/$1.log" | cut -c1-220 | head -150
-            return $R
+            [ $R = 0 ] || FAILED="$FAILED $1"
           }
+          FAILED=
           SAME=HealthChecks/HealthChecks/testHealthHoldsEachEntryOnce
           run 0 HealthChecks/HealthChecks/testWidgetPictures
           run 1 AppUITests/AppUITests/test1Connect
@@ -80,10 +81,11 @@ jobs:
           run 13 HealthChecks/HealthChecks/testWaterOnceEach
           run 14 AppUITests/AppUITests/test7WaterGone
           run 15 HealthChecks/HealthChecks/testBottleGone
+          [ -z "$FAILED" ] || { echo "FAILED:$FAILED"; exit 1; }
       - name: Did the page ever fall over?
         if: always()
         run: |
-          xcrun simctl spawn "$DEVICE" log show --last 40m --style compact --predicate 'eventMessage CONTAINS[c] "WebContent" OR eventMessage CONTAINS[c] "WebProcess" OR eventMessage CONTAINS[c] "jetsam"' > "$RUNNER_TEMP/web.log" 2>&1 || true
+          xcrun simctl spawn "$DEVICE" log show --last 40m --style compact --predicate 'process == "App" AND (eventMessage CONTAINS[c] "WebContent" OR eventMessage CONTAINS[c] "WebProcess")' > "$RUNNER_TEMP/web.log" 2>&1 || true
           grep -iE "terminat|crash|unresponsive|jetsam|reload|did ?exit" "$RUNNER_TEMP/web.log" | cut -c1-260 | head -40 || true
           mkdir -p "$RUNNER_TEMP/pictures/logs"
           ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -20 || true
