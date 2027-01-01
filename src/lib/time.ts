@@ -76,7 +76,7 @@ export function localOffsetMinutes(d: Date = new Date()): number {
  * user's intended local day into a UTC instant range first. The old
  * fetchBounds ±1-day-widening + server-side exactDate filter + client
  * post-filter dance worked when the boundary code was correct, but
- * was fragile to upper-bound-midnight-cutoff bugs (Joe's pot roast at
+ * was fragile to upper-bound-midnight-cutoff bugs (the user's pot roast at
  * 2026-06-13T00:57Z = 20:57 EDT June 12 was being dropped by the
  * server before the client could post-filter it back in). This
  * helper makes the intent precise: ask the server for "the user's

@@ -44,7 +44,7 @@ describe('parseClientNow (#152)', () => {
 })
 
 describe('localDayToUtcRange (#131b)', () => {
-  // The Joe pot-roast case sits at the heart of these tests: row was
+  // The pot-roast case sits at the heart of these tests: row was
   // stored 2026-06-13T00:57Z — i.e. local 20:57 EDT June 12 — and was
   // being filtered out of the June 12 Diary view because the old
   // ±1-day-widened UTC range cut off at midnight on the upper bound.

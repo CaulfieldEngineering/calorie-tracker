@@ -27,7 +27,7 @@ describe('targetNet', () => {
 
 describe('evaluateEnergyBalance', () => {
   it('sums active + basal into burned and computes net', () => {
-    // Joe's typical day: no wearable, so active ~0, basal carries it.
+    // the user's typical day: no wearable, so active ~0, basal carries it.
     const b = evaluateEnergyBalance({ consumed: 1400, active: 0, basal: 1650 }, DEFICIT_500)
     expect(b.burned).toBe(1650)
     expect(b.net).toBe(1400 - 1650) // -250

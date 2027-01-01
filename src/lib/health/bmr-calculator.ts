@@ -3,7 +3,7 @@ import type { Sex } from '../settings'
 /**
  * Basal metabolic rate — the "Calories Out" foundation.
  *
- * Joe uses a Whoop and has no Apple Watch, so Apple Health has no basal energy
+ * the user uses a Whoop and has no Apple Watch, so Apple Health has no basal energy
  * to read (contrary to a long-standing false comment: HealthKit does NOT derive
  * basal from the Health profile without a wearable). So the app computes basal
  * itself from the Settings profile via the Mifflin-St Jeor equation, and treats

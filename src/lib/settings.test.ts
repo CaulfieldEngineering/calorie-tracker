@@ -1,39 +1,35 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { loadSettings, saveSettings } from './settings'
+import { beforeEach, expect, it, vi } from 'vitest'
 
-const KEY = 'calorie-tracker.settings.v1'
-
-describe('loadSettings profile migration', () => {
-  beforeEach(() => {
-    localStorage.clear()
+let server: Record<string, unknown> | null, puts: Record<string, unknown>[]
+beforeEach(() => {
+  vi.resetModules()
+  localStorage.clear()
+  puts = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const b = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined
+    if (url.endsWith('/api/access')) return Response.json({ key: `${b!.deviceId as string}.k` })
+    if (init?.method === 'PUT') { puts.push(b!); server = { ...server, ...b } }
+    return Response.json({ settings: server })
   })
+})
 
-  it('returns null profile fields when nothing is stored', () => {
-    const s = loadSettings()
-    expect(s.birthDate).toBeNull()
-    expect(s.heightCm).toBeNull()
-    expect(s.sex).toBeNull()
-    expect(s.weightLb).toBeNull()
-  })
+it('takes the target from the server and never sends one nobody set', async () => {
+  server = { dailyKcal: 1500 }
+  localStorage.setItem('calorie-tracker.settings.v1', JSON.stringify({ dailyKcal: 2200, dailyProteinG: 160 })) // an older app's guess
+  const m = await import('./settings')
+  await m.syncSettings()
+  expect(m.loadSettings()).toMatchObject({ dailyKcal: 1500, dailyProteinG: null })
+  expect(puts).toEqual([])
+})
 
-  it('migrates a legacy stored ageYears to an approximate Jan-1 birth date', () => {
-    localStorage.setItem(KEY, JSON.stringify({ ageYears: 41, heightCm: 180 }))
-    const s = loadSettings()
-    expect(s.birthDate).toBe(`${new Date().getFullYear() - 41}-01-01`)
-    expect(s.heightCm).toBe(180)
-    expect('ageYears' in s).toBe(false)
-  })
-
-  it('does not overwrite an existing birthDate with the legacy age', () => {
-    localStorage.setItem(KEY, JSON.stringify({ ageYears: 41, birthDate: '1985-03-15' }))
-    expect(loadSettings().birthDate).toBe('1985-03-15')
-  })
-
-  it('round-trips birthDate through save/load', () => {
-    const s = loadSettings()
-    saveSettings({ ...s, birthDate: '1985-03-15', weightLb: 184.2 })
-    const reloaded = loadSettings()
-    expect(reloaded.birthDate).toBe('1985-03-15')
-    expect(reloaded.weightLb).toBe(184.2)
-  })
+it('a weight saved before the first answer does not clear the target', async () => {
+  server = { dailyKcal: 1500 }
+  const m = await import('./settings')
+  const first = m.syncSettings()
+  m.saveSettings({ weightLb: 180 })
+  await first
+  await vi.waitFor(() => expect(puts).toEqual([{ weightLb: 180 }]))
+  await m.syncSettings()
+  expect(m.loadSettings()).toMatchObject({ dailyKcal: 1500, weightLb: 180 })
+  expect(server).toEqual({ dailyKcal: 1500, weightLb: 180 })
 })

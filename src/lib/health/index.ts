@@ -93,7 +93,7 @@ export const READ_METRICS: ReadMetric[] = ['weight', 'activeEnergy', 'basalEnerg
  * Each user stores the version they last authorized (`health.authScopeVersion`).
  * When it trails SCOPE_VERSION, the HealthPanel re-runs `requestAuthorization`
  * once so iOS prompts for the NEW scope — otherwise already-connected users are
- * stranded on their old grant set (this is exactly why Joe's Apple Watch run
+ * stranded on their old grant set (this is exactly why the user's Apple Watch run
  * never itemized: `workoutType` read was added but never re-requested).
  * HealthKit only surfaces *undetermined* types, so already-granted users see
  * nothing. See docs/HEALTH_SCOPE_VERSIONING.md.
@@ -153,7 +153,7 @@ function defaultWriteStatus(): Record<WriteMetric, HealthAuthStatus> {
  * than "the operation failed".
  *
  * This matters because the two runtimes update independently: the web bundle
- * ships instantly via Vercel, while the native shell only changes when Joe
+ * ships instantly via Vercel, while the native shell only changes when the user
  * reinstalls the IPA. So a brand-new JS bundle routinely runs against an older
  * shell, and Capacitor answers a call to a method that shell doesn't have by
  * rejecting with "not implemented". Callers use this to degrade deliberately

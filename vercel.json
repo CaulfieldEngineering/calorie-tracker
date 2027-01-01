@@ -1,21 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "vite",
-  "rewrites": [
-    { "source": "/api/access", "destination": "/api/entries?__route=access" },
-    { "source": "/api/settings", "destination": "/api/entries?__route=settings" },
-    { "source": "/api/weights", "destination": "/api/entries?__route=weights" },
-    { "source": "/api/weights/:id", "destination": "/api/entries?__route=weights&id=:id" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
-  ],
-  "headers": [
-    {
-      "source": "/ios/manifest.plist",
-      "headers": [{ "key": "Content-Type", "value": "text/xml; charset=utf-8" }]
-    },
-    {
-      "source": "/ios/app.ipa",
-      "headers": [{ "key": "Content-Type", "value": "application/octet-stream" }]
-    }
-  ]
+  "git": { "deploymentEnabled": false }
 }

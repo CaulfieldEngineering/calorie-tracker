@@ -6,7 +6,7 @@
  * fields) sometimes stored literal `\n` characters (backslash + n,
  * two bytes) instead of actual newlines. Markdown then renders the
  * `\n` as literal text and the surrounding `**bold**` runs collapse
- * into adjacent bold spans that look like `****`. Joe screenshotted
+ * into adjacent bold spans that look like `****`. the user screenshotted
  * the visible mess on a Miller's Ale House entry.
  *
  * Root cause: the tool-schema example in api/_lib/tools.ts used
@@ -50,9 +50,9 @@ export function denormalizeEscapes(s: string): string {
  * (typical right after a deploy: index.js references a chunk hash
  * that doesn't exist anymore at the old URL), the lazy import fails
  * with "Failed to fetch dynamically imported module" — auto-reported
- * dozens of times in Joe's devnote history. While the import is
+ * dozens of times in the user's devnote history. While the import is
  * pending OR after it fails, the Suspense fallback renders raw
- * markdown with visible `**` markers, bullet `-`, etc. Joe sees a
+ * markdown with visible `**` markers, bullet `-`, etc. the user sees a
  * description like `**Components:**\n- **Burger**` as the literal
  * characters and thinks rendering is broken.
  *

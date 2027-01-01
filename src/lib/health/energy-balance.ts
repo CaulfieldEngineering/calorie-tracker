@@ -3,10 +3,10 @@
  *
  * Energy In (consumed) − Energy Out (active + basal burned) = Net. The card
  * colour-codes Net against the user's daily goal. Pure + tested so the UI
- * can stay dumb and Joe can tune thresholds with live feedback without
+ * can stay dumb and the user can tune thresholds with live feedback without
  * touching React.
  *
- * Note on basal vs active (Joe has no wearable): contrary to a long-standing
+ * Note on basal vs active (the user has no wearable): contrary to a long-standing
  * misconception, HealthKit does NOT derive basalEnergyBurned from the Health
  * profile without an Apple Watch — for a Whoop/no-watch user, Apple Health has
  * no basal at all. So the app computes basal itself via Mifflin-St Jeor from
@@ -53,7 +53,7 @@ export interface EnergyBalance {
   tone: BalanceTone
 }
 
-// Tunable thresholds (kcal). Joe will refine these with live feedback.
+// Tunable thresholds (kcal). the user will refine these with live feedback.
 export const BALANCED_TOL = 75 // |net| under this reads as "balanced"
 export const ON_TRACK_TOL = 150 // within this of the goal counts as on track
 export const APPROACHING_TOL = 400 // beyond this is off track

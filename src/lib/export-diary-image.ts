@@ -4,7 +4,7 @@ import { toBlob } from 'html-to-image'
  * Diary image export (devnote #131).
  *
  * Captures a DOM node as a PNG blob with the full scrollable content
- * rendered — not clipped to the viewport. Joe's ask: "screenshot
+ * rendered — not clipped to the viewport. the user's ask: "screenshot
  * should be the full diary content (not just what's clipped to the
  * viewport)".
  *
@@ -46,6 +46,7 @@ export async function captureDiaryAsPng(
   node: HTMLElement,
   options: ExportImageOptions = {},
 ): Promise<Blob> {
+  const css = getComputedStyle(document.body)
   const scrollContainer = findScrollContainer(node)
   let previous: { overflow: string; maxHeight: string; height: string } | null = null
   if (scrollContainer) {
@@ -71,16 +72,16 @@ export async function captureDiaryAsPng(
     // through Tailwind. Inline matches the dark theme.
     label.style.cssText =
       'padding: 14px 18px; font-size: 14px; font-weight: 600; ' +
-      'color: rgb(241, 245, 249); background: rgb(2, 6, 23); ' +
+      `color: ${css.color}; background: ${css.backgroundColor}; ` +
       "font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; " +
-      'border-bottom: 1px solid rgb(30, 41, 59); letter-spacing: 0.01em;'
+      ''
     node.insertBefore(label, node.firstChild)
   }
 
   // Force a synchronous layout pass + one animation frame tick so the
   // browser actually re-flows after the style mutations above before
   // we measure. Without this, scrollHeight reads were the pre-mutation
-  // values (Joe's truncated-image bug).
+  // values (the user's truncated-image bug).
   void node.getBoundingClientRect()
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 
@@ -94,7 +95,7 @@ export async function captureDiaryAsPng(
 
   try {
     const blob = await toBlob(node, {
-      backgroundColor: '#020617', // tailwind slate-950
+      backgroundColor: css.backgroundColor,
       pixelRatio: 2,
       cacheBust: true,
       // #140b — explicit dimensions so the library's off-screen render

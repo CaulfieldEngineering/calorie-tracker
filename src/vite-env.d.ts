@@ -1,9 +1,5 @@
 /// <reference types="vite/client" />
-
-/**
- * Build-time identifiers injected by Vite's `define` (vite.config.ts).
- * Used by the Settings build-info footer (devnote #40).
- */
-declare const __BUILD_SHA__: string
-declare const __BUILD_TIME__: string
-declare const __APP_VERSION__: string
+interface ImportMetaEnv {
+  /** Where the home server is, for the iPhone app; empty in a browser. */
+  readonly VITE_HOME_URL?: string
+}

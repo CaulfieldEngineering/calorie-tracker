@@ -219,6 +219,7 @@ export interface ToolResult {
     | 'listed'
     | 'devnote'
     | 'web_search'
+    | 'food_saved'
   entry?: FoodEntry
   before?: FoodEntry
   entries?: FoodEntry[]

@@ -1,6 +1,6 @@
 import { App as CapApp } from '@capacitor/app'
-import { listEntries } from '../api'
-import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
+import { confirmedEntries } from '../api'
+import { ENTRIES_CHANGED_EVENT } from '../diary'
 import { entryLocalDate, localDate, localOffsetMinutes } from '../time'
 import type { FoodEntry } from '../types'
 import { health, isUnimplementedError } from './index'
@@ -157,7 +157,7 @@ async function fetchEntriesByDay(days: string[], offset: number): Promise<Map<st
   const sorted = [...days].sort()
   const from = sorted[0]
   const to = sorted[sorted.length - 1]
-  const rows = await listEntries({ from, to, offsetMinutes: offset })
+  const rows = await confirmedEntries({ from, to, offsetMinutes: offset })
 
   const byDay = new Map<string, FoodEntry[]>()
   for (const day of sorted) byDay.set(day, [])
@@ -343,7 +343,7 @@ export async function backfillHistory(): Promise<SyncSummary> {
   let earliest: string | null = null
   try {
     const offset = localOffsetMinutes()
-    const rows = await listEntries({ from: '2000-01-01', to: localDate(), offsetMinutes: offset })
+    const rows = await confirmedEntries({ from: '2000-01-01', to: localDate(), offsetMinutes: offset })
     for (const r of rows) {
       const day = entryLocalDate(r.DateTime, offset)
       if (day && (earliest === null || day < earliest)) earliest = day

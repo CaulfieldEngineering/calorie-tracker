@@ -1,103 +1,82 @@
+/**
+ * What the person chose. Targets and profile are shared with the server (it names a target in the chat only when one is
+ * set); the rest belongs to this phone. Nothing is filled in for them: a target is null until they set it.
+ */
 import type { EnergyGoalType } from './health/energy-balance'
-import { pushSettingsSoon } from './settings-sync'
+import { call } from './net'
 
-/** Biological sex, as required by the Mifflin-St Jeor BMR formula. */
 export type Sex = 'male' | 'female'
-
-export interface MealReminder {
-  id: string
-  /** 24h "HH:mm" local time. */
-  time: string
-  /** Notification body, e.g. "Log your lunch". */
-  label: string
-  enabled: boolean
-}
-
+export interface MealReminder { id: string; /** 24-hour "HH:mm", local. */ time: string; label: string; enabled: boolean }
 export interface UserSettings {
-  reasoningModel: string
-  visionModel: string
-  dailyKcal: number
-  dailyProteinG: number
-  /** Daily meal-logging reminders (devnote: reminders feature). Delivered
-   *  as iOS local notifications — native shell only; the web/PWA has no
-   *  background scheduler. */
-  reminders: MealReminder[]
-  /** Save photos taken with the in-app camera to the "Calorie Tracker"
-   *  album in Photos (native shell only). Default on. */
-  savePhotosToAlbum: boolean
-  /**
-   * Daily energy-balance goal. Drives the colour-coding on the Energy
-   * Balance dashboard card. `energyGoalKcal` is the magnitude for
-   * deficit/surplus (e.g. 500) or the signed net target for 'custom'.
-   * Stored here (localStorage) like the other daily targets per the
-   * "preferences live in Settings, not env vars" rule.
-   */
+  dailyKcal: number | null
+  dailyProteinG: number | null
   energyGoalType: EnergyGoalType
   energyGoalKcal: number
-  /**
-   * BMR profile (Mifflin-St Jeor). Drives "Calories Out" — basal is computed
-   * from these, since Apple Health has no basal energy without an Apple Watch.
-   * `null` = not yet entered → basal is unknown and the Diary prompts to fill
-   * the profile.
-   *
-   * `birthDate` is a local "YYYY-MM-DD"; age is derived at read time
-   * (`ageFromBirthDate`) so it never goes stale the way a stored age would.
-   * Weight is stored in **lb** to match the app's lb-everywhere display; the
-   * BMR calculator converts to kg internally. When Apple Health is connected
-   * it is the weight source of truth: `useEnergyData` refreshes `weightLb`
-   * from the latest reading and Settings locks the field. When Health is
-   * disconnected the field is editable and BMR uses the stored value — so Out
-   * never goes blank.
-   *
-   * `null` (not `undefined`) is deliberate: it's JSON-serializable and survives
-   * the `{ ...defaults, ...parsed }` merge, whereas `undefined` is dropped by
-   * `JSON.stringify` and would silently revert to the default each save/load.
-   */
   heightCm: number | null
   birthDate: string | null
   sex: Sex | null
   weightLb: number | null
+  reminders: MealReminder[]
+  savePhotosToAlbum: boolean
+  dark: boolean
 }
 
-const KEY = 'calorie-tracker.settings.v1'
-
-const defaults: UserSettings = {
-  reasoningModel: '',
-  visionModel: '',
-  dailyKcal: 2200,
-  dailyProteinG: 160,
-  reminders: [],
-  savePhotosToAlbum: true,
-  energyGoalType: 'maintenance',
-  energyGoalKcal: 500,
-  heightCm: null,
-  birthDate: null,
-  sex: null,
-  weightLb: null,
-}
+const KEY = 'calorie-tracker.settings.v2'
+const UNSENT = 'calorie-tracker.settings.unsent'
+export const SETTINGS_EVENT = 'ct:settings'
+const defaults: UserSettings = { dailyKcal: null, dailyProteinG: null, energyGoalType: 'maintenance', energyGoalKcal: 500, heightCm: null, birthDate: null, sex: null, weightLb: null, reminders: [], savePhotosToAlbum: true, dark: false }
+const SHARED = ['dailyKcal', 'dailyProteinG', 'energyGoalType', 'energyGoalKcal', 'heightCm', 'birthDate', 'sex', 'weightLb'] as const
 
 export function loadSettings(): UserSettings {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return { ...defaults }
-    const parsed = JSON.parse(raw) as Partial<UserSettings> & { ageYears?: number | null }
-    const merged: UserSettings = { ...defaults, ...parsed }
-    if (!Array.isArray(merged.reminders)) merged.reminders = []
-    // Migration: the profile briefly stored a static age (`ageYears`). Seed an
-    // approximate birth date from it (Jan 1 keeps the age correct at migration
-    // time) so Calories Out keeps working; the user can set the real date in
-    // Settings → Profile.
-    if (merged.birthDate == null && typeof parsed.ageYears === 'number' && parsed.ageYears > 0) {
-      merged.birthDate = `${new Date().getFullYear() - Math.floor(parsed.ageYears)}-01-01`
-    }
-    delete (merged as unknown as Record<string, unknown>).ageYears
-    return merged
-  } catch {
-    return { ...defaults }
-  }
+  try { return { ...defaults, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<UserSettings>) } } catch { return { ...defaults } }
+}
+export const applyTheme = () => {
+  const dark = loadSettings().dark
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#1c1c1b' : '#f1ebdd')
+}
+function store(s: UserSettings) {
+  localStorage.setItem(KEY, JSON.stringify(s))
+  applyTheme()
+  window.dispatchEvent(new Event(SETTINGS_EVENT))
+}
+/** Saves only what is named, so an old copy of the rest can never go back over a newer one. Shared fields are sent, or wait here. */
+export function saveSettings(patch: Partial<UserSettings>): void {
+  const before = loadSettings()
+  const unsent = JSON.parse(localStorage.getItem(UNSENT) ?? '{}') as Record<string, unknown>
+  for (const k of SHARED) if (k in patch && before[k] !== patch[k]) unsent[k] = patch[k]
+  localStorage.setItem(UNSENT, JSON.stringify(unsent))
+  store({ ...before, ...patch })
+  void syncSettings()
 }
 
-export function saveSettings(s: UserSettings, opts: { fromServer?: boolean } = {}): void {
-  localStorage.setItem(KEY, JSON.stringify(s))
-  if (!opts.fromServer) pushSettingsSoon()
+let running: Promise<void> | null = null
+let again = false
+export function syncSettings(): Promise<void> {
+  if (running) again = true
+  running ??= (async () => {
+    try {
+      for (;;) {
+        const unsent = localStorage.getItem(UNSENT) ?? '{}'
+        if (unsent === '{}') break
+        await call('/api/settings', { method: 'PUT', body: JSON.parse(unsent) })
+        const now = JSON.parse(localStorage.getItem(UNSENT) ?? '{}') as Record<string, unknown>
+        for (const [k, v] of Object.entries(JSON.parse(unsent) as Record<string, unknown>)) if (now[k] === v) delete now[k]
+        localStorage.setItem(UNSENT, JSON.stringify(now))
+      }
+      const { settings } = await call<{ settings: Partial<UserSettings> | null }>('/api/settings')
+      if (!settings) return
+      const mine = JSON.parse(localStorage.getItem(UNSENT) ?? '{}') as Record<string, unknown> // changed while this was on its way
+      const local = loadSettings(), merged = { ...local } as Record<string, unknown>
+      for (const k of SHARED) if (k in settings && !(k in mine)) merged[k] = settings[k]
+      if (JSON.stringify(merged) !== JSON.stringify(local)) store(merged as unknown as UserSettings)
+    } catch { /* no connection: the phone's copy is used and sent later */ } finally { running = null }
+    if (again) { again = false; void syncSettings() }
+  })()
+  return running
+}
+export function startSettings() {
+  applyTheme()
+  void syncSettings()
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void syncSettings() })
 }

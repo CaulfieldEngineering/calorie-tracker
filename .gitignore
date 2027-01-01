@@ -37,3 +37,11 @@ data/
 
 # vite-plugin-pwa dev-server output
 dev-dist
+
+# the home server
+/data/
+/server/dist/
+/logs/
+
+# made on the build machine
+ios/App/HealthChecks/Widget.swift

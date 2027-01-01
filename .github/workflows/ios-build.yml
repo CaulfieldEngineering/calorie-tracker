@@ -1,186 +1,164 @@
-# Builds the signed iOS shell on GitHub's macOS runners and publishes it for
-# over-the-air sideload install — no Mac, no cable.
-#
-# Flow: archive + ad-hoc export → commit app.ipa / manifest.plist /
-# version.json into public/ios/ → Vercel auto-deploys → iPhone Safari visits
-# /ios/ and taps Install.
-#
-# This only needs to run when the NATIVE SHELL changes (plugins, icon,
-# capacitor config). Day-to-day web changes ship through the normal Vercel
-# deploy because the shell loads the production URL remotely.
-#
-# One-time signing setup (certificates, profile, repo secrets):
-# see docs/ios-setup.md.
-
-name: iOS build (OTA)
+# The iPhone app: tried on a simulated iPhone against a made-up home server, with Apple Health, then built and signed.
+# The signed app is kept as an artifact; putting it on the install page is a step of its own (docs/iphone-app.md).
+# A push to the branch ios-check only tries it.
+name: iPhone app
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - 'ios/**'
-      - 'capacitor.config.ts'
-      - '.github/workflows/ios-build.yml'
+    branches: [main, ios-check, ios-publish]
+    paths: ['src/**', 'server/**', 'ios/**', 'test/**', 'public/**', 'index.html', 'package-lock.json', 'capacitor.config.ts', '.github/workflows/ios-build.yml']
 
 concurrency:
-  group: ios-build
-  cancel-in-progress: false
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  DOMAIN: https://calorie-tracker-beta-gold.vercel.app
+  VERSION: 2.0.${{ github.run_number }}
   BUNDLE_ID: com.caulfieldengineering.calorietracker
-  PROFILE_NAME: CalorieTracker AdHoc   # must match the provisioning profile name in the Apple portal
-  APP_TITLE: Calorie Tracker
+  TZ: America/New_York
 
 jobs:
-  build:
-    runs-on: macos-15
+  test:
+    runs-on: macos-26
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
-
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install deps and build web assets
+        with: { node-version: 24, cache: npm }
+      - run: sudo systemsetup -settimezone America/New_York 2>/dev/null || true
+      - run: npm ci
+      - run: npm test
+      - name: The page, pointed at the made-up home server
+        env: { VITE_HOME_URL: 'http://127.0.0.1:4594' }
         run: |
-          npm ci
+          node server/build.mjs
           npm run build
           npx cap sync ios
+          ruby -e 'require "xcodeproj"' 2>/dev/null || sudo gem install xcodeproj --no-document
+          ruby ios/ci/add-tests.rb
+          node test/ci-server.mjs > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 40); do grep -q READY "$RUNNER_TEMP/server.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/server.log"
+      - name: Build for a simulated iPhone
+        run: |
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=[x for k,g in sorted(json.load(sys.stdin)["devices"].items()) for x in g if "iPhone" in x["name"]]; pick=[x for x in d if x["name"] in ("iPhone 16e","iPhone 17e","iPhone 14","iPhone 13 Pro")] or d; print(pick[-1]["udid"])')
+          xcrun simctl list devices | grep "$DEVICE"
+          xcrun simctl boot "$DEVICE"; xcrun simctl bootstatus "$DEVICE" > /dev/null
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          set -o pipefail
+          xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme Checks -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= AD_HOC_CODE_SIGNING_ALLOWED=YES | grep -E "error:|\*\* "
+      - name: Use it, and look into Apple Health after each part
+        run: |
+          set -o pipefail
+          run() {
+            xcodebuild test-without-building -project ios/App/App.xcodeproj -scheme Checks -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" \
+              -resultBundlePath "$RUNNER_TEMP/results/$1-$(echo "$2" | tr / -).xcresult" -only-testing:"$2" > "$RUNNER_TEMP/$1.log" 2>&1 && R=0 || R=$?
+            grep -E "error:|Test Case.*(passed|failed)|CHECK|^ +.*(Button|TextView|Switch|StaticText|Alert)" "$RUNNER_TEMP/$1.log" | cut -c1-220 | head -150
+            return $R
+          }
+          SAME=HealthChecks/HealthChecks/testHealthHoldsEachEntryOnce
+          run 0 HealthChecks/HealthChecks/testWidgetPictures
+          run 1 AppUITests/AppUITests/test1Connect
+          run 2 $SAME
+          run 3 AppUITests/AppUITests/test2Change
+          run 4 $SAME
+          run 5 AppUITests/AppUITests/test3Away
+          run 6 AppUITests/AppUITests/test4Back
+          run 7 $SAME
+          run 8 HealthChecks/HealthChecks/testWeighIn
+          run 9 AppUITests/AppUITests/test5Weight
+          run 10 $SAME
+      - name: Its pictures
+        if: always()
+        run: |
+          for R in "$RUNNER_TEMP"/results/*.xcresult; do xcrun xcresulttool export attachments --path "$R" --output-path "$RUNNER_TEMP/pictures/$(basename "$R" .xcresult)" || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: '${{ runner.temp }}/pictures', retention-days: 2, if-no-files-found: ignore }
 
-      - name: Put the Apple team id into the Xcode project
-        # The repo is public: the project carries a placeholder, the id lives in the IOS_TEAM_ID secret.
+  build:
+    if: github.ref != 'refs/heads/ios-check'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - name: The page, pointed at the home server
         env:
+          VITE_HOME_URL: ${{ secrets.HOME_URL }}
           TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-        run: sed -i '' "s/__TEAM_ID__/$TEAM_ID/g" ios/App/App.xcodeproj/project.pbxproj
-
-      - name: Import signing certificate and provisioning profiles
+        run: |
+          [ -n "$VITE_HOME_URL" ] || { echo "HOME_URL is not set"; exit 1; }
+          npm ci
+          npm run build
+          grep -rqF "$VITE_HOME_URL" dist/assets
+          npx cap sync ios
+          sed -i '' "s/__TEAM_ID__/$TEAM_ID/g" ios/App/App.xcodeproj/project.pbxproj
+      - name: Signing certificate and profiles
         env:
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
-          PROVISION_PROFILE_BASE64: ${{ secrets.IOS_ADHOC_PROFILE_BASE64 }}
-          WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+          CERT: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          APP_PROFILE: ${{ secrets.IOS_ADHOC_PROFILE_BASE64 }}
+          WIDGET_PROFILE: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
         run: |
-          CERT_PATH=$RUNNER_TEMP/dist.p12
-          PROFILE_PATH=$RUNNER_TEMP/adhoc.mobileprovision
-          WIDGET_PROFILE_PATH=$RUNNER_TEMP/widget.mobileprovision
-          KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain-db
-
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
-          echo -n "$PROVISION_PROFILE_BASE64" | base64 --decode -o "$PROFILE_PATH"
-          echo -n "$WIDGET_PROFILE_BASE64" | base64 --decode -o "$WIDGET_PROFILE_PATH"
-
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-
-          security import "$CERT_PATH" -P "$P12_PASSWORD" -A \
-            -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: \
-            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          for P in "$PROFILE_PATH" "$WIDGET_PROFILE_PATH"; do
-            UUID=$(security cms -D -i "$P" | plutil -extract UUID raw -)
-            cp "$P" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          K=$RUNNER_TEMP/build.keychain-db
+          echo -n "$CERT" | base64 --decode -o "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$K"
+          security set-keychain-settings -lut 21600 "$K"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$K"
+          security import "$RUNNER_TEMP/dist.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$K"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$K" > /dev/null
+          security list-keychain -d user -s "$K"
+          D="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$D"
+          for P in "$APP_PROFILE" "$WIDGET_PROFILE"; do
+            echo -n "$P" | base64 --decode -o "$RUNNER_TEMP/p.mobileprovision"
+            cp "$RUNNER_TEMP/p.mobileprovision" "$D/$(security cms -D -i "$RUNNER_TEMP/p.mobileprovision" | plutil -extract UUID raw -).mobileprovision"
           done
-
       - name: Archive
-        # Signing (identity / team / per-target profile) is baked into each
-        # target's Release build settings in project.pbxproj — command-line
-        # overrides would apply to BOTH targets, which breaks the widget's
-        # separate profile. Only version numbers are safe to override here
-        # (they SHOULD apply to both: extension versions must match the app).
         run: |
-          xcodebuild archive \
-            -project ios/App/App.xcodeproj \
-            -scheme App \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            MARKETING_VERSION="1.0.${{ github.run_number }}" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}"
-
-      - name: Export ad-hoc IPA
+          set -o pipefail
+          xcodebuild archive -project ios/App/App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" | grep -E "error:|\*\* "
+      - name: Export
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
+          <plist version="1.0"><dict>
             <key>method</key><string>ad-hoc</string>
             <key>teamID</key><string>${{ secrets.IOS_TEAM_ID }}</string>
             <key>signingStyle</key><string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>$BUNDLE_ID</key><string>$PROFILE_NAME</string>
+            <key>provisioningProfiles</key><dict>
+              <key>$BUNDLE_ID</key><string>CalorieTracker AdHoc</string>
               <key>$BUNDLE_ID.widget</key><string>Calorie Tracker Widget</string>
             </dict>
-          </dict>
-          </plist>
+          </dict></plist>
           EOF
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
-
-      - name: Publish to public/ios (served by Vercel)
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/export.plist" | tail -1
+      - name: Is it what the phone will take?
         run: |
-          mkdir -p public/ios
-          cp "$RUNNER_TEMP/export/App.ipa" public/ios/app.ipa
-
-          cat > public/ios/manifest.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>items</key>
-            <array>
-              <dict>
-                <key>assets</key>
-                <array>
-                  <dict>
-                    <key>kind</key><string>software-package</string>
-                    <key>url</key><string>$DOMAIN/ios/app.ipa</string>
-                  </dict>
-                </array>
-                <key>metadata</key>
-                <dict>
-                  <key>bundle-identifier</key><string>$BUNDLE_ID</string>
-                  <key>bundle-version</key><string>1.0.${{ github.run_number }}</string>
-                  <key>kind</key><string>software</string>
-                  <key>title</key><string>$APP_TITLE</string>
-                </dict>
-              </dict>
-            </array>
-          </dict>
-          </plist>
-          EOF
-
-          cat > public/ios/version.json <<EOF
-          {
-            "version": "1.0.${{ github.run_number }}",
-            "build": ${{ github.run_number }},
-            "commit": "${{ github.sha }}",
-            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          }
-          EOF
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add public/ios
-          git commit -m "iOS build 1.0.${{ github.run_number }} [skip ci]"
-          # cap sync / npm leave regenerated-file noise in the tree (e.g.
-          # Package.swift rewrite); discard it or the rebase refuses to run.
-          git checkout -- .
-          git pull --rebase origin main
-          git push origin main
+          mkdir "$RUNNER_TEMP/ipa" && cd "$RUNNER_TEMP/ipa" && unzip -q "$RUNNER_TEMP"/export/*.ipa
+          for A in Payload/App.app Payload/App.app/PlugIns/*.appex; do
+            codesign --verify --strict "$A"
+            codesign -d --entitlements - --xml "$A" 2>/dev/null | plutil -convert json -o - - | python3 -c 'import json,sys; print(sorted(k for k in json.load(sys.stdin) if "health" in k or "groups" in k))'
+            security cms -D -i "$A/embedded.mobileprovision" | plutil -extract ProvisionedDevices json -o - - | python3 -c 'import json,sys; n=len(json.load(sys.stdin)); print(n, "phones"); sys.exit(n == 0)'
+            security cms -D -i "$A/embedded.mobileprovision" | plutil -extract ExpirationDate raw -
+          done
+          cp "$RUNNER_TEMP"/export/*.ipa "$RUNNER_TEMP/app.ipa"
+          echo "$VERSION" > "$RUNNER_TEMP/version.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: |
+            ${{ runner.temp }}/app.ipa
+            ${{ runner.temp }}/version.txt
+          retention-days: 7

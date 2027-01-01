@@ -13,7 +13,7 @@ const JPEG_QUALITY = 0.8
  * Hard cap on images per chat send (devnote #126).
  *
  * Multi-modal vision + the AI's subsequent tool calls consume real
- * processing budget per image. Joe's #133 stream-cutoff with 7
+ * processing budget per image. the user's #133 stream-cutoff with 7
  * photos blew past Vercel's 60s function ceiling; #134 added a
  * soft watchdog so the user gets a clean error, this is the
  * upstream fix — prevent the user from landing in that situation

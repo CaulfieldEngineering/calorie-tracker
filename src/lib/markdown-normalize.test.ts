@@ -3,7 +3,7 @@ import { denormalizeEscapes, stripMarkdownMarkers } from './markdown-normalize'
 
 /**
  * Regression coverage for the AI-emitted-literal-escape symptom
- * (devnote #122). The bug Joe saw was a Miller's Ale House
+ * (devnote #122). The bug the user saw was a Miller's Ale House
  * Description with literal `\n` chars rendering as visible text in
  * the EntryDetailModal instead of triggering newlines + bullet
  * list + bold formatting.
@@ -71,7 +71,7 @@ describe('stripMarkdownMarkers (Suspense fallback for chunk-load failure)', () =
     expect(stripMarkdownMarkers('an *italic* word')).toBe('an italic word')
     expect(stripMarkdownMarkers('an _emphasis_ word')).toBe('an emphasis word')
     // Don't accidentally chew apostrophes that look like _ or * boundaries.
-    expect(stripMarkdownMarkers("Joe's bacon")).toBe("Joe's bacon")
+    expect(stripMarkdownMarkers("the user's bacon")).toBe("the user's bacon")
   })
 
   it('strips strikethrough', () => {
@@ -93,7 +93,7 @@ describe('stripMarkdownMarkers (Suspense fallback for chunk-load failure)', () =
     expect(stripMarkdownMarkers(input)).toBe(expected)
   })
 
-  it("strips Joe's Miller's Ale House regression input", () => {
+  it("strips the user's Miller's Ale House regression input", () => {
     const input =
       "**Miller's Ale House Bacon Cheeseburger Queso Dunk** — ordered without the bun.\n\n**Components:**\n- **Burger** — 1020 kcal · P53 C28 F78"
     const expected =

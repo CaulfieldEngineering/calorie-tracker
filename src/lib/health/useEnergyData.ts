@@ -14,8 +14,8 @@ import {
 } from './workouts'
 import { loadSettings, saveSettings } from '../settings'
 import { listEntries } from '../api'
-import { entryLocalDate, localDate, localOffsetMinutes, shiftDateString } from '../time'
-import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
+import { localDate, localOffsetMinutes, shiftDateString } from '../time'
+import { dayOf, ENTRIES_CHANGED_EVENT } from '../diary'
 
 /**
  * Replace today's active with the "contributing" active — total minus ignored
@@ -163,7 +163,7 @@ export function useEnergyData(windowDays: number): EnergyData {
     try {
       const entries = await listEntries({ from: start, to: today, offsetMinutes: offset })
       for (const e of entries) {
-        const day = entryLocalDate(e.DateTime, offset)
+        const day = dayOf(e)
         const cur = macrosByDay.get(day) ?? { consumed: 0, protein: 0, carbs: 0, fat: 0 }
         cur.consumed += e.Calories ?? 0
         cur.protein += e.Protein_g ?? 0
@@ -211,7 +211,7 @@ export function useEnergyData(windowDays: number): EnergyData {
       const latestLb = Math.round(health.kgToLb(weights[weights.length - 1].kg) * 10) / 10
       if (latestLb !== settings.weightLb) {
         weightLbForBmr = latestLb
-        saveSettings({ ...settings, weightLb: latestLb })
+        saveSettings({ weightLb: latestLb })
       }
     }
     const bmr = computeBmr({
@@ -246,7 +246,7 @@ export function useEnergyData(windowDays: number): EnergyData {
   useEffect(() => {
     // load() sets state asynchronously after its fetches; the initial
     // synchronous resets (goal/lastSync) mirror Diary's effect pattern.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     void load()
     const onEntries = () => void load()
     const onVisible = () => {

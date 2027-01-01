@@ -15,7 +15,7 @@ import {
 } from './workouts'
 import { isHealthConnected } from './connection'
 import { localDate } from '../time'
-import { ENTRIES_CHANGED_EVENT } from '../diary-cache'
+import { ENTRIES_CHANGED_EVENT } from '../diary'
 
 export interface WorkoutsData {
   loading: boolean
@@ -79,7 +79,7 @@ export function useWorkouts(): WorkoutsData {
   }, [demo])
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     void load()
     const onChange = () => setState(loadWorkoutState())
     const onEntries = () => void load()

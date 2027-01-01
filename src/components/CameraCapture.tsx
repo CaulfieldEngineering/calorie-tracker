@@ -114,7 +114,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
         }
       } catch {
         if (!cancelled) {
-          setError('Camera unavailable — using the system camera instead.')
+          setError('The camera could not be opened.')
         }
       }
     })()
@@ -257,7 +257,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
     const poiSupported = caps != null && 'pointsOfInterest' in caps
 
     if (!focusMode && !exposureMode) {
-      console.log('[camera] focus not supported on this device')
+      
       return
     }
 
@@ -276,7 +276,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
       } as MediaTrackConstraintSet)
     }
     if (advanced.length === 0) {
-      console.log('[camera] focus not supported on this device')
+      
       return
     }
     void track
@@ -499,7 +499,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
         <button
           type="button"
           onClick={onClose}
-          className="w-16 text-left text-sm text-slate-400"
+          className="h-11 w-16 text-left text-slate-300"
         >
           Cancel
         </button>
@@ -518,7 +518,7 @@ export function CameraCapture({ maxShots, onUse, onClose }: Props) {
           type="button"
           onClick={useShots}
           disabled={shots.length === 0}
-          className="w-16 text-right text-sm font-semibold text-emerald-400 disabled:text-slate-600"
+          className="h-11 w-16 text-right font-semibold text-[#6fb7a0] disabled:text-slate-600"
         >
           {shots.length > 0 ? `Use ${shots.length}` : 'Use'}
         </button>

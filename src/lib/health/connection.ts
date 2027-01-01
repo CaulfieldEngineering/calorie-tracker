@@ -117,7 +117,7 @@ export async function runScopeMigration(deps: {
 
 /**
  * Preview flag for the Energy Balance card. HealthKit is unavailable in a
- * browser, so on web the card would only ever show the "Connect" CTA — Joe
+ * browser, so on web the card would only ever show the "Connect" CTA — the user
  * couldn't eyeball the populated UI on a Vercel preview. Appending
  * `?energyDemo=1` flips the card into mock-data mode (and sticks via
  * localStorage so SPA navigation keeps it); `?energyDemo=0` clears it.
