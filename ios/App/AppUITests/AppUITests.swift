@@ -27,7 +27,11 @@ final class AppUITests: XCTestCase {
         let q = app.webViews.descendants(matching: kind).matching(NSPredicate(format: begins ? "label BEGINSWITH %@" : "label == %@", name))
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
-            if let e = q.allElementsBoundByIndex.last(where: { $0.exists && $0.isHittable }) { return e }
+            if let e = q.allElementsBoundByIndex.last(where: { $0.exists && $0.isHittable }) {
+                // A touch sent the instant a page appears is taken as a long press on a busy build machine, or is lost.
+                Thread.sleep(forTimeInterval: 1)
+                if e.exists && e.isHittable { return e }
+            }
             Thread.sleep(forTimeInterval: 0.3)
         }
         shot("failed")
